@@ -485,6 +485,44 @@ describe('ExaSearchProvider', () => {
 		expect(result.snippet).toBe('Summary only');
 	});
 
+	it('uses highlights as the snippet and never a placeholder', async () => {
+		fetch_mock.mockResolvedValue(
+			Response.json({
+				results: [
+					{
+						title: 'Highlights',
+						url: 'https://example.com/h',
+						highlights: ['First sentence.', ' ', 'Second one.'],
+					},
+					{ url: 'https://example.com/bare' },
+					{
+						title: 'Both',
+						url: 'https://example.com/both',
+						text: 'Full text',
+						highlights: ['A highlight'],
+					},
+				],
+			}),
+		);
+		const results = await new ExaSearchProvider().search({
+			query: 'q',
+			contents: { highlights: { numSentences: 2 } },
+		});
+		expect(results.map(({ snippet }) => snippet)).toEqual([
+			'First sentence. ... Second one.',
+			'',
+			'Full text',
+		]);
+		expect(results[0].metadata?.highlights).toEqual([
+			'First sentence.',
+			' ',
+			'Second one.',
+		]);
+		// A missing title still falls back to the URL, which fusion
+		// treats as a placeholder.
+		expect(results[1].title).toBe('https://example.com/bare');
+	});
+
 	it('maps the current searchType field without requiring its retired predecessor', async () => {
 		fetch_mock.mockResolvedValue(
 			new Response(

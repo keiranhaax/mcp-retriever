@@ -207,17 +207,64 @@ describe('setup_handlers', () => {
 		);
 		const body = JSON.parse(response.contents[0].text);
 
+		const health = {
+			category: 'search',
+			provider: 'brave',
+			registered: true,
+			last_runtime_status: 'unknown',
+			active_error: false,
+		};
 		expect(body).toEqual({
 			name: 'brave',
 			status: 'registered',
 			category: 'search',
-			runtime_health: {
-				category: 'search',
-				provider: 'brave',
-				registered: true,
-				last_runtime_status: 'unknown',
-				active_error: false,
-			},
+			categories: ['search'],
+			runtime_health: health,
+			runtime_health_by_category: { search: health },
+		});
+	});
+
+	it('reports every category a provider is registered in', async () => {
+		reset_available_providers();
+		available_providers.search.add('tavily');
+		available_providers.ai_response.add('tavily');
+		available_providers.processing.add('tavily');
+		register_provider('search', 'tavily');
+		register_provider('ai_response', 'tavily');
+		register_provider('processing', 'tavily');
+		mark_provider_error(
+			'processing',
+			'tavily',
+			new ProviderError(
+				ErrorType.API_ERROR,
+				'fixture extract failure',
+				'tavily',
+			),
+		);
+		const { resources, server } = create_mock_server();
+		setup_handlers(server as any);
+		const provider_info = resources.find(
+			(resource) => resource.definition.name === 'provider-info',
+		)!;
+		const body = JSON.parse(
+			(await provider_info.handler('retriever://search/tavily/info'))
+				.contents[0].text,
+		);
+		expect(body).toMatchObject({
+			name: 'tavily',
+			status: 'registered',
+			category: 'search',
+			categories: ['search', 'ai_response', 'processing'],
+			runtime_health: { category: 'search', active_error: false },
+		});
+		expect(Object.keys(body.runtime_health_by_category)).toEqual([
+			'search',
+			'ai_response',
+			'processing',
+		]);
+		expect(body.runtime_health_by_category.processing).toMatchObject({
+			category: 'processing',
+			active_error: true,
 		});
 	});
 

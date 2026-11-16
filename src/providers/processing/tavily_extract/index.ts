@@ -101,6 +101,9 @@ export class TavilyExtractProvider implements ProcessingProvider {
 				body: {
 					urls: urls,
 					include_images: false,
+					// Off by default at Tavily; without it the spend ledger
+					// never sees extract credits.
+					include_usage: true,
 					extract_depth,
 					query: options?.query,
 					chunks_per_source: options?.chunks_per_source,
@@ -127,6 +130,7 @@ export class TavilyExtractProvider implements ProcessingProvider {
 						this.name,
 						{
 							retryable: false,
+							cause: 'no_content',
 							...(gone_urls.length ? { gone_urls } : {}),
 						},
 					);

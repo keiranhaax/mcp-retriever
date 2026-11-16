@@ -1,14 +1,17 @@
+import { provider_family } from '../common/provider_family.js';
 import { ErrorType, ProviderError } from '../common/types.js';
 
 /**
- * Short in-memory cooldown per provider after a call ends, retries
- * exhausted, in a rate limit or a 5xx. New paid work for that provider
- * is refused with a typed error until the window passes, so a client
- * can pick another provider instead of queueing more failures. Job
- * status and cancel reads are exempt; nothing is rerouted. A restart
- * clears every cooldown. The unit is the same `category:provider` pair
- * provider health tracks, so Tavily extraction and Tavily search cool
- * down independently.
+ * Short in-memory cooldown after a call ends, retries exhausted, in a
+ * rate limit or a 5xx. New paid work is refused with a typed error
+ * until the window passes, so a client can pick another provider
+ * instead of queueing more failures. Job status and cancel reads are
+ * exempt; nothing is rerouted. A restart clears every cooldown.
+ *
+ * A rate limit belongs to the credential, so it cools every provider of
+ * the credential family (Brave search, news, media, LLM context and
+ * answers together). A 5xx is one endpoint's fault and cools only the
+ * `category:provider` pair provider health tracks.
  */
 
 export type CooldownCategory =
@@ -18,6 +21,8 @@ export type CooldownCategory =
 
 const make_key = (category: CooldownCategory, provider: string) =>
 	`${category}:${provider}`;
+const family_key = (provider: string) =>
+	`family:${provider_family(provider)}`;
 
 const DEFAULT_COOLDOWN_MS = 60_000;
 const MAX_COOLDOWN_MS = 15 * 60_000;
@@ -60,6 +65,9 @@ const local_causes = new Set([
 	'provider_cooldown',
 	'network',
 	'concurrency_limit',
+	// The provider answered; there was nothing to return.
+	'no_content',
+	'no_results',
 ]);
 
 /**
@@ -70,7 +78,13 @@ const local_causes = new Set([
  */
 export const cooldown_trigger = (
 	error: unknown,
-): CooldownTrigger | undefined => {
+): CooldownTrigger | undefined => classify(error)?.trigger;
+
+const classify = (
+	error: unknown,
+):
+	| { trigger: CooldownTrigger; rate_limited: boolean }
+	| undefined => {
 	if (!(error instanceof ProviderError)) return undefined;
 	const details: Record<string, unknown> =
 		error.details && typeof error.details === 'object'
@@ -93,11 +107,14 @@ export const cooldown_trigger = (
 	if (!rate_limited && !server_failure) return undefined;
 	const reset_time = details.reset_time;
 	return {
-		...(status !== undefined ? { status } : {}),
-		...(reset_time instanceof Date &&
-		Number.isFinite(reset_time.getTime())
-			? { reset_time }
-			: {}),
+		trigger: {
+			...(status !== undefined ? { status } : {}),
+			...(reset_time instanceof Date &&
+			Number.isFinite(reset_time.getTime())
+				? { reset_time }
+				: {}),
+		},
+		rate_limited,
 	};
 };
 
@@ -117,8 +134,9 @@ export const note_provider_failure = (
 ): void => {
 	const { default_ms, max_ms } = cooldown_settings();
 	if (default_ms === 0) return;
-	const trigger = cooldown_trigger(error);
-	if (!trigger) return;
+	const classified = classify(error);
+	if (!classified) return;
+	const { trigger } = classified;
 	// A Retry-After in the past says nothing useful; fall back to the
 	// default rather than opening a zero-length window.
 	const requested = trigger.reset_time
@@ -127,7 +145,9 @@ export const note_provider_failure = (
 	const window_ms =
 		requested > 0 ? Math.min(requested, max_ms) : default_ms;
 	const until = now + window_ms;
-	const key = make_key(category, provider);
+	const key = classified.rate_limited
+		? family_key(provider)
+		: make_key(category, provider);
 	const existing = cooldowns.get(key);
 	// Never shorten a window that is already running.
 	if (existing && existing.until >= until) return;
@@ -144,18 +164,30 @@ export interface ActiveCooldown {
 	status?: number;
 }
 
+const active = (key: string, now: number) => {
+	const cooldown = cooldowns.get(key);
+	if (cooldown && cooldown.until <= now) {
+		cooldowns.delete(key);
+		return undefined;
+	}
+	return cooldown;
+};
+
+/** The later of the provider's own window and its family's. */
 export const get_provider_cooldown = (
 	category: CooldownCategory,
 	provider: string,
 	now = Date.now(),
 ): ActiveCooldown | undefined => {
-	const key = make_key(category, provider);
-	const cooldown = cooldowns.get(key);
+	const own = active(make_key(category, provider), now);
+	const family = active(family_key(provider), now);
+	const cooldown =
+		own && family
+			? own.until >= family.until
+				? own
+				: family
+			: (own ?? family);
 	if (!cooldown) return undefined;
-	if (cooldown.until <= now) {
-		cooldowns.delete(key);
-		return undefined;
-	}
 	return {
 		until: new Date(cooldown.until),
 		...(cooldown.status !== undefined

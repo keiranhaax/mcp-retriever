@@ -11,6 +11,12 @@
 // metrics and request budgets all apply), stops when the reported spend
 // reaches a budget, and bounds raw requests with the guard from
 // scripts/verify-live.mjs. Reports go to the ignored reports/ tree.
+//
+// Spend caps start at zero for each live run. The server runs with a
+// fresh result directory, so RETRIEVER_SPEND_CAPS counts only this
+// run's spend, not what the account already spent this month. The
+// two budgets are the run's real ceiling. SearXNG is refused in live
+// mode: the request guard has no rule for a self-hosted instance.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import {
@@ -26,6 +32,12 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { render_markdown, score_run } from './eval/scoring.mjs';
+import {
+	LIVE_PROVIDER_RULES,
+	live_credential,
+	live_provider_problem,
+	SPEND_CAP_NOTICE,
+} from './live-settings.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const default_manifest = join(
@@ -41,14 +53,8 @@ const provider_keys = {
 	brave: ['BRAVE_API_KEY', 'BRAVE_SEARCH_API_KEY'],
 	exa: ['EXA_API_KEY'],
 	you: ['YOU_API_KEY'],
-	searxng: ['SEARXNG_URL'],
 };
-const provider_rules = {
-	tavily: 'POST https://api.tavily.com/search',
-	brave: 'GET https://api.search.brave.com/res/v1/web/search',
-	exa: 'POST https://api.exa.ai/search',
-	you: 'GET https://api.you.com/v1/search',
-};
+const provider_rules = LIVE_PROVIDER_RULES;
 
 const parse_args = (argv) => {
 	const options = { flags: new Set(), values: {} };
@@ -166,11 +172,10 @@ const run_live = async (options) => {
 		providers.length,
 		'--providers lists the providers to score',
 	);
-	for (const provider of providers)
-		assert(
-			Object.hasOwn(provider_keys, provider),
-			`Unknown provider ${provider}`,
-		);
+	for (const provider of providers) {
+		const problem = live_provider_problem(provider);
+		assert(!problem, problem);
+	}
 	const budget = {
 		usd: positive_amount(
 			options.values['budget-usd'],
@@ -232,10 +237,11 @@ const run_live = async (options) => {
 		if (value) env[name] = value;
 	}
 	for (const provider of providers) {
-		const [primary, ...aliases] = provider_keys[provider];
-		const value =
-			credentials[primary] ??
-			aliases.map((alias) => credentials[alias]).find(Boolean);
+		const [primary] = provider_keys[provider];
+		const value = live_credential(
+			credentials,
+			provider_keys[provider],
+		);
 		assert(
 			value,
 			`${provider} has no credential in ${options.values.env}`,
@@ -251,6 +257,8 @@ const run_live = async (options) => {
 	const { StdioClientTransport } = await import(
 		requireProxy.resolve('@modelcontextprotocol/client/stdio')
 	);
+	// stderr, so the JSON summary lines on stdout stay parseable.
+	console.error(SPEND_CAP_NOTICE);
 	const transport = new StdioClientTransport({
 		command: process.execPath,
 		args: [join(app, 'dist/index.js')],
@@ -422,6 +430,9 @@ if (
 			'Usage:',
 			'  node scripts/eval-search.mjs --input RUN.json [--out DIR] [--manifest PATH]',
 			'  node scripts/eval-search.mjs --live --providers tavily,exa --budget-usd 0.50 --budget-credits 50 --env .env [--out DIR] [--limit 10] [--fuse] [--app DIR]',
+			'',
+			'Live providers: tavily, brave, exa, you (not searxng).',
+			SPEND_CAP_NOTICE,
 		].join('\n'),
 	);
 	process.exitCode = options.flags.has('help') ? 0 : 2;

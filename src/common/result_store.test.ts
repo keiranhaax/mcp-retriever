@@ -14,10 +14,15 @@ import { vi } from 'vitest';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+	create_error_response,
+	public_error_metadata,
+} from './errors.js';
+import {
 	cleanup_expired_results,
 	read_result_chunk,
 	store_result,
 } from './result_store.js';
+import { ErrorType } from './types.js';
 
 vi.mock('node:fs', async (importOriginal) => ({
 	...(await importOriginal<typeof import('node:fs')>()),
@@ -411,5 +416,89 @@ describe('remote result store', () => {
 		chmodSync(result_dir, 0o755);
 		store_result('private');
 		expect(statSync(result_dir).mode & 0o777).toBe(0o700);
+	});
+});
+
+describe('result store failure classification', () => {
+	const failure = (run: () => unknown) => {
+		try {
+			run();
+		} catch (error) {
+			return error;
+		}
+		throw new Error('expected a failure');
+	};
+	const expect_storage_failure = (
+		error: unknown,
+		message: string,
+	) => {
+		expect(error).toMatchObject({
+			type: ErrorType.PROVIDER_ERROR,
+			message,
+			details: { retryable: false, cause: 'storage' },
+		});
+		expect(public_error_metadata(error)).toMatchObject({
+			kind: 'storage_failure',
+			retryable: false,
+		});
+		expect(create_error_response(error).error).toBe(
+			`result_read error [PROVIDER_ERROR]: ${message}`,
+		);
+	};
+
+	it('reports a corrupt compressed result as a storage failure', () => {
+		const id = randomUUID();
+		fs.writeFileSync(
+			join(result_dir, `${id}.omr`),
+			Buffer.from('OMR2corrupt'),
+		);
+		expect_storage_failure(
+			failure(() => read_result_chunk(id)),
+			'Stored result is corrupt or exceeds the logical limit',
+		);
+	});
+
+	it('reports an oversized plain result as a storage failure', () => {
+		const id = randomUUID();
+		const path = join(result_dir, `${id}.txt`);
+		fs.writeFileSync(path, '');
+		fs.truncateSync(path, 101 * 1024 * 1024);
+		expect_storage_failure(
+			failure(() => read_result_chunk(id)),
+			'Stored result exceeds the logical limit',
+		);
+	});
+
+	it('reports a result that shrank mid-read as a storage failure', () => {
+		const stored = store_result('line one\nline two\n');
+		const spy = vi.spyOn(fs, 'readSync').mockReturnValue(0);
+		try {
+			expect_storage_failure(
+				failure(() => read_result_chunk(stored.result_id)),
+				'Stored result changed while reading',
+			);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it.each([
+		[
+			() => read_result_chunk(randomUUID()),
+			'Result not found or expired',
+		],
+		[
+			() => read_result_chunk(randomUUID(), 0),
+			'Offset must be a positive integer',
+		],
+	])('keeps caller mistakes input errors: %#', (run, message) => {
+		const error = failure(run);
+		expect(error).toMatchObject({
+			type: ErrorType.INVALID_INPUT,
+			message,
+		});
+		expect(public_error_metadata(error)).toMatchObject({
+			kind: 'bad_input',
+		});
 	});
 });

@@ -1,12 +1,15 @@
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
-import { create_error_response } from '../../common/errors.js';
+import {
+	create_error_response,
+	public_error_metadata,
+	retention_error,
+} from '../../common/errors.js';
 import {
 	present_result,
 	validate_presentation,
 } from '../../common/presentation.js';
-import { get_response_metadata } from '../../common/response_metadata.js';
 import { handle_large_result } from '../../common/results.js';
 import {
 	output_schema,
@@ -16,18 +19,19 @@ import {
 } from '../../common/tool_output.js';
 import {
 	mark_provider_error,
-	mark_provider_success,
 	type ProviderCategory,
 } from '../provider_health.js';
-import { assert_provider_not_cooling } from '../provider_cooldown.js';
-import { assert_spend_within_cap } from '../spend_caps.js';
+import { run_provider_call } from './provider_call.js';
 
 /**
  * Shared registration for provider-backed tools. The public contract
  * (name, description, annotations, input schema) passes through
  * unchanged; the helper owns only the lifecycle every handler repeated:
- * timing, presentation validation, result rendering, provider health
- * marking and the success/error envelopes.
+ * presentation validation, the provider call lifecycle of
+ * `run_provider_call` (caps, cooldown, timing, usage and health), result
+ * rendering and the success/error envelopes. Rendering runs after the
+ * call is recorded, so a local rendering or storage failure is returned
+ * as an error without blaming the provider or losing its spend.
  */
 
 export interface ToolAnnotations {
@@ -46,6 +50,11 @@ export interface ToolContract<TSchema extends GenericSchema> {
 	category: ProviderCategory;
 	/** Health key: a fixed provider, or one derived from validated input. */
 	provider: string | ((input: v.InferOutput<TSchema>) => string);
+	/**
+	 * Units of work a call covers for its spend estimate, such as the
+	 * distinct URLs of a list; default 1.
+	 */
+	units?: (input: v.InferOutput<TSchema>) => number;
 }
 
 export interface PresentedOutcome {
@@ -61,20 +70,9 @@ interface PresentationInput {
 	output_budget_bytes?: number;
 }
 
-// Provider-reported usage travels on the result object; read it before
-// presentation replaces that object with a rendered view. A cached
-// replay carries no usage: that call was charged when the cache filled.
-const reported_outcome = (result: unknown) => {
-	const metadata =
-		result && typeof result === 'object'
-			? get_response_metadata(result)
-			: undefined;
-	return {
-		usage: metadata?.cached ? null : (metadata?.usage ?? null),
-		cached: metadata?.cached === true,
-		...(metadata?.job ? { job_id: metadata.job.id } : {}),
-	};
-};
+/** Distinct values of a URL input, at least 1: the units a read covers. */
+export const distinct_urls = (url: unknown): number =>
+	Array.isArray(url) ? Math.max(1, new Set(url).size) : 1;
 
 const resolve_provider = <TSchema extends GenericSchema>(
 	contract: ToolContract<TSchema>,
@@ -118,31 +116,44 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 					response_mode: input.response_mode,
 					output_budget_bytes: input.output_budget_bytes,
 				});
-				assert_spend_within_cap(provider);
-				assert_provider_not_cooling(contract.category, provider);
-				const outcome = await run(input, { started });
-				const elapsed_ms = Math.round(performance.now() - started);
-				const presented = present_result(outcome.result, {
-					provider,
-					operation: outcome.operation,
-					query: outcome.query,
-					urls: outcome.urls,
-					response_mode: input.response_mode,
-					output_budget_bytes: input.output_budget_bytes,
-					measure_bytes: tool_success_bytes,
-					elapsed_ms,
-				});
-				mark_provider_success(contract.category, provider, {
-					tool: contract.name,
-					elapsed_ms,
-					...reported_outcome(outcome.result),
-				});
-				return tool_success(presented);
 			} catch (error) {
 				mark_provider_error(contract.category, provider, error, {
 					tool: contract.name,
 					elapsed_ms: Math.round(performance.now() - started),
 				});
+				return tool_error(error);
+			}
+			let call: { result: PresentedOutcome; elapsed_ms: number };
+			try {
+				call = await run_provider_call(
+					{
+						category: contract.category,
+						provider,
+						tool: contract.name,
+						started,
+						reported_by: (outcome) => outcome.result,
+						units: contract.units?.(input),
+					},
+					() => run(input, { started }),
+				);
+			} catch (error) {
+				return tool_error(error);
+			}
+			try {
+				const outcome = call.result;
+				return tool_success(
+					present_result(outcome.result, {
+						provider,
+						operation: outcome.operation,
+						query: outcome.query,
+						urls: outcome.urls,
+						response_mode: input.response_mode,
+						output_budget_bytes: input.output_budget_bytes,
+						measure_bytes: tool_success_bytes,
+						elapsed_ms: call.elapsed_ms,
+					}),
+				);
+			} catch (error) {
 				return tool_error(error);
 			}
 		}) as never,
@@ -172,33 +183,28 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 		(async (raw_input: unknown) => {
 			const input = raw_input as v.InferOutput<TSchema>;
 			const provider = resolve_provider(contract, input);
-			const started = performance.now();
+			let safe_result: unknown;
 			try {
-				assert_spend_within_cap(provider);
-				assert_provider_not_cooling(contract.category, provider);
-				const result = await run(input);
-				const safe_result = handle_large_result(
-					result,
-					contract.name,
+				const { result } = await run_provider_call(
+					{
+						category: contract.category,
+						provider,
+						tool: contract.name,
+						units: contract.units?.(input),
+					},
+					() => run(input),
 				);
-				mark_provider_success(contract.category, provider, {
-					tool: contract.name,
-					elapsed_ms: Math.round(performance.now() - started),
-					...reported_outcome(result),
-				});
-				return {
-					content: [
-						{
-							type: 'text' as const,
-							text: JSON.stringify(safe_result, null, 2),
-						},
-					],
-				};
+				try {
+					safe_result = handle_large_result(result, contract.name);
+				} catch (failure) {
+					// The result store is local; its failure is not the
+					// provider's.
+					throw public_error_metadata(failure).kind ===
+						'storage_failure'
+						? failure
+						: retention_error('result_store', failure);
+				}
 			} catch (error) {
-				mark_provider_error(contract.category, provider, error, {
-					tool: contract.name,
-					elapsed_ms: Math.round(performance.now() - started),
-				});
 				return {
 					content: [
 						{
@@ -209,6 +215,14 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 					isError: true,
 				};
 			}
+			return {
+				content: [
+					{
+						type: 'text' as const,
+						text: JSON.stringify(safe_result, null, 2),
+					},
+				],
+			};
 		}) as never,
 	);
 };

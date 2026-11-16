@@ -4,6 +4,7 @@ import { SearchResult } from '../../../common/types.js';
 import { input_error } from '../../../common/errors.js';
 import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
+import { validate_brave_filters } from '../brave/params.js';
 
 const brave_news_response_schema = v.object({
 	results: v.array(
@@ -72,6 +73,7 @@ export class BraveNewsSearchProvider {
 				this.name,
 			);
 		}
+		validate_brave_filters(options, this.name);
 		const api_key = validate_api_key(
 			config.search.brave_news.api_key,
 			this.name,

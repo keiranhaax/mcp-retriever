@@ -208,7 +208,7 @@ describe('ContextSearchProvider', () => {
 		expect(result.metadata?.highlights_count).toBe(2);
 	});
 
-	it('uses a placeholder snippet and URL title when nothing is available', async () => {
+	it('uses an empty snippet and URL title when nothing is available', async () => {
 		respond({
 			results: [
 				{ url: 'https://example.com/bare', title: null },
@@ -223,10 +223,9 @@ describe('ContextSearchProvider', () => {
 			'https://example.com/bare',
 			'https://example.com/empty',
 		]);
-		expect(results.map((item) => item.snippet)).toEqual([
-			'No content available',
-			'No content available',
-		]);
+		// No placeholder text, so fusion can take a real snippet from
+		// another provider.
+		expect(results.map((item) => item.snippet)).toEqual(['', '']);
 	});
 
 	it('drops results without a URL and tolerates an empty body', async () => {

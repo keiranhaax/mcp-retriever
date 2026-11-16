@@ -3,6 +3,7 @@ import {
 	get_response_metadata,
 	mark_response_cached,
 	set_response_metadata,
+	reported_usage_unit,
 	request_metadata,
 	set_response_job,
 } from './response_metadata.js';
@@ -224,4 +225,51 @@ describe('P2 metadata provenance', () => {
 			).toBeNull();
 		},
 	);
+});
+
+describe('provider-reported usage', () => {
+	it.each([
+		'firecrawl_scrape',
+		'firecrawl_crawl',
+		'firecrawl_extract',
+		'firecrawl_search',
+		'firecrawl_agent',
+	])('counts a numeric creditsUsed as credits for %s', (provider) => {
+		const result = {};
+		set_response_metadata(result, { creditsUsed: 3 }, provider);
+		expect(get_response_metadata(result)?.usage).toEqual({
+			credits: 3,
+		});
+		expect(reported_usage_unit(provider)).toBe('credits');
+	});
+
+	it.each([-1, Number.NaN, Number.POSITIVE_INFINITY, '3', null])(
+		'ignores a creditsUsed of %o',
+		(creditsUsed) => {
+			const result = {};
+			set_response_metadata(
+				result,
+				{ creditsUsed },
+				'firecrawl_scrape',
+			);
+			expect(get_response_metadata(result)).toBeUndefined();
+		},
+	);
+
+	it('reads usage only where a provider family reports it', () => {
+		const result = {};
+		set_response_metadata(result, { creditsUsed: 3 }, 'brave');
+		expect(get_response_metadata(result)).toBeUndefined();
+		expect(reported_usage_unit('exa_answer')).toBe('usd');
+		expect(reported_usage_unit('tavily_research')).toBe('credits');
+		for (const provider of [
+			'brave',
+			'you',
+			'linkup',
+			'github',
+			'context_dev',
+			'searxng',
+		])
+			expect(reported_usage_unit(provider)).toBeUndefined();
+	});
 });

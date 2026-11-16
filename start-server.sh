@@ -34,17 +34,44 @@ if [[ -n "${legacy_variables}" ]]; then
 	exit 1
 fi
 
+# Pick the runtime deliberately rather than whatever node PM2's PATH
+# happens to find first. The guard starts the proxy and the stdio server
+# with the same binary.
+if [[ -n "${RETRIEVER_NODE_BIN:-}" ]]; then
+	node_bin="$(command -v -- "${RETRIEVER_NODE_BIN}" || true)"
+	if [[ -z "${node_bin}" || ! -x "${node_bin}" ]]; then
+		printf 'RETRIEVER_NODE_BIN is not an executable: %s\n' "${RETRIEVER_NODE_BIN}" >&2
+		exit 1
+	fi
+else
+	node_bin="$(command -v node || true)"
+	if [[ -z "${node_bin}" ]]; then
+		printf 'No node on PATH; set RETRIEVER_NODE_BIN\n' >&2
+		exit 1
+	fi
+fi
+node_version="$("${node_bin}" --version 2>/dev/null || true)"
+node_major="${node_version#v}"
+node_major="${node_major%%.*}"
+if [[ ! "${node_major}" =~ ^[0-9]+$ ]] || ((node_major < 22)); then
+	printf 'Node.js 22 or newer is required; %s reports %s\n' "${node_bin}" "${node_version:-no version}" >&2
+	exit 1
+fi
+printf 'start-server: Node.js %s at %s\n' "${node_version}" "${node_bin}" >&2
+
 # Keep GitHub auth centralized so retriever follows the token used by
 # copilot-api after rotation without inheriting its full environment.
 export GITHUB_API_KEY="${copilot_github_api_key:-${GH_TOKEN:-${GITHUB_TOKEN:-${GITHUB_API_KEY:-}}}}"
 
-# Upstream expects BRAVE_API_KEY; local .env uses BRAVE_SEARCH_API_KEY
-export BRAVE_API_KEY="${BRAVE_API_KEY:-${BRAVE_SEARCH_API_KEY:-}}"
-
+# A configured key pool sets BRAVE_API_KEY first; without one this
+# changes nothing.
 if [[ -f ./brave-key-rotation.sh ]]; then
 	# shellcheck source=/dev/null
 	source ./brave-key-rotation.sh
 fi
+
+# Upstream expects BRAVE_API_KEY; local .env uses BRAVE_SEARCH_API_KEY
+export BRAVE_API_KEY="${BRAVE_API_KEY:-${BRAVE_SEARCH_API_KEY:-}}"
 
 : "${MCP_API_KEY:?MCP_API_KEY must be set}"
 : "${PORT:=8000}"
@@ -83,71 +110,91 @@ GUARD_LISTEN_PORT="${PORT}"
 GUARD_ALLOWED_HOSTS="${GUARD_ALLOWED_HOSTS:-${BIND_HOST}:${PORT},${GUARD_PUBLIC_HOSTS}}"
 export GUARD_LISTEN_HOST GUARD_LISTEN_PORT GUARD_ALLOWED_HOSTS GUARD_UPSTREAM_PORT
 
-clean_env=(
-  "HOME=${HOME}"
-  "PATH=${PATH}"
-  "USER=${USER:-ubuntu}"
-  "LANG=${LANG:-C.UTF-8}"
-  "NODE_ENV=production"
+# Credentials and runtime controls the server may receive, one per line
+# (docker/test_start.py compares this list with the Docker launcher).
+# Anything else stays out, so PM2 or an interactive deployment shell
+# cannot leak unrelated model secrets into the MCP process.
+forwarded_variables=(
+  TAVILY_API_KEY
+  BRAVE_API_KEY
+  BRAVE_ANSWERS_API_KEY
+  GITHUB_API_KEY
+  EXA_API_KEY
+  YOU_API_KEY
+  LINKUP_API_KEY
+  CONTEXT_DEV_API_KEY
+  SEARXNG_URL
+  FIRECRAWL_API_KEY
+  FIRECRAWL_BASE_URL
+  FIRECRAWL_AGENT_URL
+  MCP_API_KEY
+  GUARD_LISTEN_HOST
+  GUARD_LISTEN_PORT
+  GUARD_ALLOWED_HOSTS
+  GUARD_UPSTREAM_PORT
+  GUARD_MAX_BODY_BYTES
+  GUARD_BODY_READ_TIMEOUT_MS
+  GUARD_MAX_CONNECTIONS
+  GUARD_MAX_INFLIGHT_REQUESTS
+  GUARD_MAX_LISTEN_STREAMS
+  GUARD_RATE_LIMIT_REQUESTS
+  GUARD_RATE_LIMIT_WINDOW_MS
+  RETRIEVER_MAX_INFLIGHT
+  RETRIEVER_STDIO_MAX_FRAME_BYTES
+  RETRIEVER_STDIO_MAX_OUTPUT_BYTES
+  RETRIEVER_RESULT_DIR
+  RETRIEVER_RESULT_TTL_MS
+  RETRIEVER_RESULT_MAX_BYTES
+  RETRIEVER_RESULT_STORE_MAX_BYTES
+  RETRIEVER_HTTP_CACHE_BYTES
+  RETRIEVER_HTTP_CACHE_TTL_MS
+  RETRIEVER_CALL_LOG
+  RETRIEVER_SPEND_CAPS
+  RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS
+  RETRIEVER_PROVIDER_COOLDOWN_MS
+)
+
+USER="${USER:-ubuntu}"
+LANG="${LANG:-C.UTF-8}"
+NODE_ENV=production
+# This deployment's providers are exactly the ones allowlisted above. The
+# per-user file written by `mcp-retriever setup` stays out unless the
+# operator names one, so it cannot add a provider this launcher left out.
+RETRIEVER_CREDENTIALS_FILE="${RETRIEVER_CREDENTIALS_FILE:-none}"
+export HOME PATH USER LANG NODE_ENV RETRIEVER_CREDENTIALS_FILE
+declare -A allowed=(
+  [HOME]=1 [PATH]=1 [USER]=1 [LANG]=1 [NODE_ENV]=1
+  [RETRIEVER_CREDENTIALS_FILE]=1
 )
 
 # An explicitly empty group setting must reach the server and fail closed,
 # rather than becoming an unset value that enables the default full catalog.
 if [[ -v RETRIEVER_TOOL_GROUPS ]]; then
-  clean_env+=("RETRIEVER_TOOL_GROUPS=${RETRIEVER_TOOL_GROUPS}")
+  export RETRIEVER_TOOL_GROUPS
+  allowed[RETRIEVER_TOOL_GROUPS]=1
 fi
 
-# This deployment's providers are exactly the ones allowlisted below. The
-# per-user file written by `mcp-retriever setup` stays out unless the
-# operator names one, so it cannot add a provider this launcher left out.
-clean_env+=("RETRIEVER_CREDENTIALS_FILE=${RETRIEVER_CREDENTIALS_FILE:-none}")
-
-# Pass only credentials and runtime controls used by Retriever. This prevents
-# PM2 or an interactive deployment shell from leaking unrelated model secrets
-# into the MCP process.
-for variable in \
-  TAVILY_API_KEY \
-  BRAVE_API_KEY \
-  BRAVE_ANSWERS_API_KEY \
-  GITHUB_API_KEY \
-  EXA_API_KEY \
-  YOU_API_KEY \
-  LINKUP_API_KEY \
-  CONTEXT_DEV_API_KEY \
-  SEARXNG_URL \
-  FIRECRAWL_API_KEY \
-  FIRECRAWL_BASE_URL \
-  FIRECRAWL_AGENT_URL \
-  MCP_API_KEY \
-  GUARD_LISTEN_HOST \
-  GUARD_LISTEN_PORT \
-  GUARD_ALLOWED_HOSTS \
-  GUARD_UPSTREAM_PORT \
-  GUARD_MAX_BODY_BYTES \
-  GUARD_BODY_READ_TIMEOUT_MS \
-  GUARD_MAX_CONNECTIONS \
-  GUARD_MAX_INFLIGHT_REQUESTS \
-  GUARD_RATE_LIMIT_REQUESTS \
-  GUARD_RATE_LIMIT_WINDOW_MS \
-  RETRIEVER_MAX_INFLIGHT \
-  RETRIEVER_STDIO_MAX_FRAME_BYTES \
-  RETRIEVER_STDIO_MAX_OUTPUT_BYTES \
-  RETRIEVER_RESULT_DIR \
-  RETRIEVER_RESULT_TTL_MS \
-  RETRIEVER_RESULT_MAX_BYTES \
-  RETRIEVER_RESULT_STORE_MAX_BYTES \
-  RETRIEVER_HTTP_CACHE_BYTES \
-  RETRIEVER_HTTP_CACHE_TTL_MS \
-  RETRIEVER_CALL_LOG \
-  RETRIEVER_SPEND_CAPS \
-  RETRIEVER_PROVIDER_COOLDOWN_MS
-do
-  value="${!variable:-}"
-  if [[ -n "${value}" ]]; then
-    clean_env+=("${variable}=${value}")
+# Other settings pass only with a value.
+for variable in "${forwarded_variables[@]}"; do
+  if [[ -n "${!variable:-}" ]]; then
+    export "${variable?}"
+    allowed["${variable}"]=1
   fi
 done
 
+# Withdraw every other exported variable and function from the server's
+# environment. The values travel in the environment of the exec'd node
+# only, never in any process's arguments, which other local users can
+# read (env -i VAR=value would put them there).
+while IFS= read -r variable; do
+  if [[ -z "${allowed["${variable}"]:-}" ]]; then
+    export -n "${variable?}"
+  fi
+done < <(compgen -e)
+while read -r _ _ function_name; do
+  export -nf "${function_name?}"
+done < <(declare -Fx)
+
 # The guard spawns the pinned project-local mcp-proxy on loopback and the
 # stdio server beneath it; PM2 keeps managing this single process.
-exec env -i "${clean_env[@]}" node ./dist/guard.js
+exec "${node_bin}" ./dist/guard.js

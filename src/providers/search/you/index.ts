@@ -110,7 +110,9 @@ export class YouSearchProvider implements SearchProvider {
 					}
 				}
 
-				return results.slice(0, params.limit ?? 20);
+				// Web and news each return up to `count`; the total is
+				// bounded by the same 20-result page size.
+				return results.slice(0, Math.min(params.limit ?? 20, 20));
 			},
 		);
 	}

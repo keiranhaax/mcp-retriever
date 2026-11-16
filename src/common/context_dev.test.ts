@@ -8,6 +8,7 @@ import {
 } from 'vitest';
 import { config } from '../config/env.js';
 import { context_dev_get, context_dev_post } from './context_dev.js';
+import { create_error_response } from './errors.js';
 import { ErrorType } from './types.js';
 
 const fetch_mock = vi.fn();
@@ -60,4 +61,23 @@ describe('Context.dev response validation', () => {
 			});
 		},
 	);
+	it.each([
+		['null', 'Context.dev returned an invalid response shape'],
+		[
+			'{"success":false,"error":"PRIVATE upstream text"}',
+			'Context.dev reported an application failure',
+		],
+		[
+			'{"status":"failed","message":"PRIVATE upstream text"}',
+			'Context.dev reported an application failure',
+		],
+	])('shows the fixed failure text for %s', async (body, message) => {
+		fetch_mock.mockResolvedValue(new Response(body));
+		const error = await context_dev_get('/fixture').catch(
+			(failure: unknown) => failure,
+		);
+		expect(create_error_response(error).error).toBe(
+			`context_dev error [PROVIDER_ERROR]: ${message}`,
+		);
+	});
 });

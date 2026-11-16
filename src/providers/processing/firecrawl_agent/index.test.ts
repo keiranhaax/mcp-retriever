@@ -71,6 +71,30 @@ describe('FirecrawlAgentProvider', () => {
 		},
 	);
 
+	it.each([
+		{ success: false, error: 'PRIVATE_START_CANARY' },
+		{ success: true, error: 'PRIVATE_START_CANARY' },
+	])(
+		'reports a refused start with fixed text only: %j',
+		async (body) => {
+			fetch_mock.mockImplementation(async () => json_response(body));
+			const error = await new FirecrawlAgentProvider()
+				.run_agent('docs')
+				.catch((failure: unknown) => failure);
+			expect(error).toMatchObject({
+				type: 'PROVIDER_ERROR',
+				message: 'Failed to start agent: no job ID returned',
+			});
+			expect(JSON.stringify(error)).not.toContain(
+				'PRIVATE_START_CANARY',
+			);
+			expect(String((error as Error).message)).not.toContain(
+				'PRIVATE_START_CANARY',
+			);
+			expect(fetch_mock).toHaveBeenCalledTimes(1);
+		},
+	);
+
 	it('rejects a malformed provider job ID rather than interpolating it into a URL', async () => {
 		fetch_mock.mockImplementation(async () =>
 			json_response({ success: true, id: '../private' }),

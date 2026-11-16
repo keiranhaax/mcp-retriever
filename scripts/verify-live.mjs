@@ -16,6 +16,9 @@ import { parseEnv } from 'node:util';
 // Explicitly invoked live verification, never part of the default test suite.
 // The parent reviews pricing and reserves each case's allowance before networking.
 // This enforces request counts, not provider billing or automatic top-up policies.
+// No spend cap applies: RETRIEVER_SPEND_CAPS is not passed on, and the
+// server gets a fresh result directory, so caps would start at zero
+// anyway. The reserve_usd ledger and the request rules are the bounds.
 if (process.env.RETRIEVER_LIVE_GUARD === '1') {
 	const nativeFetch = globalThis.fetch;
 	const rules = JSON.parse(process.env.RETRIEVER_LIVE_RULES);

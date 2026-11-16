@@ -334,10 +334,18 @@ export class GitHubSearchProvider implements SearchProvider {
 		}
 		switch (status) {
 			case 401:
-			case 403:
 				throw new ProviderError(
 					ErrorType.API_ERROR,
 					'Invalid or unauthorized GitHub API key',
+					this.name,
+					{ status },
+				);
+			case 403:
+				// Not a rate limit (handled above): the token lacks the
+				// scope or access this search needs.
+				throw new ProviderError(
+					ErrorType.ENTITLEMENT_REQUIRED,
+					'API key does not have access to this endpoint',
 					this.name,
 					{ status },
 				);

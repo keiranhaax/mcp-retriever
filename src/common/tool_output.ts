@@ -20,6 +20,8 @@ export const error_metadata_schema = v.object({
 		'queue_full',
 		'spend_cap',
 		'provider_cooldown',
+		'no_content',
+		'no_results',
 		'upstream_failure',
 	]),
 	retryable: v.boolean(),

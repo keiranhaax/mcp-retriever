@@ -59,9 +59,34 @@ export interface BraveLlmContextOptions {
 	loc_postal_code?: string;
 }
 
+const LOCATION_TEXT_FIELDS = [
+	'loc_city',
+	'loc_state',
+	'loc_state_name',
+	'loc_country',
+	'loc_postal_code',
+] as const;
+const MAX_LOCATION_TEXT = 128;
+// HTTP header values: printable ASCII only, so a control character or a
+// non-Latin-1 name fails here instead of inside fetch.
+const location_text_pattern = /^[\x20-\x7e]*$/;
+
 const validate_location = (
 	options: BraveLlmContextOptions | undefined,
 ) => {
+	for (const field of LOCATION_TEXT_FIELDS) {
+		const value = options?.[field];
+		if (
+			value !== undefined &&
+			(typeof value !== 'string' ||
+				value.length > MAX_LOCATION_TEXT ||
+				!location_text_pattern.test(value))
+		)
+			throw input_error(
+				`${field} must be printable ASCII text of at most ${MAX_LOCATION_TEXT} characters`,
+				'brave_llm_context',
+			);
+	}
 	if (
 		options?.loc_lat !== undefined &&
 		(!Number.isFinite(options.loc_lat) ||
@@ -260,7 +285,7 @@ export class BraveLlmContextProvider {
 						ErrorType.PROVIDER_ERROR,
 						'No context returned for query',
 						this.name,
-						{ retryable: false },
+						{ retryable: false, cause: 'no_results' },
 					);
 				}
 

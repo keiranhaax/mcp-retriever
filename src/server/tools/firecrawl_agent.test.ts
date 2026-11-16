@@ -283,3 +283,83 @@ describe('firecrawl_agent job lifecycle', () => {
 		},
 	);
 });
+
+describe('firecrawl_agent spend contract', () => {
+	beforeEach(() => {
+		config.processing.firecrawl_agent.api_key = 'fc-test-key';
+		fetch_mock.mockReset();
+		vi.stubGlobal('fetch', fetch_mock);
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+	});
+	afterEach(() => {
+		config.processing.firecrawl_agent.api_key = previous_key;
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+	});
+
+	it('is not annotated read-only: a start launches a billable job', () => {
+		expect(registered().definition.annotations).toEqual({
+			readOnlyHint: false,
+			destructiveHint: false,
+			idempotentHint: false,
+			openWorldHint: true,
+		});
+	});
+
+	it('advertises the operator ceiling as the max_credits maximum', async () => {
+		const adapter = new ValibotJsonSchemaAdapter();
+		const advertised = async () =>
+			(
+				(await adapter.toJsonSchema(
+					registered().definition.schema,
+				)) as any
+			).properties.max_credits.maximum;
+		expect(await advertised()).toBe(1000);
+		vi.stubEnv('RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS', '250');
+		expect(await advertised()).toBe(250);
+		expect(
+			v.safeParse(registered().definition.schema, {
+				prompt: 'p',
+				max_credits: 251,
+			}).success,
+		).toBe(false);
+	});
+
+	it('refuses a request above the ceiling before any provider call', async () => {
+		// The handler keeps the ceiling it registered with; calling it
+		// directly goes past the schema's own maximum.
+		vi.stubEnv('RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS', '10');
+		const lowered = registered().handler;
+		const response = await lowered({ prompt: 'p', max_credits: 11 });
+		expect(response.isError).toBe(true);
+		expect(response._meta.retriever.error).toMatchObject({
+			kind: 'bad_input',
+			provider: 'firecrawl_agent',
+		});
+		expect(response.content[0].text).toContain(
+			'max_credits must not exceed the operator ceiling of 10',
+		);
+		// The default request is clamped to a ceiling below 100.
+		fetch_mock.mockImplementation(async () =>
+			json_response({
+				success: true,
+				id: '12345678-1234-4123-8123-123456789abc',
+			}),
+		);
+		expect((await lowered({ prompt: 'p' })).isError).not.toBe(true);
+		expect(
+			JSON.parse(fetch_mock.mock.calls[0][1].body).maxCredits,
+		).toBe(10);
+	});
+
+	it.each(['0', '-5', '1.5', 'many', '1e3'])(
+		'fails startup on a malformed ceiling %s',
+		(raw) => {
+			vi.stubEnv('RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS', raw);
+			expect(() => initialize_firecrawl_agent()).toThrow(
+				`Invalid RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS "${raw}": use a positive integer`,
+			);
+		},
+	);
+});

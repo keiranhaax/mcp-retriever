@@ -103,4 +103,74 @@ describe('BraveSearchProvider', () => {
 		});
 		expect(fetch_mock).toHaveBeenCalledTimes(1);
 	});
+
+	describe('domain filters near the query limits', () => {
+		const sent = () =>
+			new URL(String(fetch_mock.mock.calls[0][0])).searchParams;
+		const domains = Array.from(
+			{ length: 25 },
+			(_, index) => `d${index}.example.com`,
+		);
+		const answer = (urls: string[]) =>
+			fetch_mock.mockResolvedValue(
+				json_response({
+					web: {
+						results: urls.map((url, index) => ({
+							title: `Result ${index}`,
+							url,
+							description: 'snippet',
+						})),
+					},
+				}),
+			);
+
+		it('keeps short domain lists in the query', async () => {
+			answer([]);
+			await new BraveSearchProvider().search({
+				query: 'needle',
+				include_domains: ['a.com', 'b.com'],
+				exclude_domains: ['c.com'],
+			});
+			expect(sent().get('q')).toBe(
+				'needle site:a.com OR site:b.com -site:c.com',
+			);
+			expect(sent().get('count')).toBe('5');
+		});
+
+		it('filters by host locally when the domains would exceed the limits', async () => {
+			answer([
+				'https://d3.example.com/a',
+				'https://elsewhere.test/b',
+				'https://www.d24.example.com/c',
+				'https://spam.test/d',
+			]);
+			const results = await new BraveSearchProvider().search({
+				query: 'needle',
+				limit: 2,
+				include_domains: [...domains, 'spam.test'],
+				exclude_domains: ['spam.test'],
+			});
+			expect(sent().get('q')).toBe('needle');
+			// Ask for the most hits, since some will be filtered out.
+			expect(sent().get('count')).toBe('20');
+			expect(results.map(({ url }) => url)).toEqual([
+				'https://d3.example.com/a',
+				'https://www.d24.example.com/c',
+			]);
+		});
+
+		it('still refuses a query that is too long on its own', async () => {
+			await expect(
+				new BraveSearchProvider().search({
+					query: Array.from({ length: 51 }, () => 'word').join(' '),
+					include_domains: ['a.com'],
+				}),
+			).rejects.toMatchObject({
+				type: 'INVALID_INPUT',
+				message:
+					'Brave query exceeds API limits (400 characters / 50 words). Shorten the query.',
+			});
+			expect(fetch_mock).not.toHaveBeenCalled();
+		});
+	});
 });

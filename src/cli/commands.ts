@@ -1,13 +1,17 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import {
 	credentials_path,
+	env_wins,
+	LOADABLE_SETTINGS,
 	read_credentials,
+	skipped_lines,
 	write_credentials,
 } from '../config/credentials_file.js';
 import { parse_spend_caps } from '../server/spend_caps.js';
 import { banner } from './brand.js';
 import {
 	detect_clients,
+	inline_controls,
 	inline_settings,
 	launch_command,
 	snippet,
@@ -123,6 +127,21 @@ const validate_value = (
 const clean_value = (provider: ProviderSpec, value: string) =>
 	provider.kind === 'url' ? normalize_origin(value) : value.trim();
 
+/**
+ * The settings a key check reads, resolved as the server resolves
+ * them (see `load_credentials_file`): the environment wins over the
+ * credentials file under the same rule.
+ */
+export const effective_settings = (
+	env: CliContext['env'],
+	stored: ReadonlyMap<string, string>,
+): Map<string, string> => {
+	const settings = new Map(stored);
+	for (const name of LOADABLE_SETTINGS)
+		if (env_wins(name, env)) settings.set(name, env[name] ?? '');
+	return settings;
+};
+
 /** Free checks run automatically; paid checks need consent. */
 const maybe_check = async (
 	ctx: CliContext,
@@ -156,7 +175,13 @@ const maybe_check = async (
 	const result = await spin(
 		ctx.io,
 		`Checking ${provider.name}…`,
-		() => run_check(provider, value, values, ctx.fetcher),
+		() =>
+			run_check(
+				provider,
+				value,
+				effective_settings(ctx.env, values),
+				ctx.fetcher,
+			),
 	);
 	report_check(ctx, provider, result);
 	return result;
@@ -261,10 +286,79 @@ const configure_spend_caps = async (
 	else values.delete('RETRIEVER_SPEND_CAPS');
 };
 
+/**
+ * Settles the provider settings a client entry carries inline before
+ * the rewrite takes them out. A name the credentials file lacks
+ * moves there. When the file holds a different value the user picks
+ * one; without a terminal the saved value stays. Updates `values`
+ * and returns names only, never values.
+ */
+export const reconcile_inline = async (
+	ctx: CliContext,
+	client: string,
+	inline: ReadonlyMap<string, string>,
+	values: Map<string, string>,
+): Promise<{ moved: string[]; discarded: string[] }> => {
+	const moved: string[] = [];
+	const discarded: string[] = [];
+	for (const [name, value] of inline) {
+		const saved = values.get(name);
+		if (saved === value) continue;
+		const use_inline =
+			saved === undefined ||
+			(is_interactive(ctx.io) &&
+				(await select(
+					ctx.io,
+					`${name} in ${client} differs from the saved value. Which one do you keep?`,
+					[
+						{
+							value: false,
+							label: 'Keep the saved value',
+							hint: mask(saved, 'key'),
+						},
+						{
+							value: true,
+							label: `Use the value from ${client}`,
+							hint: mask(value, 'key'),
+						},
+					],
+				)));
+		if (use_inline) {
+			values.set(name, value);
+			moved.push(name);
+		} else discarded.push(name);
+	}
+	return { moved, discarded };
+};
+
+const report_client_write = (
+	ctx: CliContext,
+	client: string,
+	result: { backup?: string; moved: string[] },
+	discarded: string[],
+) => {
+	if (discarded.length)
+		step(
+			ctx.io,
+			'warn',
+			`${client}: kept the saved ${discarded.join(', ')}; the inline value was discarded${
+				result.backup ? ` and remains in ${result.backup}` : ''
+			}`,
+		);
+	const keys = result.moved.filter((name) => name.endsWith('_KEY'));
+	if (result.backup && keys.length)
+		step(
+			ctx.io,
+			'warn',
+			`${client}: ${result.backup} still holds ${keys.join(', ')} in plain text (mode 0600); delete it once the new entry works`,
+		);
+};
+
 const connect_clients = async (
 	ctx: CliContext,
 	path: string,
 	values: Map<string, string>,
+	updated: string[],
 ) => {
 	const launch = launch_command(ctx.entry);
 	const clients = detect_clients(ctx.env.HOME);
@@ -291,29 +385,39 @@ const connect_clients = async (
 				`${client.name}: ${client.path}`,
 			);
 			const inline = inline_settings(client.path);
+			const differing = [...inline]
+				.filter(
+					([name, value]) =>
+						values.has(name) && values.get(name) !== value,
+				)
+				.map(([name]) => name);
 			if (inline.size)
 				step(
 					ctx.io,
 					'info',
-					`${client.name}: this entry carries ${[...inline.keys()].join(', ')} inline; writing it moves them into the credentials file`,
+					`${client.name}: this entry carries ${[...inline.keys()].join(', ')} inline; writing it moves them into the credentials file${
+						differing.length
+							? `, which already holds a different ${differing.join(', ')}`
+							: ''
+					}`,
 				);
 			const ok = await confirm(
 				ctx.io,
-				`Write this entry to ${client.name}? Other servers are kept and a .bak copy is made.`,
+				`Write this entry to ${client.name}? Other servers are kept and a private backup is made.`,
 			);
 			if (!ok) continue;
+			const { moved, discarded } = await reconcile_inline(
+				ctx,
+				client.name,
+				inline,
+				values,
+			);
 			try {
 				// Save moved settings before they leave the client config,
-				// so a failed write cannot drop a key. Values chosen in
-				// this run win over inline ones.
-				const moved = [...inline].filter(
-					([name]) => !values.has(name),
-				);
-				if (moved.length) {
-					for (const [name, value] of moved) values.set(name, value);
-					write_credentials(path, values);
-				}
+				// so a failed write cannot drop a key.
+				if (moved.length) write_credentials(path, values);
 				const result = write_json_config(client.path, launch);
+				if (result.status !== 'unchanged') updated.push(client.name);
 				step(
 					ctx.io,
 					'ok',
@@ -325,7 +429,17 @@ const connect_clients = async (
 					step(
 						ctx.io,
 						'ok',
-						`Moved ${moved.map(([name]) => name).join(', ')} into ${path}`,
+						`Moved ${moved.join(', ')} into ${path}`,
+					);
+				report_client_write(ctx, client.name, result, discarded);
+				const overriding = inline_controls(client.path).filter(
+					(name) => values.has(name),
+				);
+				if (overriding.length)
+					step(
+						ctx.io,
+						'warn',
+						`${client.name}: the entry sets ${overriding.join(', ')} inline, which overrides the credentials file for this client`,
 					);
 			} catch (error) {
 				step(
@@ -419,7 +533,19 @@ export const run_setup = async (ctx = default_context()) => {
 		'ok',
 		`Saved ${values.size} setting(s) to ${path} (0600)`,
 	);
-	await connect_clients(ctx, path, values);
+	const updated: string[] = [];
+	try {
+		await connect_clients(ctx, path, values, updated);
+	} catch (error) {
+		if (!(error instanceof Cancelled)) throw error;
+		say(
+			ctx,
+			`Cancelled. The credentials file ${path} was already saved${
+				updated.length ? ` and ${updated.join(', ')} updated` : ''
+			}; nothing else was changed.`,
+		);
+		return 130;
+	}
 	outro(
 		ctx.io,
 		`Done. Restart your MCP client. Edit keys any time with ${c.cyan(ctx.io, 'mcp-retriever keys')}.`,
@@ -431,6 +557,14 @@ const print_list = (ctx: CliContext) => {
 	const path = credentials_path(ctx.env);
 	const values = read_credentials(path);
 	ctx.print(`Credentials file: ${path}`);
+	// Line numbers only: a skipped line may be a pasted key.
+	const skipped = existsSync(path)
+		? skipped_lines(readFileSync(path, 'utf8'))
+		: [];
+	if (skipped.length)
+		ctx.print(
+			`  Ignored line(s) ${skipped.join(', ')} of the file: not NAME=value`,
+		);
 	for (const provider of PROVIDERS) {
 		const { value, source } = source_of(ctx, provider, values);
 		const state = value

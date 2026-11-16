@@ -1,4 +1,16 @@
 {
 	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
-	"extends": ["config:recommended"]
+	"extends": ["config:recommended"],
+	"packageRules": [
+		{
+			"description": "Exact versions carry pnpm patches (pnpm-workspace.yaml, patches/); a bump needs the patch rebased and the transport tests rerun on a fresh install.",
+			"matchPackageNames": [
+				"mcp-proxy",
+				"tmcp",
+				"@tmcp/transport-stdio"
+			],
+			"dependencyDashboardApproval": true,
+			"automerge": false
+		}
+	]
 }

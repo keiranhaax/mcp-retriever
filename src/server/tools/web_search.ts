@@ -227,6 +227,25 @@ export const register_web_search = (
 					{ retryable: false },
 				);
 			}
+			// Refuse controls the chosen provider cannot use rather than
+			// dropping them silently.
+			if (
+				provider !== 'exa' &&
+				[
+					search_type,
+					category,
+					user_location,
+					contents,
+					output_schema,
+					system_prompt,
+					additional_queries,
+				].some((value) => value !== undefined)
+			) {
+				throw input_error(
+					'Exa search controls require provider=exa',
+					'web_search',
+				);
+			}
 			if (
 				provider === 'tavily' &&
 				limit !== undefined &&

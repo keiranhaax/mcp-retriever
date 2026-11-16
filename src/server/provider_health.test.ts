@@ -338,3 +338,92 @@ describe('provider health privacy', () => {
 		).toBeLessThanOrEqual(1024);
 	});
 });
+
+describe('empty outcomes and the runtime-issue log', () => {
+	it.each(['no_content', 'no_results'])(
+		'keeps health, the log and cooldowns out of a %s outcome but counts it',
+		async (cause) => {
+			const { get_provider_metrics_snapshot } =
+				await import('./provider_metrics.js');
+			const { get_provider_cooldown } =
+				await import('./provider_cooldown.js');
+			mark_provider_success('processing', 'fixture');
+			const before = get_provider_health_snapshot();
+			mark_provider_error(
+				'processing',
+				'fixture',
+				new ProviderError(
+					ErrorType.RATE_LIMIT,
+					'The URL yielded no extractable content',
+					'fixture',
+					{ retryable: false, status: 429, cause },
+				),
+				{ tool: 'web_extract', elapsed_ms: 12 },
+			);
+			expect(get_provider_health_snapshot()).toEqual(before);
+			expect(console.warn).not.toHaveBeenCalled();
+			expect(
+				get_provider_cooldown('processing', 'fixture'),
+			).toBeUndefined();
+			expect(
+				get_provider_metrics_snapshot().providers[
+					'processing:fixture'
+				],
+			).toMatchObject({ calls: 2, ok: 1, failed: 1 });
+		},
+	);
+
+	it('says nothing for cancellation and names an unexpected error by class only', () => {
+		mark_provider_error(
+			'search',
+			'fixture',
+			new DOMException('Operation cancelled', 'AbortError'),
+			{ tool: 'web_search' },
+		);
+		expect(console.warn).not.toHaveBeenCalled();
+		mark_provider_error(
+			'search',
+			'fixture',
+			new RangeError('PRIVATE detail'),
+			{ tool: 'web_search' },
+		);
+		expect(console.warn).toHaveBeenCalledWith(
+			'Provider runtime issue: category=search provider=fixture tool=web_search unexpected=RangeError',
+		);
+		// A handler bug is not a provider fault: health is untouched.
+		expect(get_provider_health_snapshot().search).not.toHaveProperty(
+			'fixture',
+		);
+	});
+
+	it('names kind, status and the wrapped failure code without provider text', () => {
+		mark_provider_error(
+			'processing',
+			'tavily',
+			handle_provider_error_safely(),
+			{ tool: 'web_extract' },
+		);
+		expect(console.warn).toHaveBeenCalledWith(
+			'Provider runtime issue: category=processing provider=tavily tool=web_extract kind=upstream_failure code=ENOTFOUND',
+		);
+	});
+});
+
+// A fetch failure wrapped the way the shared error handler wraps it.
+const handle_provider_error_safely = () => {
+	try {
+		handle_provider_error(
+			Object.assign(new TypeError('fetch failed'), {
+				cause: Object.assign(
+					new Error('getaddrinfo ENOTFOUND PRIVATE.example'),
+					{ code: 'ENOTFOUND' },
+				),
+			}),
+			'tavily',
+			'extract',
+		);
+	} catch (error) {
+		return error;
+	}
+	throw new Error('unreachable');
+};

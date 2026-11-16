@@ -150,6 +150,7 @@ export class FirecrawlActionsProvider implements ProcessingProvider {
 						ErrorType.PROVIDER_ERROR,
 						'No data returned from API',
 						this.name,
+						{ retryable: false, cause: 'no_content' },
 					);
 				}
 
@@ -165,6 +166,7 @@ export class FirecrawlActionsProvider implements ProcessingProvider {
 						ErrorType.PROVIDER_ERROR,
 						'No content extracted after performing actions',
 						this.name,
+						{ retryable: false, cause: 'no_content' },
 					);
 				}
 

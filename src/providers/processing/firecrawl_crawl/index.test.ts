@@ -13,12 +13,25 @@ import { FirecrawlCrawlProvider } from './index.js';
 const fetch_mock = vi.fn();
 const previous_api_key = config.processing.firecrawl_crawl.api_key;
 const previous_base_url = config.processing.firecrawl_crawl.base_url;
+const previous_timeout = config.processing.firecrawl_crawl.timeout;
 
 const json_response = (body: unknown) =>
 	new Response(JSON.stringify(body), {
 		status: 200,
 		headers: { 'Content-Type': 'application/json' },
 	});
+const json_response_status = (body: unknown, status: number) =>
+	new Response(JSON.stringify(body), {
+		status,
+		headers: { 'Content-Type': 'application/json' },
+	});
+const methods = () =>
+	fetch_mock.mock.calls.map(([, options]) => options.method);
+const settle = <T>(promise: Promise<T>) =>
+	promise.then(
+		(result) => ({ result }),
+		(error: any) => ({ error }),
+	);
 
 describe('FirecrawlCrawlProvider', () => {
 	beforeEach(() => {
@@ -33,6 +46,7 @@ describe('FirecrawlCrawlProvider', () => {
 	afterEach(() => {
 		config.processing.firecrawl_crawl.api_key = previous_api_key;
 		config.processing.firecrawl_crawl.base_url = previous_base_url;
+		config.processing.firecrawl_crawl.timeout = previous_timeout;
 		vi.useRealTimers();
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
@@ -176,7 +190,7 @@ describe('FirecrawlCrawlProvider', () => {
 		expect(fetch_mock.mock.calls[2][0]).toBe(
 			'https://api.firecrawl.dev/v2/crawl/paged?skip=1',
 		);
-		expect(fetch_mock.mock.calls[2][1].redirect).toBe('error');
+		expect(fetch_mock.mock.calls[2][1].redirect).toBe('manual');
 	});
 
 	it.each([
@@ -202,15 +216,16 @@ describe('FirecrawlCrawlProvider', () => {
 			await vi.advanceTimersByTimeAsync(5000);
 			expect(await promise).toMatchObject({
 				type: 'PROVIDER_ERROR',
-				details: { retryable: false },
+				details: { retryable: false, job_id: 'paged' },
 			});
 			expect(fetch_mock).toHaveBeenCalledTimes(2);
 		},
 	);
 
 	it.each(['failed', 'error', 'cancelled', 'processing', 'scraping'])(
-		'rejects a %s continuation instead of reporting complete results',
+		'returns the pages so far on a %s continuation, never as complete',
 		async (status) => {
+			const next = 'https://api.firecrawl.dev/v2/crawl/paged?skip=1';
 			fetch_mock
 				.mockResolvedValueOnce(
 					json_response({ success: true, id: 'paged' }),
@@ -221,22 +236,144 @@ describe('FirecrawlCrawlProvider', () => {
 						total: 2,
 						completed: 2,
 						data: [{ markdown: 'first' }],
-						next: 'https://api.firecrawl.dev/v2/crawl/paged?skip=1',
+						next,
 					}),
 				)
 				.mockResolvedValueOnce(json_response({ status }));
-			const promise = new FirecrawlCrawlProvider()
-				.process_content('https://example.test')
-				.catch((error: unknown) => error);
+			const promise = new FirecrawlCrawlProvider().process_content(
+				'https://example.test',
+			);
 			await vi.advanceTimersByTimeAsync(5000);
-			expect(await promise).toMatchObject({
-				type: 'PROVIDER_ERROR',
-				message: 'Crawl pagination did not complete',
-				details: { retryable: false },
+			const result = await promise;
+			expect(
+				result.raw_contents?.map((page) => page.content),
+			).toEqual(['first']);
+			expect(result.metadata).toMatchObject({
+				truncated: true,
+				truncation_reason: 'continuation_failed',
+				next,
+				job_id: 'paged',
+				returned_pages: 1,
 			});
 			expect(fetch_mock).toHaveBeenCalledTimes(3);
 		},
 	);
+
+	it('returns the completed pages when a continuation request fails', async () => {
+		const next =
+			'https://api.firecrawl.dev/v2/crawl/crawl-pg?skip=10';
+		fetch_mock.mockImplementationOnce(async () =>
+			json_response({ success: true, id: 'crawl-pg' }),
+		);
+		fetch_mock.mockImplementationOnce(async () =>
+			json_response({
+				status: 'completed',
+				total: 40,
+				completed: 40,
+				data: [
+					{
+						markdown: '# page 1',
+						metadata: { sourceURL: 'https://example.com/1' },
+					},
+				],
+				next,
+			}),
+		);
+		fetch_mock.mockImplementation(async () =>
+			json_response_status({ success: false }, 500),
+		);
+		const promise = new FirecrawlCrawlProvider().process_content(
+			'https://example.com',
+		);
+		await vi.advanceTimersByTimeAsync(6000);
+		const result = await promise;
+		expect(result.raw_contents).toEqual([
+			{ url: 'https://example.com/1', content: '# page 1' },
+		]);
+		expect(result.metadata).toMatchObject({
+			truncated: true,
+			truncation_reason: 'continuation_failed',
+			next,
+			job_id: 'crawl-pg',
+			total: 40,
+			completed: 40,
+		});
+		// A completed job is not cancelled.
+		expect(
+			fetch_mock.mock.calls.map(([, options]) => options.method),
+		).toEqual(['POST', 'GET', 'GET']);
+	});
+
+	it('gives continuation pages their own timeout instead of the polling budget', async () => {
+		config.processing.firecrawl_crawl.timeout = 10_000;
+		fetch_mock.mockImplementationOnce(async () =>
+			json_response({ success: true, id: 'paged' }),
+		);
+		fetch_mock.mockImplementationOnce(async () =>
+			json_response({
+				status: 'completed',
+				data: [{ markdown: 'first' }],
+				next: 'https://api.firecrawl.dev/v2/crawl/paged?skip=1',
+			}),
+		);
+		fetch_mock.mockImplementationOnce(
+			() =>
+				new Promise((resolve) =>
+					setTimeout(
+						() =>
+							resolve(
+								json_response({
+									status: 'completed',
+									data: [{ markdown: 'second' }],
+									next: null,
+								}),
+							),
+						8000,
+					),
+				),
+		);
+		const promise = new FirecrawlCrawlProvider().process_content(
+			'https://example.test',
+		);
+		// The continuation answers at 13 s, after the 10 s budget.
+		await vi.advanceTimersByTimeAsync(13_000);
+		const result = await promise;
+		expect(result.raw_contents?.map((page) => page.content)).toEqual([
+			'first',
+			'second',
+		]);
+		expect(result.metadata).toMatchObject({ truncated: false });
+	});
+
+	it('times out a hanging continuation page and keeps the pages so far', async () => {
+		fetch_mock.mockImplementationOnce(async () =>
+			json_response({ success: true, id: 'paged' }),
+		);
+		fetch_mock.mockImplementationOnce(async () =>
+			json_response({
+				status: 'completed',
+				data: [{ markdown: 'first' }],
+				next: 'https://api.firecrawl.dev/v2/crawl/paged?skip=1',
+			}),
+		);
+		fetch_mock.mockImplementation(
+			(_url, options) =>
+				new Promise((_resolve, reject) =>
+					options.signal.addEventListener('abort', () =>
+						reject(options.signal.reason),
+					),
+				),
+		);
+		const promise = new FirecrawlCrawlProvider().process_content(
+			'https://example.test',
+		);
+		await vi.advanceTimersByTimeAsync(5000 + 30_000);
+		const result = await promise;
+		expect(result.metadata).toMatchObject({
+			truncated: true,
+			truncation_reason: 'continuation_failed',
+		});
+	});
 
 	it('bounds pagination with an honest continuation instead of claiming completion', async () => {
 		fetch_mock.mockImplementationOnce(async () =>
@@ -351,6 +488,289 @@ describe('FirecrawlCrawlProvider', () => {
 		]);
 		expect(methods.at(-1)).toBe('DELETE');
 	});
+
+	describe('when status polling fails', () => {
+		const start = (id: string) =>
+			fetch_mock.mockImplementationOnce(async () =>
+				json_response({ success: true, id }),
+			);
+
+		it('keeps polling through a transient status failure', async () => {
+			start('crawl-flaky');
+			fetch_mock
+				.mockResolvedValueOnce(json_response_status({}, 500))
+				.mockResolvedValueOnce(json_response({ status: { x: 1 } }))
+				.mockResolvedValueOnce(
+					json_response({
+						status: 'completed',
+						data: [{ markdown: 'done' }],
+					}),
+				);
+			const pending = settle(
+				new FirecrawlCrawlProvider().process_content(
+					'https://example.com',
+				),
+			);
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(await pending).toMatchObject({
+				result: { raw_contents: [{ content: 'done' }] },
+			});
+			expect(methods()).toEqual(['POST', 'GET', 'GET', 'GET']);
+		});
+
+		it('ends after three failed polls, cancels the job and keeps its id', async () => {
+			start('crawl-500');
+			fetch_mock.mockImplementation(async (_url, options) =>
+				options.method === 'DELETE'
+					? json_response({ success: true })
+					: json_response_status(
+							{ success: false, error: 'internal' },
+							500,
+						),
+			);
+			const pending = settle(
+				new FirecrawlCrawlProvider().process_content(
+					'https://example.com',
+				),
+			);
+			await vi.advanceTimersByTimeAsync(16_000);
+			expect(await pending).toMatchObject({
+				error: {
+					provider: 'firecrawl_crawl',
+					details: {
+						status: 500,
+						job_id: 'crawl-500',
+						retryable: false,
+					},
+				},
+			});
+			expect(methods()).toEqual([
+				'POST',
+				'GET',
+				'GET',
+				'GET',
+				'DELETE',
+			]);
+			expect(fetch_mock.mock.calls.at(-1)?.[0]).toBe(
+				'https://api.firecrawl.dev/v2/crawl/crawl-500',
+			);
+		});
+
+		it('cancels the job and keeps its id when a status poll is refused', async () => {
+			start('crawl-404');
+			fetch_mock.mockImplementation(async (_url, options) =>
+				options.method === 'DELETE'
+					? json_response({ success: true })
+					: json_response_status({}, 404),
+			);
+			const pending = settle(
+				new FirecrawlCrawlProvider().process_content(
+					'https://example.com',
+				),
+			);
+			await vi.advanceTimersByTimeAsync(6000);
+			expect(await pending).toMatchObject({
+				error: { details: { status: 404, job_id: 'crawl-404' } },
+			});
+			expect(methods()).toEqual(['POST', 'GET', 'DELETE']);
+		});
+
+		it('does not let a failed cancel mask the original error', async () => {
+			start('crawl-500');
+			fetch_mock.mockImplementation(async (_url, options) =>
+				options.method === 'DELETE'
+					? json_response_status({}, 503)
+					: json_response_status({}, 500),
+			);
+			const pending = settle(
+				new FirecrawlCrawlProvider().process_content(
+					'https://example.com',
+				),
+			);
+			await vi.advanceTimersByTimeAsync(16_000);
+			expect(await pending).toMatchObject({
+				error: { details: { status: 500, job_id: 'crawl-500' } },
+			});
+			expect(methods().at(-1)).toBe('DELETE');
+		});
+
+		it('returns pages received before the status polls failed', async () => {
+			start('crawl-mid');
+			fetch_mock
+				.mockResolvedValueOnce(
+					json_response({
+						status: 'scraping',
+						total: 10,
+						completed: 1,
+						data: [
+							{
+								markdown: '# early page',
+								metadata: { sourceURL: 'https://example.com/a' },
+							},
+						],
+					}),
+				)
+				.mockImplementation(async (_url, options) =>
+					options.method === 'DELETE'
+						? json_response({ success: true })
+						: json_response_status({}, 502),
+				);
+			const pending = settle(
+				new FirecrawlCrawlProvider().process_content(
+					'https://example.com',
+				),
+			);
+			await vi.advanceTimersByTimeAsync(21_000);
+			const { result } = (await pending) as { result: any };
+			expect(result.raw_contents).toEqual([
+				{ url: 'https://example.com/a', content: '# early page' },
+			]);
+			expect(result.metadata).toMatchObject({
+				job_id: 'crawl-mid',
+				partial: true,
+				truncated: true,
+				truncation_reason: 'poll_failed',
+				remote_cancelled: true,
+				next: null,
+			});
+			expect(methods().at(-1)).toBe('DELETE');
+		});
+
+		it('keeps the job id when the budget expires before any status', async () => {
+			config.processing.firecrawl_crawl.timeout = 20_000;
+			start('crawl-slow');
+			fetch_mock.mockImplementation((_url, options) =>
+				options.method === 'DELETE'
+					? Promise.resolve(json_response({ success: true }))
+					: new Promise((_resolve, reject) =>
+							options.signal.addEventListener('abort', () =>
+								reject(options.signal.reason),
+							),
+						),
+			);
+			const pending = settle(
+				new FirecrawlCrawlProvider().process_content(
+					'https://example.com',
+				),
+			);
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(await pending).toMatchObject({
+				error: {
+					message: 'Operation timed out',
+					details: {
+						cause: 'timeout',
+						job_id: 'crawl-slow',
+						retryable: false,
+					},
+				},
+			});
+			expect(methods().at(-1)).toBe('DELETE');
+		});
+	});
+
+	describe('when the job ends unsuccessfully', () => {
+		it.each([
+			{ status: 'failed', reason: 'job_failed' },
+			{ status: 'error', reason: 'job_failed' },
+			{ status: 'cancelled', reason: 'job_cancelled' },
+		])(
+			'returns the pages a $status job still carries',
+			async ({ status, reason }) => {
+				fetch_mock
+					.mockResolvedValueOnce(
+						json_response({ success: true, id: 'crawl-end' }),
+					)
+					.mockResolvedValueOnce(
+						json_response({
+							status,
+							total: 5,
+							completed: 2,
+							data: [
+								{
+									markdown: '# kept',
+									metadata: { sourceURL: 'https://example.com/k' },
+								},
+							],
+							next: 'https://api.firecrawl.dev/v2/crawl/crawl-end?skip=1',
+						}),
+					);
+				const pending = settle(
+					new FirecrawlCrawlProvider().process_content(
+						'https://example.com',
+					),
+				);
+				await vi.advanceTimersByTimeAsync(5000);
+				const { result } = (await pending) as { result: any };
+				expect(result.raw_contents).toEqual([
+					{ url: 'https://example.com/k', content: '# kept' },
+				]);
+				expect(result.metadata).toMatchObject({
+					job_id: 'crawl-end',
+					partial: true,
+					job_status: status,
+					truncated: true,
+					truncation_reason: reason,
+					remote_cancelled: false,
+					next: null,
+				});
+				// A terminal job needs no cancel.
+				expect(methods()).toEqual(['POST', 'GET']);
+			},
+		);
+
+		it.each(['failed', 'cancelled'])(
+			'reports a %s job without pages with its id',
+			async (status) => {
+				fetch_mock
+					.mockResolvedValueOnce(
+						json_response({ success: true, id: 'crawl-end' }),
+					)
+					.mockResolvedValueOnce(json_response({ status }));
+				const pending = settle(
+					new FirecrawlCrawlProvider().process_content(
+						'https://example.com',
+					),
+				);
+				await vi.advanceTimersByTimeAsync(5000);
+				expect(await pending).toMatchObject({
+					error: {
+						type: 'PROVIDER_ERROR',
+						message: `Job failed: ${status}`,
+						details: { job_id: 'crawl-end', retryable: false },
+					},
+				});
+				expect(methods()).toEqual(['POST', 'GET']);
+			},
+		);
+	});
+
+	it.each([
+		{ label: 'no pages', data: [] },
+		{ label: 'only failed pages', data: [{ error: 'blocked' }] },
+	])(
+		'marks a completed crawl with $label as no_content',
+		async ({ data }) => {
+			fetch_mock
+				.mockResolvedValueOnce(
+					json_response({ success: true, id: 'crawl-empty' }),
+				)
+				.mockResolvedValueOnce(
+					json_response({ status: 'completed', data }),
+				);
+			const pending = settle(
+				new FirecrawlCrawlProvider().process_content(
+					'https://example.com',
+				),
+			);
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(await pending).toMatchObject({
+				error: {
+					type: 'PROVIDER_ERROR',
+					details: { cause: 'no_content', retryable: false },
+				},
+			});
+		},
+	);
 
 	it('cancels the remote job when the client aborts mid-crawl', async () => {
 		fetch_mock.mockImplementationOnce(async () =>

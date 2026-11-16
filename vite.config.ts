@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite-plus';
+import { build_identity } from './src/build_identity.ts';
 
 export default defineConfig({
 	pack: {
@@ -7,9 +8,17 @@ export default defineConfig({
 		sourcemap: true,
 		dts: false,
 		outExtensions: () => ({ js: '.js' }),
+		// dist/ reports the version and commit it was built from, not
+		// whatever package.json says when it starts.
+		define: {
+			__RETRIEVER_BUILD__: JSON.stringify(
+				build_identity(new URL('./', import.meta.url)),
+			),
+		},
 	},
 	test: {
 		include: ['src/**/*.test.ts'],
+		setupFiles: ['src/test_setup.ts'],
 	},
 	fmt: {
 		useTabs: true,

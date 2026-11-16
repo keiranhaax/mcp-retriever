@@ -182,11 +182,11 @@ describe('cooldown_trigger', () => {
 });
 
 describe('note_provider_failure', () => {
-	it('keys the window on the health unit, category plus provider', () => {
+	it('keys a 5xx window on the health unit, category plus provider', () => {
 		note_provider_failure(
 			'processing',
 			'tavily',
-			rate_limited(),
+			failure(ErrorType.PROVIDER_ERROR, { status: 503 }),
 			now,
 		);
 		expect(
@@ -195,9 +195,81 @@ describe('note_provider_failure', () => {
 		expect(
 			get_provider_cooldown('search', 'tavily', now),
 		).toBeUndefined();
+		expect(
+			get_provider_cooldown('ai_response', 'tavily_research', now),
+		).toBeUndefined();
 		expect(() =>
 			assert_provider_not_cooling('search', 'tavily', now),
 		).not.toThrow();
+	});
+
+	it('cools every provider of the credential family after a rate limit', () => {
+		note_provider_failure('search', 'brave', rate_limited(), now);
+		const refused = (
+			category: 'search' | 'ai_response' | 'processing',
+			provider: string,
+		) => {
+			try {
+				assert_provider_not_cooling(category, provider, now);
+				return false;
+			} catch (error) {
+				return (
+					public_error_metadata(error).kind === 'provider_cooldown'
+				);
+			}
+		};
+		expect({
+			brave: refused('search', 'brave'),
+			brave_news: refused('search', 'brave_news'),
+			brave_media: refused('search', 'brave_media'),
+			brave_llm_context: refused('processing', 'brave_llm_context'),
+			brave_answers: refused('ai_response', 'brave_answers'),
+			exa: refused('search', 'exa'),
+			you: refused('search', 'you'),
+		}).toEqual({
+			brave: true,
+			brave_news: true,
+			brave_media: true,
+			brave_llm_context: true,
+			brave_answers: true,
+			exa: false,
+			you: false,
+		});
+		expect(
+			get_provider_cooldown('processing', 'brave_llm_context', now),
+		).toEqual({ until: new Date(now + 60_000), status: 429 });
+		// The later of a provider's own window and its family's applies.
+		note_provider_failure(
+			'search',
+			'brave_news',
+			failure(ErrorType.PROVIDER_ERROR, {
+				status: 503,
+				reset_time: new Date(now + 300_000),
+			}),
+			now,
+		);
+		expect(
+			get_provider_cooldown('search', 'brave_news', now)?.until,
+		).toEqual(new Date(now + 300_000));
+		expect(
+			get_provider_cooldown('search', 'brave', now)?.until,
+		).toEqual(new Date(now + 60_000));
+		expect(
+			get_provider_cooldown('search', 'brave', now + 60_000),
+		).toBeUndefined();
+	});
+
+	it('never starts a cooldown for an empty outcome', () => {
+		for (const cause of ['no_content', 'no_results'])
+			note_provider_failure(
+				'search',
+				'fixture',
+				failure(ErrorType.RATE_LIMIT, { status: 429, cause }),
+				now,
+			);
+		expect(
+			get_provider_cooldown('search', 'fixture', now),
+		).toBeUndefined();
 	});
 
 	it('uses the default window when no Retry-After is present', () => {

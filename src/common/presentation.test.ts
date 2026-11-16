@@ -14,6 +14,7 @@ import {
 	tool_result_bytes,
 } from './presentation.js';
 import { read_result_chunk } from './result_store.js';
+import { tool_success_bytes } from './tool_output.js';
 
 let directory: string;
 const options = {
@@ -213,4 +214,121 @@ it('retains aggregate-quota eviction and separate-directory isolation', () => {
 	expect(() => read_result_chunk(second.result_id)).toThrow(
 		'Result not found or expired',
 	);
+});
+
+it.each(['compact', 'full'] as const)(
+	'shows string warnings the result carries in %s mode',
+	(response_mode) => {
+		const notice =
+			'1 of 1 URL came from a Wayback Machine snapshot, not the live page: https://example.test/ (captured 2024-01-02)';
+		const response: any = present_result(
+			{ ...fixture('evidence'), metadata: { warnings: [notice, 7] } },
+			{ ...options, response_mode, output_budget_bytes: 12000 },
+		);
+		expect(response.warnings).toContain(notice);
+		expect(response.warnings).not.toContain(7);
+	},
+);
+
+it('keeps legacy mode unchanged by result warnings', () => {
+	const result = {
+		...fixture('evidence'),
+		metadata: { warnings: ['notice'] },
+	};
+	const response: any = present_result(result, {
+		...options,
+		response_mode: 'legacy',
+		output_budget_bytes: undefined,
+	});
+	expect(response).toEqual(result);
+});
+
+it('bounds how many result warnings are shown and how long', () => {
+	const response: any = present_result(
+		{
+			...fixture('evidence'),
+			metadata: {
+				failed_urls: ['https://example.test/failed'],
+				warnings: Array.from({ length: 50 }, (_, i) =>
+					`${i}:`.padEnd(100_000, '😀'),
+				),
+			},
+		},
+		{ ...options, output_budget_bytes: 12000 },
+	);
+	const lifted = response.warnings.filter((text: string) =>
+		/^\d+:/.test(text),
+	);
+	expect(lifted.map((text: string) => text.slice(0, 2))).toEqual([
+		'0:',
+		'1:',
+		'2:',
+	]);
+	for (const text of lifted) {
+		expect(text.length).toBeLessThanOrEqual(300);
+		expect(text.endsWith('…')).toBe(true);
+		// No surrogate pair is split by the cut.
+		expect(text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+	}
+	expect(response.warnings[0]).toBe(
+		'Provider reported failed sources; retained content includes successful sources only.',
+	);
+	expect(tool_result_bytes(response)).toBeLessThanOrEqual(12000);
+});
+
+it.each(['compact', 'full'] as const)(
+	'drops lifted warnings rather than refuse a %s envelope that cannot fit them',
+	(response_mode) => {
+		// Three notices at the 300-character cap; through the real MCP
+		// envelope each character counts twice.
+		const notices = [1, 2, 3].map(
+			(n) =>
+				`Archived ${n}: ${'https://example.test/gone/'.padEnd(287, 'x')}`,
+		);
+		const response: any = present_result(
+			{
+				...fixture(),
+				metadata: {
+					failed_urls: ['https://example.test/failed'],
+					warnings: notices,
+				},
+			},
+			{
+				...options,
+				response_mode,
+				output_budget_bytes: 2048,
+				measure_bytes: tool_success_bytes,
+			},
+		);
+		// The presentation layer's own warning stays; the lifted ones are
+		// dropped from the envelope only.
+		expect(response.warnings).toContain(
+			'Provider reported failed sources; retained content includes successful sources only.',
+		);
+		for (const notice of notices)
+			expect(response.warnings).not.toContain(notice);
+		expect(tool_success_bytes(response)).toBeLessThanOrEqual(2048);
+		const stored = read_result_chunk(
+			response.result_id,
+			1,
+			500,
+		).content;
+		for (const notice of notices) expect(stored).toContain(notice);
+	},
+);
+
+it('keeps a complete result inline when only lifted warnings overflow it', () => {
+	const notices = [1, 2, 3].map(
+		(n) =>
+			`Archived ${n}: ${'https://example.test/gone/'.padEnd(287, 'x')}`,
+	);
+	const response: any = present_result(
+		{ ...fixture('e'.repeat(400)), metadata: { warnings: notices } },
+		{ ...options, output_budget_bytes: 2048 },
+	);
+	expect(response.metadata.local_completeness).toBe('complete');
+	expect(response).not.toHaveProperty('warnings');
+	// The notices are still in the inline result itself.
+	expect(response.result.metadata.warnings).toEqual(notices);
+	expect(tool_result_bytes(response)).toBeLessThanOrEqual(2048);
 });

@@ -16,7 +16,7 @@ it('prevents hidden redirect hops when an HTTP budget is active', async () => {
 		() => http_json('fixture', 'https://example.test/api'),
 		{ http_budget: { limit: 2, used: 0 } },
 	);
-	expect(fetch_mock.mock.calls[0][1].redirect).toBe('error');
+	expect(fetch_mock.mock.calls[0][1].redirect).toBe('manual');
 });
 
 it('isolates concurrent request budgets and inherits them in nested contexts', async () => {

@@ -1,6 +1,7 @@
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
+import { input_error } from '../../common/errors.js';
 import { is_api_key_valid } from '../../common/validation.js';
 import { config } from '../../config/env.js';
 import { GitHubSearchProvider } from '../../providers/search/github/index.js';
@@ -63,6 +64,11 @@ export const register_github_search = (
 			}),
 		},
 		async ({ query, search_type = 'code', limit, sort }) => {
+			if (sort !== undefined && search_type !== 'repositories')
+				throw input_error(
+					'sort is only supported for repository search',
+					'github',
+				);
 			switch (search_type) {
 				case 'code':
 					return provider!.search_code({ query, limit });

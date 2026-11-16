@@ -24,6 +24,41 @@ const is_record = (
 const is_measurement = (value: unknown): value is number =>
 	typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
+// Where each credential family reports the cost of a call, in which
+// unit. Every other provider (Brave, You, Linkup, GitHub, Context.dev,
+// SearXNG) reports nothing, so a spending cap cannot accrue for it.
+const usage_readers: ReadonlyArray<{
+	family: string;
+	unit: 'credits' | 'usd';
+	read: (raw: Record<string, unknown>) => unknown;
+}> = [
+	{
+		family: 'firecrawl',
+		unit: 'credits',
+		read: (raw) => raw.creditsUsed,
+	},
+	{
+		family: 'exa',
+		unit: 'usd',
+		read: (raw) =>
+			is_record(raw.costDollars) ? raw.costDollars.total : undefined,
+	},
+	{
+		family: 'tavily',
+		unit: 'credits',
+		read: (raw) =>
+			is_record(raw.usage) ? raw.usage.credits : undefined,
+	},
+];
+
+const usage_reader = (provider: string) =>
+	usage_readers.find(({ family }) => provider.startsWith(family));
+
+/** The unit a provider's responses report usage in, if any. */
+export const reported_usage_unit = (
+	provider: string,
+): 'credits' | 'usd' | undefined => usage_reader(provider)?.unit;
+
 export const set_response_metadata = (
 	result: object,
 	raw: unknown,
@@ -45,23 +80,11 @@ export const set_response_metadata = (
 	if (is_measurement(raw.response_time)) {
 		metadata.response_time_seconds = raw.response_time;
 	}
-	if (
-		provider === 'firecrawl_agent' &&
-		is_measurement(raw.creditsUsed)
-	) {
-		metadata.usage = { credits: raw.creditsUsed };
-	} else if (
-		provider.startsWith('exa') &&
-		is_record(raw.costDollars) &&
-		is_measurement(raw.costDollars.total)
-	) {
-		metadata.usage = { usd: raw.costDollars.total };
-	} else if (
-		provider.startsWith('tavily') &&
-		is_record(raw.usage) &&
-		is_measurement(raw.usage.credits)
-	) {
-		metadata.usage = { credits: raw.usage.credits };
+	const reader = usage_reader(provider);
+	const used = reader?.read(raw);
+	if (reader && is_measurement(used)) {
+		metadata.usage =
+			reader.unit === 'credits' ? { credits: used } : { usd: used };
 	}
 	if (Object.keys(metadata).length > 0) {
 		response_metadata.set(result, metadata);

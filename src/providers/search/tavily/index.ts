@@ -4,8 +4,12 @@ import { provider_json_request } from '../../../common/provider_request.js';
 import { set_response_metadata } from '../../../common/response_metadata.js';
 import {
 	apply_search_operators,
-	build_query_with_operators,
+	type DomainFilter,
+	filter_by_domains,
+	parse_domain_filter,
 	parse_search_operators,
+	top_level_operators,
+	without_operators,
 } from '../../../common/search_operators.js';
 import {
 	BaseSearchParams,
@@ -16,6 +20,7 @@ import {
 } from '../../../common/types.js';
 import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
+import { tavily_country } from './countries.js';
 
 export const tavily_search_controls_schema = v.object({
 	search_depth: v.optional(
@@ -67,15 +72,40 @@ const normalize_tavily_date = (date: string) => {
 	return date;
 };
 
-const tavily_country_aliases: Record<string, string> = {
-	uk: 'united kingdom',
-	us: 'united states',
-	usa: 'united states',
-};
+interface DomainLists {
+	/** Hosts Tavily can enforce natively. */
+	send: string[];
+	/** Path filters Tavily cannot express; applied to the results. */
+	local: DomainFilter[];
+}
 
-const normalize_tavily_country = (location: string) => {
-	const normalized = location.toLowerCase().replace(/-/g, ' ');
-	return tavily_country_aliases[normalized] ?? normalized;
+// Tavily takes bare domains only. A path is stripped for the request
+// and enforced locally; an excluded path is enforced locally only,
+// since excluding its whole host would drop unrelated pages.
+const domain_lists = (
+	values: string[],
+	mode: 'include' | 'exclude',
+): DomainLists => {
+	const filters = values.map(parse_domain_filter);
+	const send = new Set<string>();
+	filters.forEach((filter, index) => {
+		if (!filter) send.add(values[index]);
+		else if (mode === 'include' || !filter.path)
+			send.add(filter.host);
+	});
+	const parsed = filters.filter(
+		(filter): filter is DomainFilter => filter !== undefined,
+	);
+	// An include list is one OR filter, so it is checked locally as a
+	// whole, and only when every entry could be read.
+	const local =
+		mode === 'exclude'
+			? parsed.filter((filter) => filter.path)
+			: parsed.length === filters.length &&
+				  parsed.some((filter) => filter.path)
+				? parsed
+				: [];
+	return { send: [...send], local };
 };
 
 export class TavilySearchProvider implements SearchProvider {
@@ -99,23 +129,34 @@ export class TavilySearchProvider implements SearchProvider {
 
 		const parsed_query = parse_search_operators(params.query);
 		const search_params = apply_search_operators(parsed_query);
-		// Native API filters are global constraints. Do not hoist them out
-		// of Boolean/grouped expressions, or collapse repeated scalars.
+		// Native API filters are global constraints. Lift only operators
+		// that constrain the whole query, never out of OR, NOT or groups,
+		// and never collapse repeated scalars.
 		const can_map =
 			!parsed_query.operators.some((op) => op.type === 'boolean') &&
 			!/[()]/.test(params.query);
-		const mapped_types = parsed_query.operators
-			.filter(
-				(op) =>
-					can_map &&
-					(op.type === 'site' ||
-						op.type === 'exclude_site' ||
-						(['before', 'after', 'location'].includes(op.type) &&
-							parsed_query.operators.filter(
-								(other) => other.type === op.type,
-							).length === 1)),
-			)
-			.map((op) => op.type);
+		const lifted = top_level_operators(parsed_query, [
+			'site',
+			'exclude_site',
+			'before',
+			'after',
+			'location',
+		]).filter((op) =>
+			op.type === 'site' || op.type === 'exclude_site'
+				? parse_domain_filter(op.value) !== undefined
+				: parsed_query.operators.filter(
+						(other) => other.type === op.type,
+					).length === 1,
+		);
+		const lifted_value = (type: string) =>
+			lifted.find((op) => op.type === type)?.value;
+		const location = lifted_value('location');
+		const country =
+			location === undefined ? undefined : tavily_country(location);
+		const ignored_operators =
+			location !== undefined && country === undefined
+				? ['location']
+				: [];
 
 		if (
 			params.time_range !== undefined &&
@@ -133,7 +174,7 @@ export class TavilySearchProvider implements SearchProvider {
 		if (
 			params.topic !== undefined &&
 			params.topic !== 'general' &&
-			mapped_types.includes('location')
+			country !== undefined
 		) {
 			throw new ProviderError(
 				ErrorType.INVALID_INPUT,
@@ -144,52 +185,41 @@ export class TavilySearchProvider implements SearchProvider {
 		}
 
 		// Merge operator-extracted domains with explicit params
-		const include_domains = [
-			...(params.include_domains ?? []),
-			...(mapped_types.includes('site')
-				? (search_params.include_domains ?? [])
-				: []),
-		];
-		const exclude_domains = [
-			...(params.exclude_domains ?? []),
-			...(mapped_types.includes('exclude_site')
-				? (search_params.exclude_domains ?? [])
-				: []),
-		];
+		const include = domain_lists(
+			[
+				...(params.include_domains ?? []),
+				...lifted
+					.filter((op) => op.type === 'site')
+					.map((op) => op.value),
+			],
+			'include',
+		);
+		const exclude = domain_lists(
+			[
+				...(params.exclude_domains ?? []),
+				...lifted
+					.filter((op) => op.type === 'exclude_site')
+					.map((op) => op.value),
+			],
+			'exclude',
+		);
 
 		const request_body: Record<string, any> = {
-			query: sanitize_query(
-				build_query_with_operators(
-					search_params,
-					undefined,
-					undefined,
-					{ exclude_operators: mapped_types },
-				),
-			),
+			query: sanitize_query(without_operators(params.query, lifted)),
 			max_results: Math.min(params.limit ?? 5, 20),
-			include_domains:
-				include_domains.length > 0 ? include_domains : [],
-			exclude_domains:
-				exclude_domains.length > 0 ? exclude_domains : [],
+			include_domains: include.send,
+			exclude_domains: exclude.send,
 			search_depth: params.search_depth ?? 'basic',
 			topic: params.topic ?? 'general',
 			time_range: params.time_range,
+			include_usage: true,
 		};
 
 		// Map date operators to Tavily's start_date/end_date
-		if (search_params.date_after && mapped_types.includes('after')) {
-			request_body.start_date = normalize_tavily_date(
-				search_params.date_after,
-			);
-		}
-		if (
-			search_params.date_before &&
-			mapped_types.includes('before')
-		) {
-			request_body.end_date = normalize_tavily_date(
-				search_params.date_before,
-			);
-		}
+		const after = lifted_value('after');
+		if (after) request_body.start_date = normalize_tavily_date(after);
+		const before = lifted_value('before');
+		if (before) request_body.end_date = normalize_tavily_date(before);
 
 		// Map exact phrases to Tavily's exact_match
 		if (
@@ -200,12 +230,8 @@ export class TavilySearchProvider implements SearchProvider {
 			request_body.exact_match = true;
 		}
 
-		// Map location operator to Tavily's country param
-		if (search_params.location && mapped_types.includes('location')) {
-			request_body.country = normalize_tavily_country(
-				search_params.location,
-			);
-		}
+		// Tavily rejects anything but its documented country names.
+		if (country) request_body.country = country;
 
 		return provider_json_request(
 			this.name,
@@ -222,13 +248,20 @@ export class TavilySearchProvider implements SearchProvider {
 				operation: 'fetch search results',
 			},
 			(data) => {
-				const results = (data.results ?? []).map((result) => ({
-					title: result.title,
-					url: result.url,
-					snippet: result.content,
-					score: result.score,
-					source_provider: this.name,
-				}));
+				const results: SearchResult[] = filter_by_domains(
+					(data.results ?? []).map((result) => ({
+						title: result.title,
+						url: result.url,
+						snippet: result.content,
+						score: result.score,
+						source_provider: this.name,
+					})),
+					include.local,
+					exclude.local,
+				);
+				if (ignored_operators.length)
+					for (const result of results)
+						result.metadata = { ignored_operators };
 				set_response_metadata(results, data);
 				return results;
 			},

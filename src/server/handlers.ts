@@ -80,13 +80,13 @@ export const setup_handlers = (server: McpServer<GenericSchema>) => {
 			if (providerMatch) {
 				const providerName = providerMatch[1];
 
-				const category = available_providers.search.has(providerName)
-					? 'search'
-					: available_providers.ai_response.has(providerName)
-						? 'ai_response'
-						: available_providers.processing.has(providerName)
-							? 'processing'
-							: undefined;
+				// tavily and exa, for example, serve several categories.
+				const categories = (
+					['search', 'ai_response', 'processing'] as const
+				).filter((category) =>
+					available_providers[category].has(providerName),
+				);
+				const [category] = categories;
 
 				if (!category) {
 					throw new Error(
@@ -94,6 +94,7 @@ export const setup_handlers = (server: McpServer<GenericSchema>) => {
 					);
 				}
 
+				const health = get_provider_health_snapshot();
 				return {
 					contents: [
 						{
@@ -104,10 +105,14 @@ export const setup_handlers = (server: McpServer<GenericSchema>) => {
 									name: providerName,
 									status: 'registered',
 									category,
-									runtime_health:
-										get_provider_health_snapshot()[category][
-											providerName
-										],
+									categories,
+									runtime_health: health[category][providerName],
+									runtime_health_by_category: Object.fromEntries(
+										categories.map((name) => [
+											name,
+											health[name][providerName],
+										]),
+									),
 								},
 								null,
 								2,

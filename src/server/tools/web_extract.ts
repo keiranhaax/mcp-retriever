@@ -15,7 +15,10 @@ import {
 	validate_processing_urls,
 } from '../../common/validation.js';
 import { config } from '../../config/env.js';
-import { define_presented_tool } from './define_tool.js';
+import {
+	define_presented_tool,
+	distinct_urls,
+} from './define_tool.js';
 import { tool_descriptions } from './descriptions.js';
 
 // Concrete provider imports
@@ -407,6 +410,8 @@ export const register_web_extract = (
 			},
 			category: 'processing',
 			provider: (input) => input.provider,
+			// A list costs per page: the estimate is kept per URL.
+			units: (input) => distinct_urls(input.url),
 			schema: v.object({
 				...presentation_schema.entries,
 				chunks_per_source: v.optional(

@@ -6,6 +6,7 @@ import {
 	context_dev_post,
 	require_one,
 } from '../../common/context_dev.js';
+import { public_error_metadata } from '../../common/errors.js';
 import { ErrorType, ProviderError } from '../../common/types.js';
 import {
 	is_api_key_valid,
@@ -65,6 +66,13 @@ const optional_query = (values: Record<string, unknown>) => {
 
 const public_url = (url: string, tool_name: string) =>
 	validate_processing_urls(url, tool_name)[0];
+
+// Built from the public classification only; provider text never
+// reaches the client.
+const lookup_warning = (lookup: string, reason: unknown) => {
+	const { kind, http_status } = public_error_metadata(reason);
+	return `Context.dev ${lookup} lookup failed (${kind}${http_status ? `, HTTP ${http_status}` : ''}); only the other part is returned.`;
+};
 
 const register_context_web_extract = (
 	server: McpServer<GenericSchema>,
@@ -396,14 +404,36 @@ const register_context_styleguide = (
 				timeoutMS,
 				maxAgeMs,
 			});
-			// Both are independent paid lookups; issue them together.
-			const [styleguide, fonts] = await Promise.all([
+			// Both are independent paid lookups; issue them together and
+			// keep whichever answered when only one of them fails.
+			const [styleguide, fonts] = await Promise.allSettled([
 				context_dev_get('/web/styleguide', params),
 				include_fonts
 					? context_dev_get('/web/fonts', params)
 					: Promise.resolve(undefined),
 			]);
-			return { styleguide, fonts };
+			for (const part of [styleguide, fonts])
+				if (
+					part.status === 'rejected' &&
+					public_error_metadata(part.reason).kind === 'cancelled'
+				)
+					throw part.reason;
+			if (styleguide.status === 'rejected') {
+				if (!include_fonts || fonts.status === 'rejected')
+					throw styleguide.reason;
+				return {
+					styleguide: undefined,
+					fonts: fonts.value,
+					warnings: [lookup_warning('styleguide', styleguide.reason)],
+				};
+			}
+			if (fonts.status === 'rejected')
+				return {
+					styleguide: styleguide.value,
+					fonts: undefined,
+					warnings: [lookup_warning('fonts', fonts.reason)],
+				};
+			return { styleguide: styleguide.value, fonts: fonts.value };
 		},
 	);
 };

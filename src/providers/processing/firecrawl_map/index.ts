@@ -4,6 +4,10 @@ import {
 	make_firecrawl_request,
 	validate_firecrawl_response,
 } from '../../../common/firecrawl_utils.js';
+import {
+	get_response_metadata,
+	mark_response_cached,
+} from '../../../common/response_metadata.js';
 import { retry_with_backoff } from '../../../common/retry.js';
 import {
 	ErrorType,
@@ -30,6 +34,18 @@ const firecrawl_map_response_schema = v.object({
 	),
 	error: v.optional(v.string()),
 });
+
+type FirecrawlMapResponse = v.InferOutput<
+	typeof firecrawl_map_response_schema
+>;
+
+// Whether a map discovered any URL. The check below and the cache
+// share this rule, so an empty answer is never replayed.
+const found_links = (
+	data: FirecrawlMapResponse,
+): data is FirecrawlMapResponse & {
+	links: NonNullable<FirecrawlMapResponse['links']>;
+} => Boolean(data.links?.length);
 
 export class FirecrawlMapProvider implements ProcessingProvider {
 	name = 'firecrawl_map';
@@ -72,7 +88,7 @@ export class FirecrawlMapProvider implements ProcessingProvider {
 					firecrawl_map_response_schema,
 					undefined,
 					// Mapping a site is an idempotent lookup.
-					{ cacheable: true },
+					{ cacheable: true, cache_if: found_links },
 				);
 
 				validate_firecrawl_response(
@@ -81,12 +97,12 @@ export class FirecrawlMapProvider implements ProcessingProvider {
 					'Error mapping website',
 				);
 
-				// Check if we have links
-				if (!map_data.links || map_data.links.length === 0) {
+				if (!found_links(map_data)) {
 					throw new ProviderError(
 						ErrorType.PROVIDER_ERROR,
 						'No URLs discovered during mapping',
 						this.name,
+						{ retryable: false, cause: 'no_results' },
 					);
 				}
 
@@ -110,7 +126,7 @@ export class FirecrawlMapProvider implements ProcessingProvider {
 					},
 				];
 
-				return {
+				const result: ProcessingResult = {
 					content: formatted_content,
 					raw_contents,
 					metadata: {
@@ -122,6 +138,9 @@ export class FirecrawlMapProvider implements ProcessingProvider {
 					},
 					source_provider: this.name,
 				};
+				if (get_response_metadata(map_data)?.cached === true)
+					mark_response_cached(result);
+				return result;
 			} catch (error) {
 				handle_provider_error(error, this.name, 'map website');
 			}

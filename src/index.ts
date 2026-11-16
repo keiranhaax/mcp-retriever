@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { build_info, startup_line } from './build_info.js';
 import { load_credentials_file } from './config/credentials_file.js';
 
-const { name, version } = JSON.parse(
-	readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
-) as { name: string; version: string };
+// Embedded at build time; package.json only when run from source.
+const { name, version } = build_info;
 
 const argv = process.argv.slice(2);
 if (argv.length > 0) {
@@ -29,5 +28,5 @@ if (argv.length > 0) {
 	const server = create_server({ name, version });
 	const transport = new StdioTransport(server);
 	transport.listen();
-	console.error('Retriever MCP server running on stdio');
+	console.error(`${startup_line(build_info)}, running on stdio`);
 }

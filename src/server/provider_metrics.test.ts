@@ -287,3 +287,67 @@ describe('provider metrics', () => {
 		);
 	});
 });
+
+describe('latency figures', () => {
+	beforeEach(() => {
+		reset_provider_metrics();
+	});
+
+	it('averages only timed calls that reached the provider', () => {
+		const base = {
+			category: 'search' as const,
+			provider: 'x',
+			tool: 'search_and_read',
+		};
+		record_provider_outcome({ ...base, ok: true, elapsed_ms: 1000 });
+		// No timing at all.
+		record_provider_outcome({ ...base, ok: true });
+		// Local refusals: the provider never saw these.
+		for (const kind of [
+			'spend_cap',
+			'provider_cooldown',
+			'bad_input',
+			'queue_full',
+			'cancelled',
+		] as const)
+			record_provider_outcome({
+				...base,
+				ok: false,
+				kind,
+				elapsed_ms: 1,
+			});
+		// A provider failure is a real round trip.
+		record_provider_outcome({
+			...base,
+			ok: false,
+			kind: 'upstream_failure',
+			elapsed_ms: 3000,
+		});
+		const snapshot =
+			get_provider_metrics_snapshot().providers['search:x'];
+		expect(snapshot.calls).toBe(8);
+		expect(snapshot.latency_ms).toEqual({
+			samples: 2,
+			mean: 2000,
+			p50: 1000,
+			p95: 3000,
+			max: 3000,
+		});
+	});
+
+	it('keeps the mean exact once the sample reservoir is full', () => {
+		for (let i = 0; i < 300; i++)
+			record_provider_outcome({
+				category: 'search',
+				provider: 'x',
+				ok: true,
+				elapsed_ms: i < 100 ? 10 : 20,
+			});
+		const { latency_ms } =
+			get_provider_metrics_snapshot().providers['search:x'];
+		expect(latency_ms.samples).toBe(256);
+		expect(latency_ms.mean).toBe(
+			Math.round((100 * 10 + 200 * 20) / 300),
+		);
+	});
+});

@@ -19,6 +19,10 @@ import {
 	validate_processing_urls,
 } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
+import {
+	get_request_signal,
+	throw_if_aborted,
+} from '../../../common/request_context.js';
 
 const firecrawl_extract_start_schema = v.object({
 	success: v.boolean(),
@@ -34,6 +38,24 @@ const firecrawl_extract_status_schema = v.object({
 	data: v.optional(v.unknown()),
 	error: v.optional(v.string()),
 });
+
+const POLL_INTERVAL_MS = 3000;
+
+/**
+ * The wait budget ran out while the job was still accepted remotely.
+ * The text is fixed and safe to show; extraction has no resume or
+ * status action, so the job id is for reference only.
+ */
+const extract_timeout_error = (
+	provider_name: string,
+	job_id: string,
+) =>
+	new ProviderError(
+		ErrorType.PROVIDER_ERROR,
+		'Extraction did not finish in time; the job may still finish at the provider but cannot be resumed through this tool',
+		provider_name,
+		{ retryable: false, cause: 'timeout', public: true, job_id },
+	);
 
 export class FirecrawlExtractProvider implements ProcessingProvider {
 	name = 'firecrawl_extract';
@@ -96,20 +118,37 @@ export class FirecrawlExtractProvider implements ProcessingProvider {
 					'Error starting extraction',
 				);
 
-				// Poll for extraction completion
-				const status_data = await poll_firecrawl_job(
-					{
-						provider_name: this.name,
-						status_url: `${config.processing.firecrawl_extract.base_url}/${extract_data.id}`,
-						api_key,
-						job_id: extract_data.id,
-						max_attempts: 15,
-						poll_interval: 3000,
-						timeout: 30000,
-						signal: budget.signal,
-					},
-					firecrawl_extract_status_schema,
-				);
+				// Poll for extraction completion until the budget runs out;
+				// the attempt count is only a backstop above it.
+				const job_id = extract_data.id;
+				let status_data: v.InferOutput<
+					typeof firecrawl_extract_status_schema
+				>;
+				try {
+					status_data = await poll_firecrawl_job(
+						{
+							provider_name: this.name,
+							status_url: `${config.processing.firecrawl_extract.base_url}/${job_id}`,
+							api_key,
+							job_id,
+							max_attempts:
+								Math.ceil(
+									config.processing.firecrawl_extract.timeout /
+										POLL_INTERVAL_MS,
+								) + 1,
+							poll_interval: POLL_INTERVAL_MS,
+							timeout: 30000,
+							max_consecutive_failures: 3,
+							signal: budget.signal,
+						},
+						firecrawl_extract_status_schema,
+					);
+				} catch (error) {
+					throw_if_aborted(get_request_signal());
+					if (budget.deadline.aborted)
+						throw extract_timeout_error(this.name, job_id);
+					throw error;
+				}
 
 				// Verify we have data
 				if (status_data.data === undefined) {
@@ -117,6 +156,7 @@ export class FirecrawlExtractProvider implements ProcessingProvider {
 						ErrorType.PROVIDER_ERROR,
 						'No data extracted from URL',
 						this.name,
+						{ retryable: false, cause: 'no_content', job_id },
 					);
 				}
 

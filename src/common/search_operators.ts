@@ -1,3 +1,5 @@
+import { input_error } from './errors.js';
+
 export interface SearchOperator {
 	type:
 		| 'site'
@@ -27,39 +29,63 @@ export interface ParsedQuery {
 	original_query?: string;
 }
 
+// Operator names are case-insensitive; the Boolean connectors are not,
+// since "or" and "not" are ordinary words.
 const operator_patterns = {
-	exclude_site: /^-site:([^\s]+)$/,
-	site: /^site:([^\s]+)$/,
-	filetype: /^filetype:([^\s]+)$/,
-	ext: /^ext:([^\s]+)$/,
-	intitle: /^intitle:("[^"]+"|[^\s]+)$/,
-	inurl: /^inurl:("[^"]+"|[^\s]+)$/,
-	inbody: /^inbody:("[^"]+"|[^\s]+)$/,
-	inpage: /^inpage:("[^"]+"|[^\s]+)$/,
-	language: /^(?:lang|language):([^\s]+)$/,
-	location: /^(?:loc|location):([^\s]+)$/,
-	before: /^before:(\d{4}(?:-\d{2}(?:-\d{2})?)?)$/,
-	after: /^after:(\d{4}(?:-\d{2}(?:-\d{2})?)?)$/,
+	exclude_site: /^-site:([^\s]+)$/i,
+	site: /^site:([^\s]+)$/i,
+	filetype: /^filetype:([^\s]+)$/i,
+	ext: /^ext:([^\s]+)$/i,
+	intitle: /^intitle:("[^"]+"|[^\s]+)$/i,
+	inurl: /^inurl:("[^"]+"|[^\s]+)$/i,
+	inbody: /^inbody:("[^"]+"|[^\s]+)$/i,
+	inpage: /^inpage:("[^"]+"|[^\s]+)$/i,
+	language: /^(?:lang|language):([^\s]+)$/i,
+	location: /^(?:loc|location):([^\s]+)$/i,
+	before: /^before:(\d{4}(?:-\d{2}(?:-\d{2})?)?)$/i,
+	after: /^after:(\d{4}(?:-\d{2}(?:-\d{2})?)?)$/i,
 	exact: /^"([^"]+)"$/,
 	force_include: /^\+([^\s]+)$/,
 	exclude_term: /^-([^\s:]+)$/,
 	boolean: /^(AND|OR|NOT)$/,
 };
 
+// Complete tokens, keeping quoted phrases and field values intact.
+// Punctuation inside ordinary words is not syntax.
+const TOKEN = /(?:[^\s"]|"(?:\\.|[^"\\])*")+/g;
+
+const is_calendar_date = (value: string) => {
+	const [year, month = 1, day = 1] = value.split('-').map(Number);
+	const date = new Date(Date.UTC(year, month - 1, day));
+	return (
+		month >= 1 &&
+		month <= 12 &&
+		date.getUTCFullYear() === year &&
+		date.getUTCMonth() === month - 1 &&
+		date.getUTCDate() === day
+	);
+};
+
 export const parse_search_operators = (
 	query: string,
 ): ParsedQuery => {
 	const operators: SearchOperator[] = [];
-	// Match complete tokens, keeping quoted phrases and field values
-	// intact. Punctuation inside ordinary words is not syntax.
 	const modified_query = query.replace(
-		/(?:[^\s"]|"(?:\\.|[^"\\])*")+/g,
+		TOKEN,
 		(token, start: number) => {
 			for (const [type, pattern] of Object.entries(
 				operator_patterns,
 			)) {
 				const match = pattern.exec(token);
 				if (!match) continue;
+				if (
+					(type === 'before' || type === 'after') &&
+					!is_calendar_date(match[1])
+				)
+					throw input_error(
+						'before: and after: need a real date: YYYY, YYYY-MM or YYYY-MM-DD',
+						'search_operators',
+					);
 				operators.push({
 					type: type as SearchOperator['type'],
 					value: match[1].replace(/^"|"$/g, ''),
@@ -311,4 +337,152 @@ export const build_query_with_operators = (
 	}
 
 	return query.trim();
+};
+
+interface Token {
+	text: string;
+	start: number;
+	/** Parenthesis depth where the token starts, outside quotes. */
+	depth: number;
+}
+
+const tokenize = (query: string): Token[] => {
+	const tokens: Token[] = [];
+	let depth = 0;
+	for (const match of query.matchAll(TOKEN)) {
+		tokens.push({ text: match[0], start: match.index, depth });
+		const bare = match[0].replace(/"(?:\\.|[^"\\])*"/g, '');
+		for (const char of bare) {
+			if (char === '(') depth++;
+			else if (char === ')') depth = Math.max(0, depth - 1);
+		}
+	}
+	return tokens;
+};
+
+/**
+ * Operators of the given types that constrain the whole query, so a
+ * provider may lift them into native filters: outside parentheses,
+ * not negated by NOT, in a query with no top-level OR (whose
+ * precedence differs between engines). AND is plain conjunction.
+ */
+export const top_level_operators = (
+	parsed: ParsedQuery,
+	types: SearchOperator['type'][],
+): SearchOperator[] => {
+	if (parsed.original_query === undefined) return [];
+	const tokens = tokenize(parsed.original_query);
+	if (tokens.some(({ text, depth }) => depth === 0 && text === 'OR'))
+		return [];
+	const index = new Map(tokens.map((token, i) => [token.start, i]));
+	return parsed.operators.filter((operator) => {
+		if (!types.includes(operator.type)) return false;
+		const i =
+			operator.start === undefined
+				? undefined
+				: index.get(operator.start);
+		if (i === undefined || tokens[i].depth > 0) return false;
+		return tokens[i - 1]?.text !== 'NOT';
+	});
+};
+
+/**
+ * The query with the given parsed operators removed, together with an
+ * AND that joined each of them. Everything else is kept verbatim.
+ */
+export const without_operators = (
+	query: string,
+	operators: SearchOperator[],
+): string => {
+	const tokens = tokenize(query);
+	const index = new Map(tokens.map((token, i) => [token.start, i]));
+	const drop = new Set<number>();
+	for (const operator of operators) {
+		const i =
+			operator.start === undefined
+				? undefined
+				: index.get(operator.start);
+		if (i === undefined) continue;
+		drop.add(i);
+		if (tokens[i - 1]?.text === 'AND' && !drop.has(i - 1))
+			drop.add(i - 1);
+		else if (tokens[i + 1]?.text === 'AND') drop.add(i + 1);
+	}
+	let result = '';
+	let cursor = 0;
+	for (const i of [...drop].sort((a, b) => a - b)) {
+		let start = tokens[i].start;
+		while (start > cursor && /\s/.test(query[start - 1])) start--;
+		result += query.slice(cursor, start);
+		cursor = tokens[i].start + tokens[i].text.length;
+	}
+	return (result + query.slice(cursor)).trim();
+};
+
+/** A `site:` value as a host and an optional path prefix. */
+export interface DomainFilter {
+	host: string;
+	/** Path prefix without a trailing slash; empty for the whole host. */
+	path: string;
+}
+
+export const parse_domain_filter = (
+	value: string,
+): DomainFilter | undefined => {
+	const text = value
+		.trim()
+		.replace(/^https?:\/\//i, '')
+		.replace(/^\*\./, '');
+	if (!text || /^[/?#]/.test(text)) return undefined;
+	let url: URL;
+	try {
+		url = new URL(`https://${text}`);
+	} catch {
+		return undefined;
+	}
+	if (url.username || url.password || url.port) return undefined;
+	const host = url.hostname.replace(/\.$/, '');
+	if (!host) return undefined;
+	return { host, path: url.pathname.replace(/\/+$/, '') };
+};
+
+/** Whether a result URL is on the filter's host (or a subdomain) and path. */
+export const matches_domain_filter = (
+	url: string,
+	filter: DomainFilter,
+): boolean => {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return false;
+	}
+	const host = parsed.hostname.replace(/\.$/, '');
+	if (host !== filter.host && !host.endsWith(`.${filter.host}`))
+		return false;
+	return (
+		!filter.path ||
+		parsed.pathname === filter.path ||
+		parsed.pathname.startsWith(`${filter.path}/`)
+	);
+};
+
+/**
+ * Results inside at least one include filter (when there are any) and
+ * outside every exclude filter. Returns the input when nothing applies.
+ */
+export const filter_by_domains = <T extends { url: string }>(
+	results: T[],
+	include: DomainFilter[],
+	exclude: DomainFilter[],
+): T[] => {
+	if (!include.length && !exclude.length) return results;
+	return results.filter(
+		({ url }) =>
+			(!include.length ||
+				include.some((filter) =>
+					matches_domain_filter(url, filter),
+				)) &&
+			!exclude.some((filter) => matches_domain_filter(url, filter)),
+	);
 };

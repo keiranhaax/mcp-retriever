@@ -103,6 +103,7 @@ describe('TavilySearchProvider', () => {
 			exclude_domains: [],
 			search_depth: 'basic',
 			topic: 'general',
+			include_usage: true,
 		});
 	});
 
@@ -361,5 +362,163 @@ describe('TavilySearchProvider', () => {
 			message: 'Malformed tavily response',
 		});
 		expect(fetch_mock).toHaveBeenCalledTimes(1);
+	});
+
+	const body = () => JSON.parse(fetch_mock.mock.calls[0][1].body);
+	const answer = (urls: string[]) =>
+		fetch_mock.mockResolvedValue(
+			Response.json({
+				results: urls.map((url, index) => ({
+					title: `Result ${index}`,
+					url,
+					content: 'evidence',
+					score: 0.5,
+				})),
+			}),
+		);
+
+	it.each([
+		[
+			'cats AND dogs site:example.com',
+			{ query: 'cats AND dogs', include_domains: ['example.com'] },
+		],
+		[
+			'needle Site:Example.com -SITE:spam.test',
+			{
+				query: 'needle',
+				include_domains: ['example.com'],
+				exclude_domains: ['spam.test'],
+			},
+		],
+		[
+			'needle (site:a.com OR site:b.com)',
+			{
+				query: 'needle (site:a.com OR site:b.com)',
+				include_domains: [],
+			},
+		],
+		[
+			'needle -site:spam.com filetype:pdf',
+			{
+				query: 'needle filetype:pdf',
+				exclude_domains: ['spam.com'],
+			},
+		],
+	])(
+		'hoists top-level site filters from %s',
+		async (query, expected) => {
+			answer([]);
+			await new TavilySearchProvider().search({ query });
+			expect(body()).toMatchObject(expected);
+		},
+	);
+
+	it('sends the host of a site path and keeps only results under that path', async () => {
+		answer([
+			'https://example.com/docs/install',
+			'https://example.com/blog/post',
+			'https://docs.example.com/docs',
+			'https://example.com/docsearch',
+		]);
+		const results = await new TavilySearchProvider().search({
+			query: 'needle site:example.com/docs',
+		});
+		expect(body()).toMatchObject({
+			query: 'needle',
+			include_domains: ['example.com'],
+		});
+		expect(results.map(({ url }) => url)).toEqual([
+			'https://example.com/docs/install',
+			'https://docs.example.com/docs',
+		]);
+	});
+
+	it('filters an excluded path locally instead of excluding the whole host', async () => {
+		answer([
+			'https://example.com/private/a',
+			'https://example.com/public/b',
+		]);
+		const results = await new TavilySearchProvider().search({
+			query: 'needle -site:example.com/private',
+			exclude_domains: ['https://Spam.test/'],
+		});
+		expect(body()).toMatchObject({
+			query: 'needle',
+			exclude_domains: ['spam.test'],
+		});
+		expect(results.map(({ url }) => url)).toEqual([
+			'https://example.com/public/b',
+		]);
+	});
+
+	it('normalizes explicit domains that carry a scheme or path', async () => {
+		answer(['https://a.test/docs/x', 'https://a.test/other']);
+		const results = await new TavilySearchProvider().search({
+			query: 'needle',
+			include_domains: ['https://a.test/docs', 'b.test'],
+		});
+		expect(body().include_domains).toEqual(['a.test', 'b.test']);
+		expect(results.map(({ url }) => url)).toEqual([
+			'https://a.test/docs/x',
+		]);
+	});
+
+	it.each([
+		['loc:de', 'germany'],
+		['LOC:GB', 'united kingdom'],
+		['location:uk', 'united kingdom'],
+		['loc:us', 'united states'],
+		['loc:ae', 'united arab emirates'],
+		['loc:south-korea', 'south korea'],
+		['loc:Germany', 'germany'],
+	])(
+		'maps %s to the Tavily country %s',
+		async (operator, country) => {
+			answer([]);
+			await new TavilySearchProvider().search({
+				query: `needle ${operator}`,
+			});
+			expect(body()).toMatchObject({ query: 'needle', country });
+		},
+	);
+
+	it.each(['loc:zz', 'loc:atlantis', 'loc:eu'])(
+		'drops an unmapped country (%s) and says so on each result',
+		async (operator) => {
+			answer(['https://example.test/a']);
+			const results = await new TavilySearchProvider().search({
+				query: `needle ${operator}`,
+				topic: 'news',
+			});
+			expect(body()).toMatchObject({
+				query: 'needle',
+				topic: 'news',
+			});
+			expect(body()).not.toHaveProperty('country');
+			expect(results[0].metadata).toEqual({
+				ignored_operators: ['location'],
+			});
+		},
+	);
+
+	it('lifts dates and country out of an AND query too', async () => {
+		answer([]);
+		await new TavilySearchProvider().search({
+			query: 'cats AND dogs after:2024 loc:fr',
+		});
+		expect(body()).toMatchObject({
+			query: 'cats AND dogs',
+			start_date: '2024-01-01',
+			country: 'france',
+		});
+	});
+
+	it('refuses an impossible date before networking', async () => {
+		await expect(
+			new TavilySearchProvider().search({
+				query: 'needle before:2024-13-45',
+			}),
+		).rejects.toMatchObject({ type: 'INVALID_INPUT' });
+		expect(fetch_mock).not.toHaveBeenCalled();
 	});
 });

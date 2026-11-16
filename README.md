@@ -71,8 +71,13 @@ Call `web_search_fused` with two configured search providers:
 }
 ```
 
-Results include source providers and merged rankings. If a provider
-fails, available results are returned with per-provider status.
+Results include source providers and merged rankings. Each provider is
+asked for at least 10 hits, so pages they agree on just below `limit`
+can still rank. Top-level `site:` and `-site:` operators apply to
+every provider and to the merged list. If a provider fails, or is
+still running 3 seconds (or three times the first answer's time, if
+longer) after the first answer, available results are returned with
+per-provider status.
 
 ## Documentation
 

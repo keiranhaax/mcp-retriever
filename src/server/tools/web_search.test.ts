@@ -212,6 +212,32 @@ describe('web_search Context.dev', () => {
 		expect(fetch_mock).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		{ search_type: 'deep' },
+		{ category: 'news' },
+		{ user_location: 'US' },
+		{ contents: { text: true } },
+		{ output_schema: { type: 'object' } },
+		{ system_prompt: 'be brief' },
+		{ additional_queries: ['x'] },
+	])(
+		'refuses Exa-only controls for another provider: %o',
+		async (controls) => {
+			const { handler } = register();
+			const response = await handler({
+				query: 'test',
+				provider: 'context',
+				...controls,
+			});
+
+			expect(response.isError).toBe(true);
+			expect(response.content[0].text).toContain(
+				'Exa search controls require provider=exa',
+			);
+			expect(fetch_mock).not.toHaveBeenCalled();
+		},
+	);
+
 	it('rejects a context query over 500 characters before networking', async () => {
 		const { handler } = register();
 		const response = await handler({

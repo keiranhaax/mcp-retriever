@@ -39,6 +39,8 @@ interface Counter {
 	cache_hits: number;
 	errors_by_kind: Partial<Record<PublicErrorKind, number>>;
 	latency_samples: number[];
+	/** Timed calls behind latency_total_ms; the reservoir is bounded. */
+	latency_count: number;
 	latency_total_ms: number;
 	latency_max_ms: number;
 	usage: { credits: number; usd: number; reported_calls: number };
@@ -85,6 +87,7 @@ const counter = (
 			cache_hits: 0,
 			errors_by_kind: {},
 			latency_samples: [],
+			latency_count: 0,
 			latency_total_ms: 0,
 			latency_max_ms: 0,
 			usage: { credits: 0, usd: 0, reported_calls: 0 },
@@ -139,6 +142,16 @@ const spend_of = (outcome: ProviderOutcome): Spend => {
 	};
 };
 
+// Refusals this server made before any provider request; their
+// near-zero timings would drag the latency figures down.
+const local_refusals = new Set<PublicErrorKind>([
+	'spend_cap',
+	'provider_cooldown',
+	'bad_input',
+	'queue_full',
+	'cancelled',
+]);
+
 const apply = (
 	state: Counter,
 	outcome: ProviderOutcome,
@@ -152,8 +165,13 @@ const apply = (
 		state.errors_by_kind[kind] =
 			(state.errors_by_kind[kind] ?? 0) + 1;
 	}
-	if (is_measurement(outcome.elapsed_ms)) {
+	if (
+		is_measurement(outcome.elapsed_ms) &&
+		(outcome.ok ||
+			!local_refusals.has(outcome.kind ?? 'upstream_failure'))
+	) {
 		const elapsed = Math.round(outcome.elapsed_ms);
+		state.latency_count++;
 		state.latency_total_ms += elapsed;
 		state.latency_max_ms = Math.max(state.latency_max_ms, elapsed);
 		if (state.latency_samples.length >= MAX_LATENCY_SAMPLES)
@@ -225,8 +243,8 @@ const snapshot_of = (state: Counter): MetricsSnapshot => {
 		errors_by_kind: { ...state.errors_by_kind },
 		latency_ms: {
 			samples: sorted.length,
-			mean: sorted.length
-				? Math.round(state.latency_total_ms / state.calls)
+			mean: state.latency_count
+				? Math.round(state.latency_total_ms / state.latency_count)
 				: null,
 			p50: percentile(sorted, 0.5),
 			p95: percentile(sorted, 0.95),

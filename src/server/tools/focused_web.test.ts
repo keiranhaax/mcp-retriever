@@ -203,6 +203,7 @@ it.each(['tavily', 'exa', 'firecrawl'] as const)(
 							urls,
 							query: 'needle',
 							include_images: false,
+							include_usage: true,
 							extract_depth: 'basic',
 						},
 					]
@@ -754,7 +755,10 @@ it.each([
 		build_server();
 		fetch_mock.mockImplementation(async () =>
 			Response.json(
-				{ error: 'PRIVATE_PROVIDER_CANARY' },
+				{
+					error:
+						'PRIVATE_PROVIDER_CANARY: this key does not have access to the endpoint',
+				},
 				{ status: 403 },
 			),
 		);
@@ -1173,6 +1177,7 @@ it.each([
 	expect(JSON.parse(fetch_mock.mock.calls[0][1].body)).toEqual({
 		urls: [url],
 		include_images: false,
+		include_usage: true,
 		extract_depth: 'basic',
 		...controls,
 	});
@@ -1200,6 +1205,7 @@ it('forwards only explicit Tavily reranking controls with basic extraction', asy
 	expect(JSON.parse(fetch_mock.mock.calls[0][1].body)).toEqual({
 		urls: [url],
 		include_images: false,
+		include_usage: true,
 		extract_depth: 'basic',
 		query,
 		chunks_per_source: 5,
@@ -1243,6 +1249,7 @@ it('reads a URL through Tavily basic extraction with structured evidence', async
 	expect(JSON.parse(options.body)).toEqual({
 		urls: [url],
 		include_images: false,
+		include_usage: true,
 		extract_depth: 'basic',
 	});
 	expect(

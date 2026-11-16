@@ -3,17 +3,28 @@
 // CLI in scripts/eval-search.mjs and the offline tests both import it.
 // URL canonicalisation mirrors src/common/canonical_url.ts, which the
 // server uses for result fusion; a test keeps the two in agreement.
+// Anchors match on the comparison key, so scheme, `www.` and query
+// order do not decide a hit.
 
 const TRACKING_PARAM =
 	/^(utm_[a-z0-9_]+|fbclid|gclid|gclsrc|dclid|msclkid|mc_cid|mc_eid|igshid|yclid|twclid|ttclid|_ga|_gl|_hsenc|_hsmi|hsa_[a-z0-9_]+|s_kwcid|ref_src|ref_url|srsltid)$/i;
 
-/**
- * Canonical form for comparing result URLs: http(s) only, lowercase
- * host, default port and fragment dropped, tracking parameters
- * removed, trailing slash removed. Returns undefined for anything that
- * is not an absolute http(s) URL.
- */
-export const canonical_url = (raw) => {
+const normalize_escapes = (text) =>
+	text.replace(/%[0-9a-f]{2}/gi, (escape) => {
+		const char = String.fromCharCode(parseInt(escape.slice(1), 16));
+		return /[A-Za-z0-9._~-]/.test(char) ? char : escape.toUpperCase();
+	});
+
+const pair_name = (pair) => {
+	const name = pair.split('=', 1)[0];
+	try {
+		return decodeURIComponent(name.replaceAll('+', ' '));
+	} catch {
+		return name;
+	}
+};
+
+const url_parts = (raw) => {
 	if (typeof raw !== 'string') return undefined;
 	let url;
 	try {
@@ -23,10 +34,54 @@ export const canonical_url = (raw) => {
 	}
 	if (url.protocol !== 'http:' && url.protocol !== 'https:')
 		return undefined;
-	for (const name of [...url.searchParams.keys()])
-		if (TRACKING_PARAM.test(name)) url.searchParams.delete(name);
-	const path = url.pathname.replace(/\/+$/, '');
-	return `${url.protocol}//${url.host}${path}${url.search}`;
+	const pairs = url.search
+		.slice(1)
+		.split('&')
+		.filter((pair) => pair && !TRACKING_PARAM.test(pair_name(pair)))
+		.map(normalize_escapes);
+	const route = /^#[/!]/.test(url.hash) ? url.hash : '';
+	return {
+		scheme: url.protocol,
+		host: url.host,
+		path: normalize_escapes(url.pathname).replace(/\/+$/, ''),
+		pairs,
+		route: normalize_escapes(route),
+	};
+};
+
+const query = (pairs) => (pairs.length ? `?${pairs.join('&')}` : '');
+
+/**
+ * Canonical address for a result URL: http(s) only, lowercase host,
+ * default port, credentials and fragment dropped (hash routes `#/` and
+ * `#!` kept), tracking parameters removed without re-encoding the
+ * rest, percent-escapes normalised, trailing slash removed. Returns
+ * undefined for anything that is not an absolute http(s) URL.
+ */
+export const canonical_url = (raw) => {
+	const parts = url_parts(raw);
+	if (!parts) return undefined;
+	const { scheme, host, path, pairs, route } = parts;
+	return `${scheme}//${host}${path}${query(pairs)}${route}`;
+};
+
+/**
+ * Comparison key, not a URL: the canonical form without the scheme or
+ * a leading `www.`, with query pairs sorted by name.
+ */
+export const canonical_key = (raw) => {
+	const parts = url_parts(raw);
+	if (!parts) return undefined;
+	const { path, pairs, route } = parts;
+	const host = /^www\.[^.]+\./.test(parts.host)
+		? parts.host.slice(4)
+		: parts.host;
+	const sorted = [...pairs].sort((a, b) => {
+		const left = pair_name(a);
+		const right = pair_name(b);
+		return left < right ? -1 : left > right ? 1 : 0;
+	});
+	return `${host}${path}${query(sorted)}${route}`;
 };
 
 const escape_regex = (text) =>
@@ -34,31 +89,32 @@ const escape_regex = (text) =>
 
 const anchor_pattern = (anchor) => {
 	// `*` matches within one path segment; the anchor matches exactly or
-	// as a prefix ending at a path or query boundary.
+	// as a prefix ending at a path, query or hash-route boundary.
 	const pieces = anchor.split('*').map(escape_regex);
-	return new RegExp(`^${pieces.join('[^/?]*')}(?:[/?].*)?$`);
+	return new RegExp(`^${pieces.join('[^/?#]*')}(?:[/?#].*)?$`);
 };
 
-const canonical_anchor = (anchor) => {
+const anchor_key = (anchor) => {
 	const wildcard = anchor.includes('*');
-	const canonical = canonical_url(
+	const key = canonical_key(
 		wildcard ? anchor.replaceAll('*', 'WILDCARD') : anchor,
 	);
-	return canonical?.replaceAll('WILDCARD', '*');
+	return key?.replaceAll('WILDCARD', '*');
 };
 
 /** Whether a result URL counts as correct for the given anchors. */
 export const anchor_hit = (raw_url, anchors) => {
 	const url = canonical_url(raw_url);
-	if (!url) return false;
+	const key = canonical_key(raw_url);
+	if (!url || !key) return false;
 	const host = new URL(url).hostname;
 	for (const domain of anchors.domains ?? []) {
 		const wanted = domain.toLowerCase();
 		if (host === wanted || host.endsWith(`.${wanted}`)) return true;
 	}
 	for (const anchor of anchors.urls ?? []) {
-		const canonical = canonical_anchor(anchor);
-		if (canonical && anchor_pattern(canonical).test(url)) return true;
+		const wanted = anchor_key(anchor);
+		if (wanted && anchor_pattern(wanted).test(key)) return true;
 	}
 	return false;
 };

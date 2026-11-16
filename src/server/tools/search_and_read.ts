@@ -20,15 +20,14 @@ import {
 	combine_request_signal,
 	run_with_request_context,
 } from '../../common/request_context.js';
-import { get_response_metadata } from '../../common/response_metadata.js';
+import { canonical_key } from '../../common/canonical_url.js';
+import {
+	copy_response_metadata,
+	get_response_metadata,
+} from '../../common/response_metadata.js';
 import { ErrorType, ProviderError } from '../../common/types.js';
 import { is_valid_url } from '../../common/validation.js';
-import {
-	mark_provider_error,
-	mark_provider_success,
-} from '../provider_health.js';
-import { assert_provider_not_cooling } from '../provider_cooldown.js';
-import { assert_spend_within_cap } from '../spend_caps.js';
+import { run_provider_call } from './provider_call.js';
 import {
 	get_available_providers as search_providers,
 	get_search_provider,
@@ -164,49 +163,42 @@ export const register_search_and_read = (
 						'Provider is not available',
 						'search_and_read',
 					);
+				// The whole-call deadline and the request budget are this
+				// tool's own limits, not provider faults.
+				const local_failure = (error: unknown) =>
+					signal?.aborted === true ||
+					public_error_metadata(error).kind === 'request_budget';
 				const result = await run_with_request_context(
 					signal,
 					async () => {
-						let hits;
-						try {
-							assert_spend_within_cap(search_provider);
-							assert_provider_not_cooling('search', search_provider);
-							hits = await search.search({
-								query,
-								limit: search_limit,
-							});
-							mark_provider_success('search', search_provider, {
+						const { result: hits } = await run_provider_call(
+							{
+								category: 'search',
+								provider: search_provider,
 								tool: 'search_and_read',
-								usage: get_response_metadata(hits)?.usage,
-								cached: get_response_metadata(hits)?.cached === true,
-							});
-						} catch (error) {
-							if (
-								!signal?.aborted &&
-								public_error_metadata(error).kind !== 'request_budget'
-							)
-								mark_provider_error(
-									'search',
-									search_provider,
-									error,
-									{
-										tool: 'search_and_read',
-									},
-								);
-							throw error;
-						}
+								local_failure,
+							},
+							() =>
+								search.search({
+									query,
+									limit: search_limit,
+								}),
+						);
 						const seen = new Set<string>();
 						let duplicates_removed = 0;
 						const sources: SearchReadResult['sources'] = [];
 						// Indexes of sources still to read, in ranked order.
 						const pending: number[] = [];
+						// Spellings of one page share a key; the first hit's URL
+						// is the one read. Only readable hits take a slot.
 						for (const hit of hits.slice(0, search_limit)) {
-							if (seen.has(hit.url)) {
+							const key = canonical_key(hit.url) ?? hit.url;
+							if (seen.has(key)) {
 								duplicates_removed++;
 								continue;
 							}
-							seen.add(hit.url);
-							if (sources.length >= max_sources) continue;
+							seen.add(key);
+							if (pending.length >= max_sources) continue;
 							const source: SearchReadResult['sources'][number] = {
 								id: `/sources/${sources.length}`,
 								url: hit.url,
@@ -245,66 +237,59 @@ export const register_search_and_read = (
 							source: SearchReadResult['sources'][number],
 						) => {
 							try {
-								assert_spend_within_cap(extract_provider);
-								assert_provider_not_cooling(
-									'processing',
-									extract_provider,
-								);
-								const extracted = await extract.process_content(
-									source.url!,
-									'basic',
-									extract_provider === 'context'
-										? {
-												query: query
-													.trim()
-													.slice(0, HIGHLIGHT_QUERY_CHARS),
-											}
-										: undefined,
-								);
-								source.content = extracted.content;
-								// Provider metadata only: the page text is already in
-								// `content`, and repeating it inflates the stored result.
-								source.extraction = {
-									source_provider: extracted.source_provider,
-									metadata: extracted.metadata,
-								};
-								const request_metadata =
-									get_response_metadata(extracted);
-								source.request_metadata = request_metadata
-									? { ...request_metadata }
-									: null;
-								if (
-									!extracted.content.trim() ||
-									extracted.metadata.failed_urls?.length
-								)
-									throw new ProviderError(
-										ErrorType.PROVIDER_ERROR,
-										'No complete content extracted',
-										extract_provider,
-										{ retryable: false },
-									);
-								mark_provider_success(
-									'processing',
-									extract_provider,
+								await run_provider_call(
 									{
+										category: 'processing',
+										provider: extract_provider,
 										tool: 'search_and_read',
-										usage: request_metadata?.usage,
-										cached: request_metadata?.cached === true,
+										local_failure,
+									},
+									async () => {
+										const extracted = await extract.process_content(
+											source.url!,
+											'basic',
+											extract_provider === 'context'
+												? {
+														query: query
+															.trim()
+															.slice(0, HIGHLIGHT_QUERY_CHARS),
+													}
+												: undefined,
+										);
+										source.content = extracted.content;
+										// Provider metadata only: the page text is
+										// already in `content`, and repeating it
+										// inflates the stored result.
+										source.extraction = {
+											source_provider: extracted.source_provider,
+											metadata: extracted.metadata,
+										};
+										const request_metadata =
+											get_response_metadata(extracted);
+										source.request_metadata = request_metadata
+											? { ...request_metadata }
+											: null;
+										if (
+											!extracted.content.trim() ||
+											extracted.metadata.failed_urls?.length
+										) {
+											const incomplete = new ProviderError(
+												ErrorType.PROVIDER_ERROR,
+												'No complete content extracted',
+												extract_provider,
+												{ retryable: false },
+											);
+											// The provider answered and charged; keep
+											// its usage for the ledger.
+											copy_response_metadata(extracted, incomplete);
+											throw incomplete;
+										}
+										return extracted;
 									},
 								);
 							} catch (error) {
 								source.status = 'error';
 								source.error = public_error_metadata(error);
-								if (
-									!signal?.aborted &&
-									source.error.kind !== 'request_budget'
-								)
-									mark_provider_error(
-										'processing',
-										extract_provider,
-										error,
-										{ tool: 'search_and_read' },
-									);
 							}
 						};
 						// Bounded parallel reads. Each in-flight read reserves one
@@ -361,9 +346,9 @@ export const register_search_and_read = (
 								duplicates_removed,
 								considered_hits: Math.min(hits.length, search_limit),
 								sources_omitted: seen.size - sources.length,
-								complete: sources.every(
-									(source) => source.status === 'ok',
-								),
+								complete:
+									sources.length > 0 &&
+									sources.every((source) => source.status === 'ok'),
 								elapsed_ms: Math.round(performance.now() - started),
 								search_request_metadata: get_response_metadata(hits)
 									? { ...get_response_metadata(hits) }

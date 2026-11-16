@@ -86,7 +86,20 @@ export interface ProviderCallOutcome {
 	cached?: boolean;
 	/** Usage is cumulative for this job; only increments are spend. */
 	job_id?: string;
+	/** The job reached a final state; its reservation can be settled. */
+	job_terminal?: boolean;
 }
+
+const record_usage = (
+	provider: string,
+	outcome: ProviderCallOutcome,
+) => {
+	if (!outcome.cached && outcome.usage)
+		record_spend(provider, outcome.usage, {
+			job_id: outcome.job_id,
+			terminal: outcome.job_terminal,
+		});
+};
 
 export const mark_provider_success = (
 	category: ProviderCategory,
@@ -112,8 +125,7 @@ export const mark_provider_success = (
 		cached: outcome.cached === true,
 		...(outcome.job_id ? { job_id: outcome.job_id } : {}),
 	});
-	if (!outcome.cached && outcome.usage)
-		record_spend(provider, outcome.usage, { job_id: outcome.job_id });
+	record_usage(provider, outcome);
 };
 
 const map_error_to_status = (
@@ -127,6 +139,36 @@ const map_error_to_status = (
 	}
 	return 'provider_error';
 };
+
+// Bounded walk down `cause` for a system failure code such as
+// ECONNREFUSED or UND_ERR_CONNECT_TIMEOUT; never a message.
+const failure_code = (error: unknown): string | undefined => {
+	let current: unknown = error;
+	for (let depth = 0; depth < 5 && current; depth++) {
+		const code = (current as { code?: unknown }).code;
+		if (
+			typeof code === 'string' &&
+			/^[A-Z][A-Z0-9_]{1,40}$/.test(code)
+		)
+			return code;
+		current = (current as { cause?: unknown }).cause;
+	}
+	return undefined;
+};
+
+const error_name = (error: unknown) =>
+	error instanceof Error &&
+	/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)
+		? error.name
+		: error instanceof Error
+			? 'Error'
+			: typeof error;
+
+// The provider answered and had nothing to return; that is an outcome
+// of the request, not a fault of the provider.
+const is_empty_outcome = (error: ProviderError) =>
+	error.details?.cause === 'no_content' ||
+	error.details?.cause === 'no_results';
 
 export const mark_provider_error = (
 	category: ProviderCategory,
@@ -142,21 +184,35 @@ export const mark_provider_error = (
 			{ retryable: false, cause: 'timeout' },
 		);
 	}
+	const { kind, http_status } = public_error_metadata(error);
+	const tool = outcome.tool ?? '-';
 	// Every failed call counts in the metrics, including validation and
 	// cancellation; only genuine provider faults change health below.
+	// Usage a failed job still reported was spent all the same.
 	record_provider_outcome({
 		category,
 		provider,
 		tool: outcome.tool,
 		ok: false,
 		elapsed_ms: outcome.elapsed_ms ?? undefined,
-		kind: public_error_metadata(error).kind,
+		kind,
+		usage: outcome.cached ? null : outcome.usage,
+		...(outcome.job_id ? { job_id: outcome.job_id } : {}),
 	});
-	if (!(error instanceof ProviderError)) return;
+	record_usage(provider, outcome);
+	if (!(error instanceof ProviderError)) {
+		// A handler bug or an unwrapped library failure; cancellation and
+		// deadlines are not worth a line.
+		if (kind === 'upstream_failure')
+			console.warn(
+				`Provider runtime issue: category=${category} provider=${provider} tool=${tool} unexpected=${error_name(error)}`,
+			);
+		return;
+	}
+	if (is_empty_outcome(error)) return;
 	// A rate limit or 5xx that survived the retries opens a cooldown;
 	// the classifier ignores policy refusals, so this cannot self-feed.
 	note_provider_failure(category, provider, error);
-	const { kind } = public_error_metadata(error);
 	// Local decisions (cancellation, retention, policy refusals and this
 	// server's own queue) say nothing about the provider.
 	if (
@@ -185,9 +241,23 @@ export const mark_provider_error = (
 		state.last_endpoint = safe_endpoint(error.details.url);
 	}
 
-	console.warn(
-		`Provider runtime issue (${category}/${provider}): ${state.last_runtime_status} - ${state.last_error}`,
-	);
+	// Names, classifications and numbers only: no provider message text,
+	// no path or query, no stack.
+	const code = failure_code(error);
+	const fields = [
+		`category=${category}`,
+		`provider=${provider}`,
+		`tool=${tool}`,
+		`kind=${kind}`,
+		...(http_status !== undefined
+			? [`http_status=${http_status}`]
+			: []),
+		...(code ? [`code=${code}`] : []),
+		...(state.last_endpoint
+			? [`endpoint=${state.last_endpoint}`]
+			: []),
+	];
+	console.warn(`Provider runtime issue: ${fields.join(' ')}`);
 };
 
 const is_success_newer_than_error = (state: ProviderHealthState) =>

@@ -1,74 +1,65 @@
 #!/usr/bin/env bash
+# Sourced by start-server.sh before it derives BRAVE_API_KEY.
+#
+# A Brave key pool rotates BRAVE_API_KEY, the key the server receives,
+# by one position per start. The pool is the first of BRAVE_API_KEYS,
+# BRAVE_API_KEYS_FILE, BRAVE_SEARCH_API_KEYS and
+# BRAVE_SEARCH_API_KEYS_FILE that is set: a comma-separated list, or a
+# file with one key per line (blank lines and '#' comments ignored).
+# The position is kept in ${XDG_STATE_HOME:-$HOME/.local/state}/
+# mcp-retriever (mode 0700). Without a pool nothing changes and no
+# state is written. Keys are never printed.
 set -euo pipefail
 
-TMP_ROOT="${TMPDIR:-/tmp}"
-
-load_key_pool() {
-	local target_var="$1"
-	local pool_env_var="$2"
-	local pool_file_var="$3"
-	local pool_value="${!pool_env_var:-}"
-	local pool_file="${!pool_file_var:-}"
-
-	if [[ -n "$pool_value" ]]; then
-		printf '%s\n' "$pool_value" |
-			tr ',' '\n' |
-			sed 's/^[[:space:]]*//; s/[[:space:]]*$//' |
-			sed '/^$/d'
-		return 0
-	fi
-
-	if [[ -n "$pool_file" && -f "$pool_file" ]]; then
-		sed 's/^[[:space:]]*//; s/[[:space:]]*$//' "$pool_file" |
-			sed '/^$/d'
-		return 0
-	fi
-
-	if [[ -n "${!target_var:-}" ]]; then
-		printf '%s\n' "${!target_var}"
-	fi
+brave_key_pool() {
+	local name file_variable
+	for name in BRAVE_API_KEYS BRAVE_SEARCH_API_KEYS; do
+		if [[ -n "${!name:-}" ]]; then
+			printf '%s\n' "${!name}" | tr ',' '\n'
+			return 0
+		fi
+		file_variable="${name}_FILE"
+		if [[ -n "${!file_variable:-}" ]]; then
+			if [[ ! -f "${!file_variable}" || ! -r "${!file_variable}" ]]; then
+				printf '%s is not a readable file\n' "${file_variable}" >&2
+				return 1
+			fi
+			cat -- "${!file_variable}"
+			return 0
+		fi
+	done
 }
 
-rotate_key() {
-	local target_var="$1"
-	local pool_env_var="$2"
-	local pool_file_var="$3"
-	local lockfile="${TMP_ROOT}/${target_var,,}.lock"
-	local indexfile="${TMP_ROOT}/${target_var,,}.index"
+rotate_brave_key() {
+	local pool state_dir index_file lock_fd index=0
 	local -a keys=()
-
+	pool="$(brave_key_pool)"
 	mapfile -t keys < <(
-		load_key_pool "$target_var" "$pool_env_var" "$pool_file_var"
+		printf '%s\n' "${pool}" |
+			sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+				-e '/^#/d' -e '/^$/d'
 	)
-
 	if [[ ${#keys[@]} -eq 0 ]]; then
 		return 0
 	fi
 
-	exec 200>"$lockfile"
-	flock -x 200
+	state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/mcp-retriever"
+	(umask 077 && mkdir -p -- "${state_dir}")
+	chmod 700 -- "${state_dir}"
+	index_file="${state_dir}/brave-key.index"
 
-	if [[ ! -f "$indexfile" ]]; then
-		echo 0 > "$indexfile"
+	exec {lock_fd}>"${state_dir}/brave-key.lock"
+	flock -x "${lock_fd}"
+	if [[ -f "${index_file}" ]]; then
+		index="$(<"${index_file}")"
 	fi
-
-	local index
-	index="$(<"$indexfile")"
-	if [[ ! "$index" =~ ^[0-9]+$ ]]; then
+	if [[ ! "${index}" =~ ^[0-9]{1,9}$ ]]; then
 		index=0
 	fi
-
-	local selected_key="${keys[$((index % ${#keys[@]}))]}"
-	local next_index=$(( (index + 1) % ${#keys[@]} ))
-	echo "$next_index" > "$indexfile"
-
-	flock -u 200
-
-	export "${target_var}=${selected_key}"
+	export BRAVE_API_KEY="${keys[$((index % ${#keys[@]}))]}"
+	(umask 077 && printf '%s\n' "$(((index + 1) % ${#keys[@]}))" >"${index_file}")
+	flock -u "${lock_fd}"
+	exec {lock_fd}>&-
 }
 
-rotate_key BRAVE_API_KEY BRAVE_API_KEYS BRAVE_API_KEYS_FILE
-rotate_key \
-	BRAVE_SEARCH_API_KEY \
-	BRAVE_SEARCH_API_KEYS \
-	BRAVE_SEARCH_API_KEYS_FILE
+rotate_brave_key

@@ -128,11 +128,61 @@ function preserve_atoms(
 	return { start, end, text: text.slice(start, end) };
 }
 
+// Words too common to say which window is relevant. They are ignored
+// unless the query has nothing else.
+const STOPWORDS = new Set([
+	'a',
+	'an',
+	'and',
+	'are',
+	'as',
+	'at',
+	'be',
+	'by',
+	'for',
+	'from',
+	'how',
+	'in',
+	'is',
+	'it',
+	'its',
+	'of',
+	'on',
+	'or',
+	'that',
+	'the',
+	'this',
+	'to',
+	'was',
+	'what',
+	'when',
+	'where',
+	'which',
+	'who',
+	'why',
+	'with',
+]);
+
+type Selection = {
+	passages: Passage[];
+	method: 'query' | 'leading' | 'no_hit';
+	omitted: boolean;
+};
+
+const check_budget = (max_chars: number) => {
+	if (!Number.isSafeInteger(max_chars) || max_chars < 0) {
+		throw new RangeError(
+			'max_chars must be a nonnegative safe integer',
+		);
+	}
+};
+
 /**
  * Select original UTF-16 slices; callers own normalization and byte caps.
  * Query terms are literal Unicode word/emoji substrings (not regex, stemming,
  * or semantic search). More distinct terms win, then earlier source offsets.
- * Work uses only the first 4096 query units / 32 distinct terms, one sampled
+ * Common stopwords are ignored unless the query has no other term. Work
+ * uses only the first 4096 query units / 32 distinct terms, one sampled
  * hit per term per 200-unit bucket (or Markdown atom), and at most 128 output
  * ranges. Ordinary context is 400 units; a longer hit or whole atom may grow
  * to the budget. Overlaps/adjacency merge before source-order presentation.
@@ -147,19 +197,24 @@ export function select_passages(
 	text: string,
 	query?: string,
 	max_chars = 4000,
-): {
-	passages: Passage[];
-	method: 'query' | 'leading' | 'no_hit';
-	omitted: boolean;
-} {
-	if (!Number.isSafeInteger(max_chars) || max_chars < 0) {
-		throw new RangeError(
-			'max_chars must be a nonnegative safe integer',
-		);
-	}
+): Selection {
+	check_budget(max_chars);
+	return prepare_passages(text, query)(max_chars);
+}
+
+/**
+ * The budget-independent work of `select_passages` (Markdown atoms,
+ * query terms and sampled hits) done once, for callers that try
+ * several budgets on the same source. The returned function gives the
+ * same result as `select_passages(text, query, max_chars)`.
+ */
+export function prepare_passages(
+	text: string,
+	query?: string,
+): (max_chars?: number) => Selection {
 	const spans = atomic_spans(text);
 	const term = query?.slice(0, 4096).trim();
-	const terms = [
+	const distinct = [
 		...new Set(
 			(
 				term?.match(
@@ -174,28 +229,53 @@ export function select_passages(
 					.join(''),
 			),
 		),
-	]
+	];
+	const content = distinct.filter((value) => !STOPWORDS.has(value));
+	const terms = (content.length ? content : distinct)
 		.slice(0, 32)
 		.sort();
 	const patterns = terms.map((value) => new RegExp(value, 'giu'));
 	const relevance_patterns = terms.map(
 		(value) => new RegExp(value, 'iu'),
 	);
-	const candidates = new Map<
-		number,
-		{ passage: Passage; score: number }
-	>();
+	// Sampled hits in pattern order; where they land does not depend on
+	// the budget, only the windows around them do.
+	const hits: Array<{
+		index: number;
+		length: number;
+		bucket: number;
+		atom: Span | undefined;
+	}> = [];
 	for (const pattern of patterns) {
 		let hit;
 		while ((hit = pattern.exec(text))) {
 			const bucket = Math.floor(hit.index / 200);
 			const atom = atom_at(spans, hit.index);
+			hits.push({
+				index: hit.index,
+				length: hit[0].length,
+				bucket,
+				atom,
+			});
+			pattern.lastIndex = Math.max(
+				pattern.lastIndex,
+				atom?.end ?? (bucket + 1) * 200,
+			);
+		}
+	}
+	return (max_chars = 4000) => {
+		check_budget(max_chars);
+		const candidates = new Map<
+			number,
+			{ passage: Passage; score: number }
+		>();
+		for (const { index, length, bucket, atom } of hits) {
 			let candidate = preserve_atoms(
 				window_at(
 					text,
-					hit.index,
-					hit[0].length,
-					Math.min(Math.max(400, hit[0].length), max_chars),
+					index,
+					length,
+					Math.min(Math.max(400, length), max_chars),
 				),
 				spans,
 				text,
@@ -204,18 +284,14 @@ export function select_passages(
 			if (
 				atom &&
 				atom.end - atom.start <= max_chars &&
-				(candidate.start > hit.index ||
-					candidate.end < hit.index + hit[0].length)
+				(candidate.start > index || candidate.end < index + length)
 			) {
 				candidate = {
 					...atom,
 					text: text.slice(atom.start, atom.end),
 				};
 			}
-			if (
-				candidate.start > hit.index ||
-				candidate.end < hit.index + hit[0].length
-			) {
+			if (candidate.start > index || candidate.end < index + length) {
 				candidate.end = candidate.start;
 				candidate.text = '';
 			}
@@ -230,67 +306,64 @@ export function select_passages(
 					candidate.start < previous.passage.start)
 			)
 				candidates.set(bucket, { passage: candidate, score });
-			pattern.lastIndex = Math.max(
-				pattern.lastIndex,
-				atom?.end ?? (bucket + 1) * 200,
-			);
 		}
-	}
-	const ranked = [...candidates.values()].sort(
-		(a, b) => b.score - a.score || a.passage.start - b.passage.start,
-	);
-	let selected: Span[] = [];
-	let used = 0;
-	for (const { passage } of ranked) {
-		if (selected.length >= 128) break;
-		const overlaps = selected.filter(
-			(other) =>
-				other.start <= passage.end && other.end >= passage.start,
+		const ranked = [...candidates.values()].sort(
+			(a, b) =>
+				b.score - a.score || a.passage.start - b.passage.start,
 		);
-		const start = Math.min(
-			passage.start,
-			...overlaps.map((other) => other.start),
-		);
-		const end = Math.max(
-			passage.end,
-			...overlaps.map((other) => other.end),
-		);
-		const extra =
-			end -
-			start -
-			overlaps.reduce(
-				(sum, other) => sum + other.end - other.start,
-				0,
+		let selected: Span[] = [];
+		let used = 0;
+		for (const { passage } of ranked) {
+			if (selected.length >= 128) break;
+			const overlaps = selected.filter(
+				(other) =>
+					other.start <= passage.end && other.end >= passage.start,
 			);
-		if (used + extra > max_chars || end === start) continue;
-		selected = selected.filter(
-			(other) => other.start > end || other.end < start,
-		);
-		selected.push({ start, end });
-		used += extra;
-	}
-	if (ranked.length === 0) {
-		const passage = preserve_atoms(
-			window_at(text, 0, 0, max_chars),
-			spans,
-			text,
-			max_chars,
-		);
-		if (passage.text.length > 0) selected.push(passage);
-	}
-	selected.sort((a, b) => a.start - b.start);
-	const passages = selected.map(({ start, end }) => ({
-		start,
-		end,
-		text: text.slice(start, end),
-	}));
-	return {
-		passages,
-		method: ranked.length ? 'query' : term ? 'no_hit' : 'leading',
-		omitted:
-			passages.reduce(
-				(sum, passage) => sum + passage.end - passage.start,
-				0,
-			) !== text.length,
+			const start = Math.min(
+				passage.start,
+				...overlaps.map((other) => other.start),
+			);
+			const end = Math.max(
+				passage.end,
+				...overlaps.map((other) => other.end),
+			);
+			const extra =
+				end -
+				start -
+				overlaps.reduce(
+					(sum, other) => sum + other.end - other.start,
+					0,
+				);
+			if (used + extra > max_chars || end === start) continue;
+			selected = selected.filter(
+				(other) => other.start > end || other.end < start,
+			);
+			selected.push({ start, end });
+			used += extra;
+		}
+		if (ranked.length === 0) {
+			const passage = preserve_atoms(
+				window_at(text, 0, 0, max_chars),
+				spans,
+				text,
+				max_chars,
+			);
+			if (passage.text.length > 0) selected.push(passage);
+		}
+		selected.sort((a, b) => a.start - b.start);
+		const passages = selected.map(({ start, end }) => ({
+			start,
+			end,
+			text: text.slice(start, end),
+		}));
+		return {
+			passages,
+			method: ranked.length ? 'query' : term ? 'no_hit' : 'leading',
+			omitted:
+				passages.reduce(
+					(sum, passage) => sum + passage.end - passage.start,
+					0,
+				) !== text.length,
+		};
 	};
 }

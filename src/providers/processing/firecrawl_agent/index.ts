@@ -41,6 +41,48 @@ const firecrawl_agent_status_schema = v.object({
 	error: v.optional(v.string()),
 });
 
+const DEFAULT_MAX_CREDITS = 100;
+const DEFAULT_CREDIT_CEILING = 1000;
+
+/**
+ * Operator ceiling on a single job's max_credits, from
+ * RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS (default 1000). A malformed
+ * value throws so startup fails, like a malformed spending cap; the
+ * message only echoes the operator's own setting.
+ */
+export const firecrawl_agent_credit_ceiling = (
+	raw = process.env.RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS,
+): number => {
+	if (raw === undefined || raw.trim() === '')
+		return DEFAULT_CREDIT_CEILING;
+	const value = Number(raw.trim());
+	if (
+		!/^\d{1,15}$/.test(raw.trim()) ||
+		!Number.isSafeInteger(value) ||
+		value < 1
+	)
+		throw new Error(
+			`Invalid RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS "${raw}": use a positive integer`,
+		);
+	return value;
+};
+
+/** What a start asks for when the caller sets no max_credits. */
+export const firecrawl_agent_default_credits = (ceiling: number) =>
+	Math.min(DEFAULT_MAX_CREDITS, ceiling);
+
+/**
+ * Refusal for a request above the operator ceiling; the text holds only
+ * the operator's setting, so it is safe to show verbatim.
+ */
+export const credit_ceiling_error = (ceiling: number) =>
+	new ProviderError(
+		ErrorType.INVALID_INPUT,
+		`max_credits must not exceed the operator ceiling of ${ceiling}`,
+		'firecrawl_agent',
+		{ retryable: false, public: true },
+	);
+
 type FirecrawlAgentStartResponse = v.InferOutput<
 	typeof firecrawl_agent_start_schema
 >;
@@ -302,7 +344,10 @@ export class FirecrawlAgentProvider {
 			);
 		}
 
-		const max_credits = options?.max_credits ?? 100;
+		const ceiling = firecrawl_agent_credit_ceiling();
+		const max_credits =
+			options?.max_credits ??
+			firecrawl_agent_default_credits(ceiling);
 		if (!Number.isSafeInteger(max_credits) || max_credits <= 0) {
 			throw new ProviderError(
 				ErrorType.INVALID_INPUT,
@@ -310,6 +355,7 @@ export class FirecrawlAgentProvider {
 				this.name,
 			);
 		}
+		if (max_credits > ceiling) throw credit_ceiling_error(ceiling);
 
 		const agent_request = async () => {
 			const api_key = validate_api_key(
@@ -339,10 +385,13 @@ export class FirecrawlAgentProvider {
 				);
 
 				if (!start_response.success || !start_response.id) {
+					// Fixed text only: the provider's own error can echo the
+					// prompt or the request.
 					throw new ProviderError(
 						ErrorType.PROVIDER_ERROR,
-						`Failed to start agent: ${start_response.error || 'No job ID returned'}`,
+						'Failed to start agent: no job ID returned',
 						this.name,
+						{ retryable: false },
 					);
 				}
 

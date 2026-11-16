@@ -1,11 +1,14 @@
 import {
+	chmodSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -187,6 +190,28 @@ describe('merge_json_config', () => {
 	it('refuses to rewrite a config that is not valid JSON', () => {
 		expect(() => merge_json_config('{ // comment', LAUNCH)).toThrow();
 	});
+
+	it.each([
+		[
+			'{"env": {"K": "tvly-SECRET-1234",}}',
+			'config file is not valid JSON (line 1, column 34)',
+		],
+		[
+			'{"env": {"K": tvly-SECRET-1234}}',
+			'config file is not valid JSON',
+		],
+	])(
+		'names only the position of a syntax error in %s',
+		(text, message) => {
+			let error: unknown;
+			try {
+				merge_json_config(text, LAUNCH);
+			} catch (caught) {
+				error = caught;
+			}
+			expect((error as Error).message).toBe(message);
+		},
+	);
 });
 
 describe('write_json_config', () => {
@@ -220,6 +245,79 @@ describe('write_json_config', () => {
 		if (process.platform !== 'win32')
 			expect(statSync(path).mode & 0o777).toBe(0o600);
 	});
+
+	it.runIf(process.platform !== 'win32')(
+		'keeps a private backup and names the keys it still holds',
+		() => {
+			const path = join(home, 'mcp.json');
+			writeFileSync(
+				path,
+				JSON.stringify({
+					mcpServers: {
+						'mcp-retriever': {
+							...LAUNCH,
+							env: {
+								TAVILY_API_KEY: 'tvly-backup-secret-1234',
+								SEARXNG_URL: 'http://127.0.0.1:8080',
+							},
+						},
+					},
+				}),
+			);
+			chmodSync(path, 0o644);
+			const result = write_json_config(path, LAUNCH);
+			expect(result.backup).toBe(`${path}.bak`);
+			expect(result.moved).toEqual(['TAVILY_API_KEY', 'SEARXNG_URL']);
+			expect(readFileSync(`${path}.bak`, 'utf8')).toContain(
+				'tvly-backup-secret-1234',
+			);
+			expect(statSync(`${path}.bak`).mode & 0o777).toBe(0o600);
+			expect(readFileSync(path, 'utf8')).not.toContain(
+				'tvly-backup-secret-1234',
+			);
+		},
+	);
+
+	it('never overwrites an earlier backup', () => {
+		const path = join(home, 'mcp.json');
+		const original = JSON.stringify({
+			mcpServers: { a: { command: 'a' } },
+		});
+		writeFileSync(path, original);
+		expect(write_json_config(path, LAUNCH).backup).toBe(
+			`${path}.bak`,
+		);
+		const second = readFileSync(path, 'utf8');
+		expect(
+			write_json_config(path, {
+				command: 'node',
+				args: ['/other/index.js'],
+			}).backup,
+		).toBe(`${path}.bak.1`);
+		expect(readFileSync(`${path}.bak`, 'utf8')).toBe(original);
+		expect(readFileSync(`${path}.bak.1`, 'utf8')).toBe(second);
+	});
+
+	it.runIf(process.platform !== 'win32')(
+		'writes through a symlinked config to its target',
+		() => {
+			const target = join(home, 'dotfiles-mcp.json');
+			const link = join(home, 'mcp.json');
+			writeFileSync(target, JSON.stringify({ mcpServers: {} }));
+			symlinkSync(target, link);
+			const result = write_json_config(link, LAUNCH);
+			expect(lstatSync(link).isSymbolicLink()).toBe(true);
+			expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual({
+				mcpServers: { 'mcp-retriever': LAUNCH },
+			});
+			expect(result.backup).toBe(`${link}.bak`);
+			expect(readdirSync(home).sort()).toEqual([
+				'dotfiles-mcp.json',
+				'mcp.json',
+				'mcp.json.bak',
+			]);
+		},
+	);
 
 	it('writes nothing when the entry is already current', () => {
 		const path = join(home, 'mcp.json');

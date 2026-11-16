@@ -1,5 +1,4 @@
 import {
-	copyFileSync,
 	existsSync,
 	mkdirSync,
 	readFileSync,
@@ -8,13 +7,16 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { LOADABLE_SETTINGS } from '../config/credentials_file.js';
+import {
+	LOADABLE_SETTINGS,
+	write_target,
+} from '../config/credentials_file.js';
 
 /**
  * Client registration for the setup TUI. Every entry launches the
  * server without keys; the server reads the private credentials
- * file. JSON clients can be updated in place (with a .bak copy);
- * others get a snippet or command to run.
+ * file. JSON clients can be updated in place (with a private
+ * backup); others get a snippet or command to run.
  */
 
 export interface Launch {
@@ -125,6 +127,8 @@ export const snippet = (client: Client, launch: Launch): string => {
 export interface MergeResult {
 	text: string;
 	status: 'added' | 'updated' | 'unchanged';
+	/** Settings taken out of this server's entry, names only. */
+	moved: string[];
 }
 
 const is_record = (
@@ -151,13 +155,35 @@ const moves_to_file = (
 	value.trim() !== '' &&
 	!/[\r\n]/.test(value);
 
+/**
+ * JSON.parse, but a syntax error names only where it is. V8 quotes
+ * the text around the error, which can hold part of an inline key.
+ */
+const parse_config = (text: string): unknown => {
+	try {
+		return JSON.parse(text);
+	} catch (error) {
+		if (!(error instanceof SyntaxError)) throw error;
+		const at =
+			/\bposition (\d+)(?: \(line (\d+) column (\d+)\))?/.exec(
+				error.message,
+			);
+		const where = at?.[2]
+			? ` (line ${at[2]}, column ${at[3]})`
+			: at
+				? ` (position ${at[1]})`
+				: '';
+		throw new Error(`config file is not valid JSON${where}`);
+	}
+};
+
 /** Adds or replaces only this server's entry; keeps everything else. */
 export const merge_json_config = (
 	existing: string | undefined,
 	launch: Launch,
 ): MergeResult => {
 	const parsed: unknown =
-		existing && existing.trim() ? JSON.parse(existing) : {};
+		existing && existing.trim() ? parse_config(existing) : {};
 	if (!is_record(parsed))
 		throw new Error('config file is not a JSON object');
 	const servers = parsed.mcpServers ?? {};
@@ -167,10 +193,13 @@ export const merge_json_config = (
 	const entry: Record<string, unknown> = is_record(before)
 		? { ...before, ...launch }
 		: { ...launch };
+	const moved: string[] = [];
 	if (is_record(entry.env)) {
-		const kept = Object.entries(entry.env).filter(
-			([name, value]) => !moves_to_file(name, value),
-		);
+		const kept = Object.entries(entry.env).filter(([name, value]) => {
+			if (!moves_to_file(name, value)) return true;
+			moved.push(name);
+			return false;
+		});
 		if (kept.length) entry.env = Object.fromEntries(kept);
 		else delete entry.env;
 	}
@@ -182,36 +211,59 @@ export const merge_json_config = (
 				: 'updated';
 	servers[SERVER_NAME] = entry;
 	parsed.mcpServers = servers;
-	return { text: `${JSON.stringify(parsed, null, 2)}\n`, status };
+	return {
+		text: `${JSON.stringify(parsed, null, 2)}\n`,
+		status,
+		moved,
+	};
 };
 
-/** Writes a merged JSON client config, keeping a `.bak` of the old one. */
+const MAX_BACKUPS = 100;
+
+/**
+ * Saves `bytes` as `<path>.bak`, or `.bak.1`, `.bak.2` and so on: an
+ * existing backup is never replaced. The copy is private (0600)
+ * because it can still hold the inline keys the rewrite removed.
+ */
+const write_backup = (path: string, bytes: Buffer): string => {
+	for (let index = 0; index < MAX_BACKUPS; index += 1) {
+		const backup = index ? `${path}.bak.${index}` : `${path}.bak`;
+		try {
+			writeFileSync(backup, bytes, { mode: 0o600, flag: 'wx' });
+			return backup;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'EEXIST')
+				throw error;
+		}
+	}
+	throw new Error(
+		`${MAX_BACKUPS} backups of this config already exist; remove old ones`,
+	);
+};
+
+/**
+ * Writes a merged JSON client config after saving a private backup
+ * of the old one. A symlinked config is written through to its
+ * target; the backup sits beside the path the client uses.
+ */
 export const write_json_config = (
 	path: string,
 	launch: Launch,
 ): MergeResult & { backup?: string } => {
-	const existing = existsSync(path)
-		? readFileSync(path, 'utf8')
-		: undefined;
-	const result = merge_json_config(existing, launch);
+	const bytes = existsSync(path) ? readFileSync(path) : undefined;
+	const result = merge_json_config(bytes?.toString('utf8'), launch);
 	if (result.status === 'unchanged') return result;
-	mkdirSync(dirname(path), { recursive: true });
-	let backup: string | undefined;
-	if (existing !== undefined) {
-		backup = `${path}.bak`;
-		copyFileSync(path, backup);
-	}
-	const temporary = `${path}.mcp-retriever.tmp`;
+	const target = write_target(path);
+	mkdirSync(dirname(target), { recursive: true });
+	const backup = bytes ? write_backup(path, bytes) : undefined;
+	const temporary = `${target}.mcp-retriever.tmp`;
 	writeFileSync(temporary, result.text, { mode: 0o600 });
-	renameSync(temporary, path);
+	renameSync(temporary, target);
 	return { ...result, backup };
 };
 
-/** Provider settings an existing client entry still carries inline. */
-export const inline_settings = (
-	path: string,
-): Map<string, string> => {
-	const found = new Map<string, string>();
+/** This server's `env` block in a JSON client config, if any. */
+const entry_env = (path: string): Record<string, unknown> => {
 	try {
 		const config: unknown = JSON.parse(readFileSync(path, 'utf8'));
 		const servers = is_record(config) ? config.mcpServers : undefined;
@@ -219,11 +271,34 @@ export const inline_settings = (
 			? servers[SERVER_NAME]
 			: undefined;
 		const env = is_record(entry) ? entry.env : undefined;
-		if (is_record(env))
-			for (const [name, value] of Object.entries(env))
-				if (moves_to_file(name, value)) found.set(name, value.trim());
+		if (is_record(env)) return env;
 	} catch {
 		// A missing or unreadable config carries nothing inline.
 	}
+	return {};
+};
+
+/** Provider settings an existing client entry still carries inline. */
+export const inline_settings = (
+	path: string,
+): Map<string, string> => {
+	const found = new Map<string, string>();
+	for (const [name, value] of Object.entries(entry_env(path)))
+		if (moves_to_file(name, value)) found.set(name, value.trim());
 	return found;
 };
+
+/**
+ * Loadable RETRIEVER_* controls an entry sets inline. They stay in
+ * the entry and, like any environment variable, win over the
+ * credentials file for that client, even when empty.
+ */
+export const inline_controls = (path: string): string[] =>
+	Object.entries(entry_env(path))
+		.filter(
+			([name, value]) =>
+				LOADABLE.has(name) &&
+				name.startsWith('RETRIEVER_') &&
+				typeof value === 'string',
+		)
+		.map(([name]) => name);

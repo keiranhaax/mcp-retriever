@@ -408,6 +408,80 @@ describe('Context.dev tools', () => {
 		expect(fetch_mock).not.toHaveBeenCalled();
 	});
 
+	describe('styleguide with fonts', () => {
+		const styleguide = () => {
+			const { server, tools } = create_server();
+			initialize_context_dev();
+			register_context_dev_tools(server as any);
+			return tools.find(
+				(candidate) =>
+					candidate.definition.name === 'context_styleguide',
+			)!;
+		};
+		const answer = (fonts_status: number, styleguide_status = 200) =>
+			fetch_mock.mockImplementation(async (url: string) =>
+				String(url).includes('/web/fonts')
+					? new Response(
+							fonts_status === 200
+								? '{"fonts":["Inter"]}'
+								: '{"error":"PRIVATE font upstream text"}',
+							{ status: fonts_status },
+						)
+					: new Response(
+							styleguide_status === 200
+								? '{"styleguide":{"colors":["#000"]}}'
+								: '{"error":"PRIVATE styleguide upstream text"}',
+							{ status: styleguide_status },
+						),
+			);
+
+		it('returns the styleguide with a warning when only the fonts lookup fails', async () => {
+			answer(400);
+			const response = await styleguide().handler({
+				domain: 'example.com',
+				include_fonts: true,
+			});
+			expect(response.isError).not.toBe(true);
+			const body = JSON.parse(response.content[0].text);
+			expect(body).toEqual({
+				styleguide: { styleguide: { colors: ['#000'] } },
+				warnings: [
+					'Context.dev fonts lookup failed (bad_input, HTTP 400); only the other part is returned.',
+				],
+			});
+			expect(response.content[0].text).not.toContain('PRIVATE');
+		});
+
+		it('returns the fonts with a warning when only the styleguide lookup fails', async () => {
+			answer(200, 400);
+			const response = await styleguide().handler({
+				domain: 'example.com',
+				include_fonts: true,
+			});
+			expect(response.isError).not.toBe(true);
+			expect(JSON.parse(response.content[0].text)).toEqual({
+				fonts: { fonts: ['Inter'] },
+				warnings: [
+					'Context.dev styleguide lookup failed (bad_input, HTTP 400); only the other part is returned.',
+				],
+			});
+		});
+
+		it('fails when nothing worked', async () => {
+			answer(400, 400);
+			const response = await styleguide().handler({
+				domain: 'example.com',
+				include_fonts: true,
+			});
+			expect(response.isError).toBe(true);
+			answer(200, 400);
+			const alone = await styleguide().handler({
+				domain: 'example.com',
+			});
+			expect(alone.isError).toBe(true);
+		});
+	});
+
 	describe('web_search and map modes', () => {
 		const setup = (name = 'context_web_extract') => {
 			fetch_mock.mockImplementation(

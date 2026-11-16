@@ -138,7 +138,7 @@ export class ContextSearchProvider implements SearchProvider {
 							snippet:
 								selected.length > 0
 									? selected.join('\n\n')
-									: description || 'No content available',
+									: description || '',
 							source_provider: this.name,
 							metadata: {
 								highlights_code: code,

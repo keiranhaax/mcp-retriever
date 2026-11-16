@@ -2,14 +2,17 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
 	create_guard_server,
 	default_guard_config,
+	default_work_limit,
+	ensure_port_free,
 	parse_guard_integer,
+	wait_for_ready,
 } from './server/http_guard.js';
+import { proxy_environment } from './guard_env.js';
 
 /**
  * Production entrypoint for the Path A topology:
@@ -68,7 +71,12 @@ const max_body_bytes = parse_guard_integer(
 const resource_settings = Object.fromEntries(
 	[
 		['max_connections', 'GUARD_MAX_CONNECTIONS', 256],
-		['max_inflight_requests', 'GUARD_MAX_INFLIGHT_REQUESTS', 64],
+		[
+			'max_inflight_requests',
+			'GUARD_MAX_INFLIGHT_REQUESTS',
+			default_work_limit(process.env),
+		],
+		['max_listen_streams', 'GUARD_MAX_LISTEN_STREAMS', 4],
 		['rate_limit_requests', 'GUARD_RATE_LIMIT_REQUESTS', 600],
 		['rate_limit_window_ms', 'GUARD_RATE_LIMIT_WINDOW_MS', 60_000],
 		['body_read_timeout_ms', 'GUARD_BODY_READ_TIMEOUT_MS', 30_000],
@@ -99,6 +107,15 @@ const server_entry = fileURLToPath(
 	new URL('./index.js', import.meta.url),
 );
 
+// A second proxy would fail to bind while an orphaned one (or another
+// service) answered for it; refuse before spawning anything.
+try {
+	await ensure_port_free(upstream_host, upstream_port);
+} catch (error) {
+	console.error(`guard: ${(error as Error).message}`);
+	process.exit(1);
+}
+
 const child: ChildProcess = spawn(
 	process.execPath,
 	[
@@ -121,33 +138,9 @@ const child: ChildProcess = spawn(
 		stdio: ['ignore', 'inherit', 'inherit'],
 		// The key travels via yargs' env prefix (MCP_PROXY_API_KEY ->
 		// --apiKey) so it never appears in /proc/*/cmdline listings.
-		env: { ...process.env, MCP_PROXY_API_KEY: api_key },
+		env: proxy_environment(process.env, api_key),
 	},
 );
-
-const wait_for_upstream = (
-	host: string,
-	port: number,
-	deadline_ms: number,
-): Promise<void> => {
-	const started = Date.now();
-	const attempt = (): Promise<void> =>
-		new Promise((resolve, reject) => {
-			const socket = connect({ host, port }, () => {
-				socket.end();
-				resolve();
-			});
-			socket.on('error', () => {
-				socket.destroy();
-				if (Date.now() - started > deadline_ms) {
-					reject(new Error('upstream did not start in time'));
-					return;
-				}
-				setTimeout(() => attempt().then(resolve, reject), 100);
-			});
-		});
-	return attempt();
-};
 
 let child_exited = false;
 child.on('exit', (code, signal) => {
@@ -167,7 +160,8 @@ process.on('exit', () => {
 	if (!child_exited) child.kill('SIGTERM');
 });
 
-wait_for_upstream(upstream_host, upstream_port, 15_000)
+// Ready means the proxy answers /ready, which pings the stdio server.
+wait_for_ready(upstream_host, upstream_port, '/ready', 15_000)
 	.then(() => {
 		const server = create_guard_server(
 			default_guard_config({

@@ -3,8 +3,8 @@ export { safe_endpoint } from './errors.js';
 import {
 	cache_get,
 	cache_key,
-	cache_set,
 	cache_settings,
+	hold_cache_candidate,
 	mark_served_from_cache,
 } from './http_cache.js';
 import {
@@ -24,12 +24,16 @@ export interface HttpJsonOptions extends RequestInit {
 	/**
 	 * Allow an identical successful response to be served from the
 	 * in-process cache when RETRIEVER_HTTP_CACHE_BYTES enables it. Only
-	 * idempotent lookups opt in; job creation and status never do.
+	 * idempotent lookups opt in; job creation and status never do. A
+	 * fresh body is stored only when the caller passes it to
+	 * `commit_cached_response` after its own validation succeeded.
 	 */
 	cacheable?: boolean;
 }
 
 export const MAX_HTTP_RESPONSE_BYTES = 25 * 1024 * 1024;
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 const read_bounded_body = async (
 	res: Response,
@@ -167,15 +171,32 @@ export const http_json = async <T = any>(
 				with_provider_slot(provider, signal, async () => {
 					// Keep the permit until fetch itself settles, not just its abort race.
 					throw_if_aborted(signal);
-					const bounded_requests = consume_http_request();
+					consume_http_request();
+					// Never follow a redirect: fetch would resend provider
+					// keys, prompts and bodies to whatever the target names.
 					const res = await fetch(url, {
 						...fetch_options,
 						signal,
-						...(bounded_requests ? { redirect: 'error' } : {}),
+						redirect: 'manual',
 					});
 					if (signal?.aborted) {
 						void res.body?.cancel().catch(() => {});
 						throw_if_aborted(signal);
+					}
+					if (REDIRECT_STATUSES.has(res.status)) {
+						void res.body?.cancel().catch(() => {});
+						throw new ProviderError(
+							ErrorType.PROVIDER_ERROR,
+							'Provider redirected the request; redirects are not followed',
+							provider,
+							{
+								status: res.status,
+								url: safe_endpoint(url),
+								method,
+								retryable: false,
+								cause: 'redirect',
+							},
+						);
 					}
 					const raw = await read_bounded_body(
 						res,
@@ -256,6 +277,19 @@ export const http_json = async <T = any>(
 					details,
 				);
 			case 403:
+				// A 403 can also refuse one target, such as a site a scraper
+				// will not fetch. Only a structured message that does not
+				// read as an access problem makes it a plain rejection.
+				if (
+					classified_message &&
+					!entitlement_pattern.test(classified_message)
+				)
+					throw new ProviderError(
+						ErrorType.API_ERROR,
+						'Provider rejected the request (HTTP 403)',
+						provider,
+						details,
+					);
 				throw new ProviderError(
 					ErrorType.ENTITLEMENT_REQUIRED,
 					'API key does not have access to this endpoint',
@@ -311,7 +345,9 @@ export const http_json = async <T = any>(
 			{ status: res.status, retryable: false, cause: 'invalid_json' },
 		);
 	}
-	// Only a fully read, successful, well-formed body is worth reusing.
-	if (key !== undefined && res.ok) cache_set(key, raw);
+	// Only a fully read, successful, well-formed body is worth reusing,
+	// and only once the caller has accepted it.
+	if (key !== undefined && res.ok)
+		hold_cache_candidate(body, key, raw);
 	return body as T;
 };

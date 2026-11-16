@@ -316,10 +316,10 @@ it('keeps job status and cancel available while a start is refused', async () =>
 });
 
 it('treats a cooling extract provider as one failed source in search_and_read', async () => {
+	// A 5xx cools only the extract endpoint; a 429 would cool the whole
+	// Tavily credential, search included.
 	fetch_mock.mockImplementation(async (target: string) =>
-		String(target).endsWith('/extract')
-			? failing(429, '120')
-			: search_ok(),
+		String(target).endsWith('/extract') ? failing(503) : search_ok(),
 	);
 	await call('web_extract', {
 		url: hit.url,
@@ -343,8 +343,8 @@ it('treats a cooling extract provider as one failed source in search_and_read', 
 					kind: 'provider_cooldown',
 					retryable: false,
 					provider: 'tavily',
-					retry_at: at(120),
-					trigger_status: 429,
+					retry_at: at(60),
+					trigger_status: 503,
 				},
 			},
 		],

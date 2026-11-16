@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { provider_family } from './provider_family.js';
 import { throw_if_aborted } from './request_context.js';
 import { ErrorType, ProviderError } from './types.js';
 
@@ -20,13 +21,6 @@ interface ProviderLoad {
 	total_duration_ms: number;
 }
 const providers = new Map<string, ProviderLoad>();
-const provider_family = (name: string) => {
-	for (const family of ['firecrawl', 'brave', 'tavily', 'exa']) {
-		if (name === family || name.startsWith(`${family}_`))
-			return family;
-	}
-	return name;
-};
 // Local back-pressure, not a provider refusal: this server's own queue
 // for the provider is full. The cause maps to the public `queue_full`
 // kind, never starts a cooldown and never degrades provider health.

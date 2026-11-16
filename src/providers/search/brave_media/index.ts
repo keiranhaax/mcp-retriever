@@ -4,6 +4,14 @@ import { SearchResult } from '../../../common/types.js';
 import { input_error } from '../../../common/errors.js';
 import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
+import { validate_brave_filters } from '../brave/params.js';
+
+// Brave image search knows only off and strict; video search also has
+// moderate.
+const SAFESEARCH = {
+	images: ['off', 'strict'],
+	videos: ['off', 'moderate', 'strict'],
+} as const;
 
 const brave_media_response_schema = v.object({
 	results: v.array(
@@ -83,6 +91,30 @@ export class BraveMediaSearchProvider {
 			);
 		}
 		if (options.type === 'images') {
+			if (options.offset !== undefined)
+				throw input_error(
+					'offset is only supported for video search',
+					this.name,
+				);
+			if (options.freshness)
+				throw input_error(
+					'freshness is only supported for video search',
+					this.name,
+				);
+		}
+		const safesearch: readonly string[] = SAFESEARCH[options.type];
+		if (
+			options.safesearch &&
+			!safesearch.includes(options.safesearch)
+		)
+			throw input_error(
+				options.type === 'images'
+					? 'safesearch for images must be off or strict'
+					: 'safesearch for videos must be off, moderate or strict',
+				this.name,
+			);
+		validate_brave_filters(options, this.name);
+		if (options.type === 'images') {
 			return this.search_images(options);
 		}
 		return this.search_videos(options);
@@ -116,8 +148,7 @@ export class BraveMediaSearchProvider {
 		}
 
 		if (options.safesearch) {
-			const safe = options.safesearch === 'off' ? 'off' : 'strict';
-			params.set('safesearch', safe);
+			params.set('safesearch', options.safesearch);
 		}
 
 		return provider_json_request(

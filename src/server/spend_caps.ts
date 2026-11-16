@@ -6,6 +6,12 @@ import {
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import {
+	PROVIDER_FAMILIES,
+	provider_family,
+} from '../common/provider_family.js';
+import { throw_if_aborted } from '../common/request_context.js';
+import { reported_usage_unit } from '../common/response_metadata.js';
 import { ensure_result_dir } from '../common/result_store.js';
 import { ErrorType, ProviderError } from '../common/types.js';
 
@@ -17,9 +23,16 @@ import { ErrorType, ProviderError } from '../common/types.js';
  * them. USD and credits are separate units and are never converted.
  *
  * An account is either a provider family (exa, tavily, firecrawl,
- * brave), which covers every provider sharing that credential, or one
- * exact provider name. A provider is refused when any matching cap is
- * reached. The refusal is a typed error; nothing is rerouted.
+ * brave, context), which covers every provider sharing that
+ * credential, or one exact provider key that tools record under. A
+ * provider is refused when any matching cap is reached. The refusal is
+ * a typed error; nothing is rerouted.
+ *
+ * Calls in flight count against a cap while it applies: each paid call
+ * reserves the largest per-call usage seen for its tool and provider,
+ * and a call with a known bound (a Firecrawl agent's max_credits)
+ * reserves that bound. A started job keeps its bound reserved in the
+ * ledger until it reports usage.
  */
 
 export type SpendUnit = 'usd' | 'credits';
@@ -48,11 +61,21 @@ interface ProviderTotals {
 	month: PeriodTotals;
 }
 
+interface JobReservation {
+	usd: number;
+	credits: number;
+	/** UTC day and month the reservation was made in; it counts there. */
+	day: string;
+	month: string;
+}
+
 interface JobRecord {
 	id: string;
 	provider: string;
 	usd: number;
 	credits: number;
+	/** Bound held for a started job until it reports a terminal state. */
+	reserved?: JobReservation;
 }
 
 interface Ledger {
@@ -65,17 +88,51 @@ interface Ledger {
 const LEDGER_FILE = 'spend-ledger.json';
 const MAX_JOB_RECORDS = 256;
 const MAX_CAP_AMOUNT = 1_000_000_000;
-const FAMILIES = ['firecrawl', 'brave', 'tavily', 'exa'];
 const ACCOUNT_PATTERN = /^[a-z0-9_]{1,64}$/;
 const AMOUNT_PATTERN = /^\d{1,10}(\.\d{1,6})?$/;
 
-export const spend_family = (provider: string): string => {
-	for (const family of FAMILIES) {
-		if (provider === family || provider.startsWith(`${family}_`))
-			return family;
-	}
-	return provider;
-};
+export const spend_family = provider_family;
+
+/**
+ * Every key a tool records health, metrics and spend under, whatever is
+ * configured. A cap account must be one of these or a family, so a
+ * config key such as tavily_extract, which no tool records under, fails
+ * startup instead of never matching. The drift test in
+ * spend_caps.test.ts registers every tool with fixture keys and checks
+ * this list against the keys they actually register.
+ */
+export const SPEND_PROVIDERS = [
+	// web_search, web_search_fused, search_and_read
+	'tavily',
+	'brave',
+	'exa',
+	'you',
+	'context',
+	'searxng',
+	'github',
+	'brave_news',
+	'brave_media',
+	// ai_search
+	'exa_answer',
+	'exa_deep_research',
+	'linkup',
+	'context_answers',
+	'brave_answers',
+	'tavily_research',
+	// web_extract, web_read, web_crawl, web_map
+	'firecrawl',
+	// dedicated tools
+	'brave_llm_context',
+	'firecrawl_agent',
+	'context_dev',
+] as const;
+
+const ACCOUNTS: readonly string[] = [
+	...new Set<string>([...PROVIDER_FAMILIES, ...SPEND_PROVIDERS]),
+].sort();
+
+/** Every valid cap account: the families and the recorded keys. */
+export const spend_accounts = (): string[] => [...ACCOUNTS];
 
 const cap_matches = (account: string, provider: string) =>
 	account === provider || account === spend_family(provider);
@@ -106,6 +163,10 @@ export const parse_spend_caps = (
 			throw new Error(
 				`Invalid RETRIEVER_SPEND_CAPS account "${account}": use lowercase letters, digits and underscores`,
 			);
+		if (!ACCOUNTS.includes(account))
+			throw new Error(
+				`Invalid RETRIEVER_SPEND_CAPS account "${account}": no tool records spend under it; use one of ${ACCOUNTS.join(', ')}`,
+			);
 		if (!AMOUNT_PATTERN.test(amount_text))
 			throw new Error(
 				`Invalid RETRIEVER_SPEND_CAPS amount "${amount_text}" for ${account}: use a non-negative decimal number`,
@@ -131,8 +192,36 @@ export const parse_spend_caps = (
 	return caps;
 };
 
-export const configured_spend_caps = (): SpendCap[] =>
-	parse_spend_caps(process.env.RETRIEVER_SPEND_CAPS);
+// A cap accrues only from usage some covered provider reports in its
+// unit; Brave, You, Linkup, GitHub, Context.dev and SearXNG report none,
+// and Exa reports only USD, Tavily and Firecrawl only credits.
+const cap_can_accrue = (cap: SpendCap) =>
+	SPEND_PROVIDERS.some(
+		(provider) =>
+			cap_matches(cap.account, provider) &&
+			reported_usage_unit(provider) === cap.unit,
+	);
+
+let announced: string | undefined;
+
+/**
+ * The configured caps. The first read of a setting (at startup) says on
+ * stderr which caps no provider usage can ever add to.
+ */
+export const configured_spend_caps = (): SpendCap[] => {
+	const raw = process.env.RETRIEVER_SPEND_CAPS;
+	const caps = parse_spend_caps(raw);
+	if (raw !== announced) {
+		announced = raw;
+		for (const cap of caps) {
+			if (cap_can_accrue(cap)) continue;
+			console.warn(
+				`Spending cap ${cap.account}:${cap.period}:${cap.unit} can only block at 0: no provider under ${cap.account} reports ${cap.unit} usage`,
+			);
+		}
+	}
+	return caps;
+};
 
 const day_key = (now: Date) => now.toISOString().slice(0, 10);
 const month_key = (now: Date) => now.toISOString().slice(0, 7);
@@ -194,6 +283,29 @@ const read_totals = (value: unknown): PeriodTotals | undefined => {
 	};
 };
 
+const read_reservation = (
+	value: unknown,
+): JobReservation | undefined => {
+	if (!value || typeof value !== 'object') return undefined;
+	const { usd, credits, day, month } = value as Record<
+		string,
+		unknown
+	>;
+	if (
+		typeof day !== 'string' ||
+		!/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+		typeof month !== 'string' ||
+		!/^\d{4}-\d{2}$/.test(month)
+	)
+		return undefined;
+	return {
+		usd: is_amount(usd) ? usd : 0,
+		credits: is_amount(credits) ? credits : 0,
+		day,
+		month,
+	};
+};
+
 const parse_ledger = (text: string): Ledger | undefined => {
 	let raw: unknown;
 	try {
@@ -232,11 +344,15 @@ const parse_ledger = (text: string): Ledger | undefined => {
 				!ACCOUNT_PATTERN.test(provider)
 			)
 				continue;
+			const reserved = read_reservation(
+				(job as Record<string, unknown>).reserved,
+			);
 			ledger.jobs.push({
 				id,
 				provider,
 				usd: is_amount(usd) ? usd : 0,
 				credits: is_amount(credits) ? credits : 0,
+				...(reserved ? { reserved } : {}),
 			});
 		}
 	}
@@ -246,6 +362,8 @@ const parse_ledger = (text: string): Ledger | undefined => {
 const load = (): Ledger => {
 	let text: string;
 	try {
+		// The path is inside the try: a result directory that cannot be
+		// created is a read failure, not a reason to fail the call.
 		text = readFileSync(ledger_path(), 'utf8');
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
@@ -265,16 +383,20 @@ const load = (): Ledger => {
 // ledger. All ledger work is synchronous, so concurrent tool calls in
 // this process serialize naturally; a second process sharing the
 // directory re-reads before each update, which keeps lost updates to
-// the rename window.
+// the rename window. A failed write keeps the in-process copy, so caps
+// still apply to this process; it never turns a finished paid call
+// into an error.
 const save = (ledger: Ledger) => {
 	memory = ledger;
-	const path = ledger_path();
-	const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+	let temp: string | undefined;
 	try {
+		const path = ledger_path();
+		temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
 		writeFileSync(temp, JSON.stringify(ledger), { mode: 0o600 });
 		renameSync(temp, path);
 	} catch (error) {
 		warn_once('write', error);
+		if (temp === undefined) return;
 		try {
 			unlinkSync(temp);
 		} catch {
@@ -320,18 +442,75 @@ const account_totals = (
 	return total;
 };
 
+// What started jobs still hold: their bound minus what they reported
+// so far, in the period the job was started.
+const reserved_totals = (
+	ledger: Ledger,
+	account: string,
+	period: SpendPeriod,
+	unit: SpendUnit,
+	now: Date,
+): number => {
+	const key = period === 'daily' ? day_key(now) : month_key(now);
+	let total = 0;
+	for (const job of ledger.jobs) {
+		if (!job.reserved || !cap_matches(account, job.provider))
+			continue;
+		const made =
+			period === 'daily' ? job.reserved.day : job.reserved.month;
+		if (made === key)
+			total += Math.max(0, job.reserved[unit] - job[unit]);
+	}
+	return total;
+};
+
+const committed_totals = (
+	ledger: Ledger,
+	account: string,
+	period: SpendPeriod,
+	unit: SpendUnit,
+	now: Date,
+) =>
+	account_totals(ledger, account, period, unit, now) +
+	reserved_totals(ledger, account, period, unit, now);
+
 /**
  * Add provider-reported usage from a real (uncached) request. Job
  * usage is cumulative per job, so only the increment above the last
- * observation for that job id is added.
+ * observation for that job id is added. A terminal observation that
+ * reports usage releases the job's reservation; until then the job
+ * keeps its bound minus what it reported. Never throws: a ledger
+ * failure is logged once and the in-process totals still count.
  */
 export const record_spend = (
 	provider: string,
 	usage: SpendUsage | null | undefined,
-	options: { job_id?: string; now?: Date } = {},
+	options: { job_id?: string; terminal?: boolean; now?: Date } = {},
+): void => {
+	try {
+		add_spend(provider, usage, options);
+	} catch (error) {
+		warn_once('update', error);
+	}
+};
+
+const trim_jobs = (jobs: JobRecord[]) => {
+	// Drop the oldest settled record first so a live reservation is the
+	// last thing the bound evicts.
+	while (jobs.length > MAX_JOB_RECORDS) {
+		const index = jobs.findIndex((job) => !job.reserved);
+		jobs.splice(index >= 0 ? index : 0, 1);
+	}
+};
+
+const add_spend = (
+	provider: string,
+	usage: SpendUsage | null | undefined,
+	options: { job_id?: string; terminal?: boolean; now?: Date },
 ): void => {
 	if (!usage || !configured_spend_caps().length) return;
 	if (!ACCOUNT_PATTERN.test(provider)) return;
+	const reported = is_amount(usage.usd) || is_amount(usage.credits);
 	let usd = is_amount(usage.usd) ? usage.usd : 0;
 	let credits = is_amount(usage.credits) ? usage.credits : 0;
 	if (usd === 0 && credits === 0 && !options.job_id) return;
@@ -345,16 +524,18 @@ export const record_spend = (
 		const observed = { usd, credits };
 		usd = Math.max(0, usd - (previous?.usd ?? 0));
 		credits = Math.max(0, credits - (previous?.credits ?? 0));
+		const keep_reservation =
+			previous?.reserved && !(options.terminal && reported);
 		const record: JobRecord = {
 			id: options.job_id,
 			provider,
 			usd: Math.max(previous?.usd ?? 0, observed.usd),
 			credits: Math.max(previous?.credits ?? 0, observed.credits),
+			...(keep_reservation ? { reserved: previous.reserved } : {}),
 		};
 		if (index >= 0) ledger.jobs.splice(index, 1);
 		ledger.jobs.push(record);
-		if (ledger.jobs.length > MAX_JOB_RECORDS)
-			ledger.jobs.splice(0, ledger.jobs.length - MAX_JOB_RECORDS);
+		trim_jobs(ledger.jobs);
 		if (usd === 0 && credits === 0) {
 			save(ledger);
 			return;
@@ -368,53 +549,174 @@ export const record_spend = (
 	save(ledger);
 };
 
+/**
+ * Hold a started job's bound against the caps, keyed by job id in the
+ * ledger, so a job that is never polled still counts for the period it
+ * was started in. Never throws.
+ */
+export const reserve_job_spend = (
+	provider: string,
+	job_id: string,
+	bound: SpendUsage,
+	now = new Date(),
+): void => {
+	try {
+		if (!configured_spend_caps().length) return;
+		if (!ACCOUNT_PATTERN.test(provider) || job_id.length > 200)
+			return;
+		const usd = is_amount(bound.usd) ? bound.usd : 0;
+		const credits = is_amount(bound.credits) ? bound.credits : 0;
+		if (usd === 0 && credits === 0) return;
+		const ledger = load();
+		const index = ledger.jobs.findIndex(
+			(job) => job.id === job_id && job.provider === provider,
+		);
+		const previous = index >= 0 ? ledger.jobs[index] : undefined;
+		if (index >= 0) ledger.jobs.splice(index, 1);
+		ledger.jobs.push({
+			id: job_id,
+			provider,
+			usd: previous?.usd ?? 0,
+			credits: previous?.credits ?? 0,
+			reserved: {
+				usd,
+				credits,
+				day: day_key(now),
+				month: month_key(now),
+			},
+		});
+		trim_jobs(ledger.jobs);
+		save(ledger);
+	} catch (error) {
+		warn_once('update', error);
+	}
+};
+
 export interface SpendCapHit extends SpendCap {
 	spent: number;
 	reset_at: Date;
+	/** The bound this call asked for, when it was refused for it. */
+	requested?: number;
 }
 
-/** The first configured cap the provider has reached, if any. */
-export const spend_cap_reached = (
-	provider: string,
-	now = new Date(),
+// Calls admitted by reserve_spend and not yet released. Process-local:
+// another process sharing the ledger sees only recorded spend.
+interface InFlight {
+	provider: string;
+	usd: number;
+	credits: number;
+	/**
+	 * Cost still unknown. Other calls of unknown cost on the same account
+	 * wait for it; calls of known cost do not.
+	 */
+	probe: boolean;
+}
+
+const in_flight = new Set<InFlight>();
+// Largest per-call usage seen per kind of call (tool and provider).
+const estimates = new Map<string, { usd: number; credits: number }>();
+const MAX_ESTIMATES = 256;
+const waiters = new Set<() => void>();
+
+const amount_of = (value: unknown) => (is_amount(value) ? value : 0);
+
+const pending_totals = (account: string, unit: SpendUnit) => {
+	let total = 0;
+	for (const entry of in_flight)
+		if (cap_matches(account, entry.provider)) total += entry[unit];
+	return total;
+};
+
+const probing = (account: string) => {
+	for (const entry of in_flight)
+		if (entry.probe && cap_matches(account, entry.provider))
+			return true;
+	return false;
+};
+
+// Each waiter removes only itself, which a Set iteration tolerates;
+// the woken calls resume on a later microtask.
+const wake = () => {
+	for (const waiter of waiters) waiter();
+};
+
+const wait_for_release = (signal?: AbortSignal) =>
+	new Promise<void>((resolve, reject) => {
+		const settle = () => {
+			waiters.delete(settle);
+			signal?.removeEventListener('abort', settle);
+			try {
+				throw_if_aborted(signal);
+				resolve();
+			} catch (error) {
+				reject(error);
+			}
+		};
+		waiters.add(settle);
+		signal?.addEventListener('abort', settle, { once: true });
+	});
+
+const first_hit = (
+	caps: SpendCap[],
+	now: Date,
+	bound?: { usd: number; credits: number },
 ): SpendCapHit | undefined => {
-	const caps = configured_spend_caps().filter((cap) =>
-		cap_matches(cap.account, provider),
-	);
-	if (!caps.length) return undefined;
 	const ledger = load();
 	for (const cap of caps) {
-		const spent = account_totals(
+		const spent = committed_totals(
 			ledger,
 			cap.account,
 			cap.period,
 			cap.unit,
 			now,
 		);
-		if (spent >= cap.amount)
+		const pending = pending_totals(cap.account, cap.unit);
+		const requested = bound?.[cap.unit] ?? 0;
+		// A known bound is admitted only if it fits; a guess is refused
+		// only once committed and in-flight spend reach the cap.
+		const refused =
+			requested > 0
+				? spent + pending + requested > cap.amount
+				: spent + pending >= cap.amount;
+		if (refused)
 			return {
 				...cap,
 				spent,
 				reset_at: period_reset(cap.period, now),
+				...(requested > 0 ? { requested } : {}),
 			};
 	}
 	return undefined;
 };
 
-/**
- * Refuse a provider whose cap is reached. The message is built only
- * from the operator's own cap setting and the clock, so it is safe to
- * show a client verbatim.
- */
-export const assert_spend_within_cap = (
+const matching_caps = (provider: string) =>
+	configured_spend_caps().filter((cap) =>
+		cap_matches(cap.account, provider),
+	);
+
+/** The first configured cap the provider has reached, if any. */
+export const spend_cap_reached = (
 	provider: string,
 	now = new Date(),
-): void => {
-	const hit = spend_cap_reached(provider, now);
-	if (!hit) return;
-	throw new ProviderError(
+): SpendCapHit | undefined => {
+	const caps = matching_caps(provider);
+	return caps.length ? first_hit(caps, now) : undefined;
+};
+
+const period_label = (period: SpendPeriod) =>
+	period === 'daily' ? 'UTC day' : 'UTC month';
+
+/**
+ * The refusal. The message is built only from the operator's own cap
+ * setting, the caller's bound and the clock, so it is safe to show a
+ * client verbatim.
+ */
+const cap_error = (provider: string, hit: SpendCapHit) =>
+	new ProviderError(
 		ErrorType.PROVIDER_ERROR,
-		`Spending cap reached for ${hit.account}: ${hit.amount} ${hit.unit} per ${hit.period === 'daily' ? 'UTC day' : 'UTC month'}; resets at ${hit.reset_at.toISOString()}`,
+		hit.requested !== undefined
+			? `Spending cap for ${hit.account} cannot cover ${hit.requested} ${hit.unit}: ${hit.amount} ${hit.unit} per ${period_label(hit.period)}; resets at ${hit.reset_at.toISOString()}`
+			: `Spending cap reached for ${hit.account}: ${hit.amount} ${hit.unit} per ${period_label(hit.period)}; resets at ${hit.reset_at.toISOString()}`,
 		provider,
 		{
 			retryable: false,
@@ -426,8 +728,141 @@ export const assert_spend_within_cap = (
 			unit: hit.unit,
 			cap: hit.amount,
 			spent: hit.spent,
+			...(hit.requested !== undefined
+				? { requested: hit.requested }
+				: {}),
 		},
 	);
+
+/** Refuse a provider whose cap is reached, counting calls in flight. */
+export const assert_spend_within_cap = (
+	provider: string,
+	now = new Date(),
+): void => {
+	const hit = spend_cap_reached(provider, now);
+	if (hit) throw cap_error(provider, hit);
+};
+
+/** Learn a per-call usage figure for later reservations. */
+export const note_spend_estimate = (
+	key: string,
+	usage: SpendUsage | null,
+): void => {
+	const previous = estimates.get(key);
+	estimates.delete(key);
+	estimates.set(key, {
+		usd: Math.max(previous?.usd ?? 0, amount_of(usage?.usd)),
+		credits: Math.max(
+			previous?.credits ?? 0,
+			amount_of(usage?.credits),
+		),
+	});
+	if (estimates.size > MAX_ESTIMATES)
+		estimates.delete(estimates.keys().next().value!);
+};
+
+export interface SpendLease {
+	/**
+	 * Drop the reservation. A finished, uncached call passes what it
+	 * reported (null when nothing) so the next call of its kind
+	 * reserves that much; a failed call passes nothing.
+	 */
+	release(observed?: SpendUsage | null): void;
+}
+
+const unreserved: SpendLease = { release: () => {} };
+
+export interface SpendReservationOptions {
+	/** Calls whose usage is alike share an estimate; default provider. */
+	key?: string;
+	/** A known bound on the call's spend, reserved instead of a guess. */
+	max_usage?: SpendUsage;
+	/** Gives up the wait of a call of unknown cost. */
+	signal?: AbortSignal;
+	/**
+	 * How many units of work the call covers, such as distinct URLs;
+	 * default 1. The estimate is kept per unit and scaled by this.
+	 */
+	units?: number;
+}
+
+/**
+ * Admit a paid call against every cap matching its provider, or throw
+ * the typed spend_cap refusal. While a cap the provider can add to
+ * applies, the admitted call stays counted until the lease is released.
+ * A call reserves the largest per-unit cost seen for its kind times its
+ * own units. A call with neither a bound nor an estimate for its kind
+ * is a probe: at most one probe per account runs at a time, and other
+ * calls of unknown cost wait for it instead of being refused. Calls of
+ * known cost are admitted beside it. While calls of one kind cost about
+ * the same per unit, recorded spend can exceed a cap by at most one
+ * call of unknown cost plus one call of known cost; an option that
+ * makes a call dearer per unit than any seen since the restart (a
+ * deeper search mode, a larger result limit) can overrun by the
+ * difference. Without a matching cap this is one settings read and the
+ * call never waits.
+ */
+export const reserve_spend = async (
+	provider: string,
+	options: SpendReservationOptions = {},
+): Promise<SpendLease> => {
+	const caps = matching_caps(provider);
+	if (!caps.length) return unreserved;
+	const key = options.key ?? provider;
+	const unit = reported_usage_unit(provider);
+	const tracked = caps.filter((cap) => cap.unit === unit);
+	const bound = options.max_usage
+		? {
+				usd: amount_of(options.max_usage.usd),
+				credits: amount_of(options.max_usage.credits),
+			}
+		: undefined;
+	const units =
+		Number.isSafeInteger(options.units) && options.units! > 0
+			? options.units!
+			: 1;
+	for (;;) {
+		throw_if_aborted(options.signal);
+		const hit = first_hit(caps, new Date(), bound);
+		if (hit) throw cap_error(provider, hit);
+		// Usage this provider never reports cannot move these caps.
+		if (!tracked.length) return unreserved;
+		const per_unit = estimates.get(key);
+		const estimate =
+			bound ??
+			(per_unit && {
+				usd: per_unit.usd * units,
+				credits: per_unit.credits * units,
+			});
+		if (!estimate && tracked.some((cap) => probing(cap.account))) {
+			await wait_for_release(options.signal);
+			continue;
+		}
+		const entry: InFlight = {
+			provider,
+			usd: estimate?.usd ?? 0,
+			credits: estimate?.credits ?? 0,
+			probe: !estimate,
+		};
+		in_flight.add(entry);
+		let released = false;
+		return {
+			release: (observed) => {
+				if (released) return;
+				released = true;
+				in_flight.delete(entry);
+				if (!bound && observed !== undefined)
+					note_spend_estimate(
+						key,
+						observed && {
+							usd: amount_of(observed.usd) / units,
+							credits: amount_of(observed.credits) / units,
+						},
+					);
+				wake();
+			},
+		};
+	}
 };
 
 export interface SpendPeriodSnapshot {
@@ -435,6 +870,9 @@ export interface SpendPeriodSnapshot {
 	reset_at: string;
 	usd: number;
 	credits: number;
+	/** Still held by started jobs that have not reported a final figure. */
+	reserved_usd: number;
+	reserved_credits: number;
 	cap_usd: number | null;
 	cap_credits: number | null;
 }
@@ -473,6 +911,20 @@ export const get_spend_snapshot = (now = new Date()) => {
 		reset_at: period_reset(period, now).toISOString(),
 		usd: account_totals(ledger, account, period, 'usd', now),
 		credits: account_totals(ledger, account, period, 'credits', now),
+		reserved_usd: reserved_totals(
+			ledger,
+			account,
+			period,
+			'usd',
+			now,
+		),
+		reserved_credits: reserved_totals(
+			ledger,
+			account,
+			period,
+			'credits',
+			now,
+		),
 		cap_usd: cap_for(account, period, 'usd'),
 		cap_credits: cap_for(account, period, 'credits'),
 	});
@@ -483,12 +935,14 @@ export const get_spend_snapshot = (now = new Date()) => {
 			.sort();
 		const day = period_snapshot(account, 'daily');
 		const month = period_snapshot(account, 'monthly');
-		const blocked = caps.some(
-			(cap) =>
-				cap.account === account &&
-				(cap.period === 'daily' ? day : month)[cap.unit] >=
-					cap.amount,
-		);
+		const blocked = caps.some((cap) => {
+			if (cap.account !== account) return false;
+			const bucket = cap.period === 'daily' ? day : month;
+			return (
+				bucket[cap.unit] + bucket[`reserved_${cap.unit}`] >=
+				cap.amount
+			);
+		});
 		snapshot[account] = { providers, day, month, blocked };
 	}
 	return {
@@ -502,4 +956,8 @@ export const get_spend_snapshot = (now = new Date()) => {
 export const reset_spend_ledger = () => {
 	memory = undefined;
 	warned.clear();
+	announced = undefined;
+	estimates.clear();
+	in_flight.clear();
+	wake();
 };

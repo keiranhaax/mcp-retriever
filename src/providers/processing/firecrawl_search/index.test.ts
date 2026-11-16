@@ -539,4 +539,20 @@ describe('FirecrawlSearchProvider', () => {
 		);
 		expect(fetch_mock).not.toHaveBeenCalled();
 	});
+
+	it.each([
+		{ label: 'empty collections', data: { web: [], news: [] } },
+		{ label: 'no data', data: undefined },
+	])('marks a search with $label as no_results', async ({ data }) => {
+		fetch_mock.mockResolvedValue(
+			Response.json({ success: true, data }),
+		);
+		await expect(
+			new FirecrawlSearchProvider().process_content('no hits'),
+		).rejects.toMatchObject({
+			type: ErrorType.PROVIDER_ERROR,
+			details: { cause: 'no_results', retryable: false },
+		});
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
+	});
 });

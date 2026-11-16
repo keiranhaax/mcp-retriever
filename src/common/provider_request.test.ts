@@ -82,6 +82,79 @@ describe('provider_json_request', () => {
 		});
 	});
 
+	it('caches nothing the mapper rejects, so its retry reaches the provider', async () => {
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+		reset_http_cache();
+		vi.spyOn(Math, 'random').mockReturnValue(0);
+		fetch_mock
+			.mockResolvedValueOnce(Response.json({ value: 0 }))
+			.mockImplementation(async () => Response.json({ value: 1 }));
+		const map = (data: { value: number }) => {
+			if (data.value === 0)
+				throw new ProviderError(
+					ErrorType.PROVIDER_ERROR,
+					'still queued',
+					'fixture',
+				);
+			return data;
+		};
+		await expect(
+			provider_json_request(
+				'fixture',
+				request({ max_retries: 2 }),
+				map,
+			),
+		).resolves.toEqual({ value: 1 });
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+		// The accepted body is cached and replayed as such.
+		const replay = await provider_json_request(
+			'fixture',
+			request({ max_retries: 2 }),
+			map,
+		);
+		expect(replay).toEqual({ value: 1 });
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+		expect(get_response_metadata(replay)).toEqual({ cached: true });
+	});
+
+	it.each([
+		['fails the schema', { value: 'text' }, undefined],
+		[
+			'the mapper rejects',
+			{ value: 0 },
+			new ProviderError(
+				ErrorType.PROVIDER_ERROR,
+				'No items returned',
+				'fixture',
+				{ retryable: false, cause: 'no_results' },
+			),
+		],
+	])(
+		'does not replay a body that %s on the next call',
+		async (_label, bad, failure) => {
+			vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+			reset_http_cache();
+			fetch_mock
+				.mockResolvedValueOnce(Response.json(bad))
+				.mockImplementation(async () => Response.json({ value: 1 }));
+			const map = (data: { value: number }) => {
+				if (failure && data.value === 0) throw failure;
+				return data;
+			};
+			await expect(
+				provider_json_request('fixture', request(), map),
+			).rejects.toMatchObject({ type: ErrorType.PROVIDER_ERROR });
+			const second = await provider_json_request(
+				'fixture',
+				request(),
+				map,
+			);
+			expect(second).toEqual({ value: 1 });
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+			expect(get_response_metadata(second)).toBeUndefined();
+		},
+	);
+
 	it('sends the request, validates the body and maps it', async () => {
 		fetch_mock.mockResolvedValue(Response.json({ value: 7 }));
 		await expect(

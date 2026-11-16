@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
 	apply_search_operators,
 	build_query_with_operators,
+	filter_by_domains,
+	matches_domain_filter,
+	parse_domain_filter,
 	parse_search_operators,
+	top_level_operators,
+	without_operators,
 } from './search_operators.js';
 
 describe('parse_search_operators', () => {
@@ -216,5 +221,180 @@ describe('build_query_with_operators', () => {
 		);
 
 		expect(query).toBe('sveltekit "remote functions"');
+	});
+});
+
+describe('operator names and dates', () => {
+	it('reads operator names case-insensitively', () => {
+		const parsed = parse_search_operators(
+			'needle Site:Example.com -SITE:spam.test FILETYPE:pdf Before:2024-02-29 LOC:de',
+		);
+		expect(parsed.base_query).toBe('needle');
+		expect(
+			parsed.operators.map(({ type, value }) => [type, value]),
+		).toEqual([
+			['site', 'Example.com'],
+			['exclude_site', 'spam.test'],
+			['filetype', 'pdf'],
+			['before', '2024-02-29'],
+			['location', 'de'],
+		]);
+		// Boolean connectors stay case-sensitive: "or" is a word.
+		expect(parse_search_operators('this or that').operators).toEqual(
+			[],
+		);
+	});
+
+	it.each([
+		'foo before:2024-13-45',
+		'foo after:2023-02-29',
+		'foo before:2024-00',
+		'foo after:2024-04-31',
+		'foo BEFORE:2024-1-1x',
+	])('treats an impossible date as an input error: %s', (query) => {
+		if (query.endsWith('x')) {
+			// Not date-shaped at all, so it is ordinary query text.
+			expect(parse_search_operators(query).operators).toEqual([]);
+			return;
+		}
+		expect(() => parse_search_operators(query)).toThrow(
+			expect.objectContaining({
+				type: 'INVALID_INPUT',
+				details: expect.objectContaining({
+					retryable: false,
+					public: true,
+				}),
+			}),
+		);
+	});
+
+	it('accepts real calendar dates at every precision', () => {
+		expect(
+			parse_search_operators(
+				'after:2024 before:2024-02 after:2024-02-29 before:2023-12-31',
+			).operators.map(({ value }) => value),
+		).toEqual(['2024', '2024-02', '2024-02-29', '2023-12-31']);
+	});
+});
+
+describe('top-level filters', () => {
+	const hoisted = (query: string) =>
+		top_level_operators(parse_search_operators(query), [
+			'site',
+			'exclude_site',
+		]).map(({ type, value }) => `${type}=${value}`);
+
+	it.each([
+		['cats AND dogs site:example.com', ['site=example.com']],
+		[
+			'needle site:a.com -site:b.com',
+			['site=a.com', 'exclude_site=b.com'],
+		],
+		['needle (a OR b) site:x.com', ['site=x.com']],
+		['cats NOT dogs -site:spam.test', ['exclude_site=spam.test']],
+		['needle (site:a.com OR site:b.com)', []],
+		['a OR b site:x.com', []],
+		['needle site:a.com OR site:b.com', []],
+		['needle NOT site:a.com', []],
+		['"site:example.com" foo', []],
+	])('%s hoists %j', (query, expected) => {
+		expect(hoisted(query)).toEqual(expected);
+	});
+
+	it('removes hoisted operators and their AND connectors only', () => {
+		const strip = (query: string) => {
+			const parsed = parse_search_operators(query);
+			return without_operators(
+				query,
+				top_level_operators(parsed, ['site', 'exclude_site']),
+			);
+		};
+		expect(strip('cats AND dogs site:example.com')).toBe(
+			'cats AND dogs',
+		);
+		expect(strip('cats AND site:example.com AND dogs')).toBe(
+			'cats AND dogs',
+		);
+		expect(strip('site:a.com AND cats')).toBe('cats');
+		expect(strip('needle -site:spam.com filetype:pdf')).toBe(
+			'needle filetype:pdf',
+		);
+		expect(strip('"a  b"\tsite:x.com (c OR d)')).toBe(
+			'"a  b" (c OR d)',
+		);
+		expect(strip('needle (site:a.com OR site:b.com)')).toBe(
+			'needle (site:a.com OR site:b.com)',
+		);
+	});
+});
+
+describe('domain filters', () => {
+	it.each([
+		['example.com', { host: 'example.com', path: '' }],
+		['Example.COM/', { host: 'example.com', path: '' }],
+		['example.com/docs/', { host: 'example.com', path: '/docs' }],
+		[
+			'https://www.example.com/a/b',
+			{ host: 'www.example.com', path: '/a/b' },
+		],
+		['*.example.com', { host: 'example.com', path: '' }],
+		['example.com.', { host: 'example.com', path: '' }],
+		['', undefined],
+		['/docs', undefined],
+		['exa mple.com', undefined],
+	])('parses %j', (value, expected) => {
+		expect(parse_domain_filter(value)).toEqual(expected);
+	});
+
+	it('matches hosts, subdomains and path prefixes at segment boundaries', () => {
+		const docs = parse_domain_filter('example.com/docs')!;
+		const host = parse_domain_filter('example.com')!;
+		expect(
+			matches_domain_filter('https://example.com/docs', docs),
+		).toBe(true);
+		expect(
+			matches_domain_filter(
+				'http://www.example.com/docs/a?x=1',
+				docs,
+			),
+		).toBe(true);
+		expect(
+			matches_domain_filter('https://example.com/docsearch', docs),
+		).toBe(false);
+		expect(matches_domain_filter('https://example.com/', docs)).toBe(
+			false,
+		);
+		expect(
+			matches_domain_filter('https://EXAMPLE.com./anything', host),
+		).toBe(true);
+		expect(
+			matches_domain_filter('https://notexample.com/docs', host),
+		).toBe(false);
+		expect(
+			matches_domain_filter('https://example.com.evil.test/', host),
+		).toBe(false);
+		expect(matches_domain_filter('not a url', host)).toBe(false);
+	});
+
+	it('keeps results inside the include list and outside the exclude list', () => {
+		const results = [
+			'https://a.test/docs/1',
+			'https://a.test/blog/1',
+			'https://b.test/1',
+			'https://spam.a.test/docs/2',
+		].map((url) => ({ url }));
+		const kept = filter_by_domains(
+			results,
+			[
+				parse_domain_filter('a.test/docs')!,
+				parse_domain_filter('b.test')!,
+			],
+			[parse_domain_filter('spam.a.test')!],
+		);
+		expect(kept.map(({ url }) => url)).toEqual([
+			'https://a.test/docs/1',
+			'https://b.test/1',
+		]);
+		expect(filter_by_domains(results, [], [])).toBe(results);
 	});
 });

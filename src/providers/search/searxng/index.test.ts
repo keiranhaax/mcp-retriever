@@ -198,6 +198,40 @@ describe('SearXNG search', () => {
 		).toEqual([]);
 	});
 
+	it('asks the instance for the domain lists as site terms and still filters locally', async () => {
+		fetch_mock.mockImplementation(async () =>
+			body([item('https://docs.rs/tokio'), item('https://c.test/4')]),
+		);
+		const provider = new SearxngSearchProvider();
+		const sent = () =>
+			new URL(
+				fetch_mock.mock.lastCall![0] as string,
+			).searchParams.get('q');
+		expect(
+			(
+				await provider.search({
+					query: 'tokio',
+					include_domains: ['docs.rs'],
+				})
+			).map((result) => result.url),
+		).toEqual(['https://docs.rs/tokio']);
+		expect(sent()).toBe('tokio site:docs.rs');
+		await provider.search({
+			query: 'tokio',
+			include_domains: ['docs.rs', 'crates.io'],
+			exclude_domains: ['c.test'],
+		});
+		expect(sent()).toBe(
+			'tokio site:docs.rs OR site:crates.io -site:c.test',
+		);
+		// A term the query already has is not repeated.
+		await provider.search({
+			query: 'tokio site:docs.rs',
+			include_domains: ['docs.rs'],
+		});
+		expect(sent()).toBe('tokio site:docs.rs');
+	});
+
 	it('explains a disabled JSON format instead of the generic entitlement text', async () => {
 		fetch_mock.mockResolvedValue(
 			new Response('Forbidden', { status: 403 }),

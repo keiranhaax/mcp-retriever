@@ -1,9 +1,15 @@
 import * as v from 'valibot';
 import {
+	allows_local_cache,
 	make_firecrawl_request,
 	validate_firecrawl_formats,
 	validate_firecrawl_response,
 } from '../../../common/firecrawl_utils.js';
+import {
+	get_response_metadata,
+	mark_response_cached,
+	set_response_metadata,
+} from '../../../common/response_metadata.js';
 import {
 	ErrorType,
 	ProcessingProvider,
@@ -111,6 +117,20 @@ const firecrawl_search_response_schema = v.object({
 	creditsUsed: v.optional(v.number()),
 	error: v.optional(v.string()),
 });
+
+// Hits across every result group. The check in the provider and the
+// cache share this count, so a search with no hits is never replayed.
+const total_hits = (
+	data: v.InferOutput<typeof firecrawl_search_response_schema>,
+) => {
+	const groups = Array.isArray(data.data) ? undefined : data.data;
+	return (
+		(groups?.web?.length ?? 0) +
+		(groups?.images?.length ?? 0) +
+		(groups?.news?.length ?? 0) +
+		(groups?.research?.length ?? 0)
+	);
+};
 
 type FirecrawlWebResult = v.InferOutput<
 	typeof firecrawl_web_result_schema
@@ -362,9 +382,19 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 					config.processing.firecrawl_search.timeout,
 					firecrawl_search_response_schema,
 					undefined,
-					// Search is an idempotent lookup; identical queries may reuse.
-					{ cacheable: true },
+					// Search is an idempotent lookup; identical queries may
+					// reuse it unless the hit scrapes ask for a live or
+					// private fetch.
+					{
+						cacheable: allows_local_cache(
+							search_options,
+							search_options.scrapeOptions,
+						),
+						cache_if: (body) => total_hits(body) > 0,
+					},
 				);
+				// A replay was charged when the cache was filled.
+				const replayed = get_response_metadata(data)?.cached === true;
 
 				validate_firecrawl_response(data, this.name, 'Search failed');
 
@@ -381,15 +411,23 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 				const news = data.data?.news || [];
 				const research = data.data?.research || [];
 				const warnings = provider_warnings(data.warnings);
-				const total_results =
-					web.length + images.length + news.length + research.length;
+				const total_results = total_hits(data);
 
 				if (total_results === 0) {
-					throw new ProviderError(
+					const empty = new ProviderError(
 						ErrorType.PROVIDER_ERROR,
 						'No search results returned',
 						this.name,
+						{ retryable: false, cause: 'no_results' },
 					);
+					// The search ran and was charged; the ledger keeps it.
+					if (!replayed && data.creditsUsed !== undefined)
+						set_response_metadata(
+							empty,
+							{ creditsUsed: data.creditsUsed },
+							this.name,
+						);
+					throw empty;
 				}
 
 				const raw_contents = [
@@ -422,7 +460,7 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 					.split(/\s+/)
 					.filter(Boolean).length;
 
-				return {
+				const result: ProcessingResult = {
 					content: combined_content,
 					raw_contents,
 					metadata: {
@@ -437,7 +475,7 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 						successful_extractions: total_results,
 						extract_depth,
 						search_id: data.id,
-						creditsUsed: data.creditsUsed,
+						...(replayed ? {} : { creditsUsed: data.creditsUsed }),
 						warning: data.warning,
 						...(warnings.length > 0 && {
 							provider_warnings: warnings,
@@ -453,6 +491,14 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 					},
 					source_provider: this.name,
 				};
+				if (replayed) mark_response_cached(result);
+				else if (data.creditsUsed !== undefined)
+					set_response_metadata(
+						result,
+						{ creditsUsed: data.creditsUsed },
+						this.name,
+					);
+				return result;
 			} catch (error) {
 				handle_provider_error(error, this.name, 'search and extract');
 			}

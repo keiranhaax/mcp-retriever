@@ -27,6 +27,19 @@ errors occur before these handlers and retain the installed MCP
 library's existing error contract. Other tools, including
 `result_read`, are unchanged.
 
+In `compact` and `full` modes the envelope's `warnings` also carries
+the caller-facing notes a result reports in its own
+`metadata.warnings`, such as a page read from an archived snapshot: at
+most three, each cut to 300 characters, after the gateway's own
+warnings. The complete notes stay in the result. Legacy mode returns
+the result unchanged.
+
+With `web_extract` `archive_fallback`, archived pages are labelled per
+item (`raw_contents[].archived` with the original URL, snapshot URL
+and capture time), listed under `metadata.archived`, and announced in
+`metadata.warnings`. `metadata.archive_fallback.lookup_failed` lists
+URLs whose Wayback lookup failed, as distinct from `unavailable`.
+
 The shared output schema describes normalized search, processing,
 stored handle, and presentation fields. Provider metadata is
 extensible. The root schema requires `ok`; the render helpers enforce
@@ -92,13 +105,19 @@ Required: `query`, `search_provider`, `extract_provider`.
 }
 ```
 
-The tool preserves provider ordering and deduplicates identical URL
-strings. It does not normalize query parameters, fragments, redirects,
-or canonical URLs. The first unique hits count toward the source cap,
-including unsafe or failed hits. It does not replace those hits with
-an additional search. Each selected source is read sequentially to
-make request accounting, per-source errors, and cancellation
-predictable. This is not batch-optimized.
+The tool preserves provider ordering and reads each page once. Hits
+are compared after normalization: scheme, a leading `www.`, default
+ports, host case, a trailing slash, tracking parameters, query order,
+percent-escape case and fragments are ignored, except hash routes
+(`#/`, `#!`), which name different pages. Redirects are not followed.
+The first hit's URL is read; later spellings count in
+`duplicates_removed`. Only readable hits count toward the source cap:
+an unsafe or invalid URL is reported as a `bad_input` source and the
+next readable hit takes its place. A hit that fails when read keeps
+its slot. No additional search is made. Up to four selected sources
+are read at once, and each read holds one request of the budget before
+it starts, so request accounting, per-source errors, and cancellation
+stay predictable. This is not batch-optimized.
 
 Only basic extraction is used. No synthesized answer, advanced
 extraction, crawl, map, actions, paid research job, provider fallback,
@@ -109,12 +128,11 @@ limit.
 Actual HTTP attempts consume a shared request-scoped budget
 immediately before dispatch. Nested adapter retries share that budget
 and the existing aggregate response-byte budget. API redirects are
-rejected in this workflow to avoid uncounted redirect hops; ordinary
-tools retain their redirect behavior. Provider-internal page fetches
-and billing are outside this count. Caller cancellation and workflow
-deadlines propagate through existing HTTP, retry and concurrency
-helpers. Once exhausted/aborted, further sources are marked skipped
-instead of starting new requests.
+rejected here as in every other tool, so no redirect hop goes
+uncounted. Provider-internal page fetches and billing are outside this
+count. Caller cancellation and workflow deadlines propagate through
+existing HTTP, retry and concurrency helpers. Once exhausted/aborted,
+further sources are marked skipped instead of starting new requests.
 
 ### Evidence and partial results
 
@@ -135,11 +153,11 @@ fails.
 
 `metadata.complete` means all selected sources returned nonempty
 content without a provider-reported failure. It does not certify full
-original page coverage or that every search hit was read.
-`considered_hits`, `duplicates_removed`, and `sources_omitted`
-distinguish the bounded selection. A selected/retained presentation
-keeps a small metadata subset inline; `result_read` recovers the
-complete canonical record.
+original page coverage or that every search hit was read. A search
+that returns no hits reports `complete: false`. `considered_hits`,
+`duplicates_removed`, and `sources_omitted` distinguish the bounded
+selection. A selected/retained presentation keeps a small metadata
+subset inline; `result_read` recovers the complete canonical record.
 
 Selected passage offsets are UTF-16 code units into the retained
 source's `content`, not original HTML. Passage selection is

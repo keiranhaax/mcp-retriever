@@ -85,4 +85,20 @@ describe('FirecrawlMapProvider', () => {
 		expect(JSON.stringify(thrown)).not.toContain(sentinel);
 		expect(fetch_mock).toHaveBeenCalledTimes(1);
 	});
+
+	it.each([
+		{
+			label: 'an empty link list',
+			body: { success: true, links: [] },
+		},
+		{ label: 'no link list', body: { success: true } },
+	])('marks a map with $label as no_results', async ({ body }) => {
+		fetch_mock.mockResolvedValue(json_response(body));
+		await expect(
+			new FirecrawlMapProvider().process_content('https://site.test'),
+		).rejects.toMatchObject({
+			type: ErrorType.PROVIDER_ERROR,
+			details: { cause: 'no_results', retryable: false },
+		});
+	});
 });

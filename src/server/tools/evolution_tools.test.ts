@@ -163,7 +163,7 @@ const preserve_historical_snapshot = () => {
 			)
 			.digest('hex'),
 	).toBe(
-		'8f1bd0f833e1590964c79c19079c9529da0eec30413b74935ed4453ae31ac2be',
+		'460dfde1b04ab9b8e1fcb5125fe2167afb15594e6464b9aadbc80d58f460e890',
 	);
 	const state = expect.getState();
 	state.snapshotState.markSnapshotsAsCheckedForTest(

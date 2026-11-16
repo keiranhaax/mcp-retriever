@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { select_passages } from './passages.js';
+import { prepare_passages, select_passages } from './passages.js';
 
 describe('select_passages', () => {
 	it.each([
@@ -380,5 +380,54 @@ describe('select_passages', () => {
 			method: 'leading',
 			omitted: true,
 		});
+	});
+});
+
+describe('query terms', () => {
+	it('does not let stopwords decide which window wins', () => {
+		const filler = 'z'.repeat(600);
+		const irrelevant =
+			'Welcome to the history of the town and the museum.';
+		const relevant =
+			'Gutenberg built the first printing press in Mainz.';
+		const text = `${irrelevant}\n${filler}\n${relevant}\n${filler}`;
+		const result = select_passages(
+			text,
+			'history of the printing press',
+			70,
+		);
+		expect(result.method).toBe('query');
+		expect(result.passages).toHaveLength(1);
+		expect(result.passages[0].text).toContain('printing press');
+	});
+
+	it('still searches a query made only of stopwords', () => {
+		const text =
+			'x'.repeat(500) + ' to be or not to be ' + 'y'.repeat(500);
+		const result = select_passages(text, 'to be or not', 60);
+		expect(result.method).toBe('query');
+		expect(result.passages[0].text).toContain('to be or not to be');
+	});
+});
+
+describe('prepare_passages', () => {
+	it('selects exactly what select_passages does at every budget', () => {
+		const text = [
+			'# Printing',
+			'The history of the printing press began in Mainz.',
+			'x'.repeat(900),
+			'```',
+			'press(printing)',
+			'```',
+			'Gutenberg invented movable type; see https://example.test/press.',
+			'y'.repeat(900),
+		].join('\n');
+		const query = 'history of the printing press';
+		const select = prepare_passages(text, query);
+		for (const budget of [0, 64, 125, 250, 500, 1000, 2000, 4000])
+			expect(select(budget)).toEqual(
+				select_passages(text, query, budget),
+			);
+		expect(() => select(-1)).toThrow(RangeError);
 	});
 });

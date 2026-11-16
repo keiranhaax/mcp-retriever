@@ -88,6 +88,12 @@ const sanitize_exa_notes = (value: unknown): string[] => {
 	return notes;
 };
 
+const join_highlights = (highlights?: string[] | null) =>
+	(highlights ?? [])
+		.map((highlight) => highlight.trim())
+		.filter(Boolean)
+		.join(' ... ');
+
 const LITE_CONTENT_KEYS = new Set([
 	'text',
 	'highlights',
@@ -186,8 +192,12 @@ export class ExaSearchProvider implements SearchProvider {
 					(result) => ({
 						title: result.title || result.url || 'Untitled result',
 						url: result.url || '',
+						// No placeholder text: fusion fills an empty snippet
+						// from another provider.
 						snippet:
-							result.text || result.summary || 'No content available',
+							result.text ||
+							result.summary ||
+							join_highlights(result.highlights),
 						score: result.score ?? undefined,
 						source_provider: this.name,
 						metadata: {

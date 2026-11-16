@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { select_passages } from './passages.js';
+import { prepare_passages } from './passages.js';
 import { store_result } from './result_store.js';
 import { retention_error } from './errors.js';
 import { ErrorType, ProviderError } from './types.js';
@@ -45,6 +45,8 @@ const source_schema = v.looseObject({
 				'queue_full',
 				'spend_cap',
 				'provider_cooldown',
+				'no_content',
+				'no_results',
 			]),
 			retryable: v.boolean(),
 			provider: v.optional(v.string()),
@@ -138,6 +140,10 @@ export const present_search_read = (
 		read_hint:
 			'Read complete canonical JSON with result_read; follow next_offset and next_byte_offset.',
 	};
+	// Atoms, terms and hits are found once per source, not per allowance.
+	const selectors = result.sources.map((source) =>
+		prepare_passages(source.content ?? '', query),
+	);
 	for (
 		let allowance = Math.min(
 			2000,
@@ -150,19 +156,15 @@ export const present_search_read = (
 			...retained,
 			presentation: 'selected',
 			offset_unit: 'utf16_code_units_in_canonical_source',
-			sources: result.sources.map((source) => {
+			sources: result.sources.map((source, index) => {
 				const {
-					content,
+					content: _content,
 					extraction: _extraction,
 					snippet: _snippet,
 					request_metadata: _metadata,
 					...identity
 				} = source;
-				const passages = select_passages(
-					content ?? '',
-					query,
-					allowance,
-				);
+				const passages = selectors[index](allowance);
 				return {
 					...identity,
 					selection_method: passages.method,

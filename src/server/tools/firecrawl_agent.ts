@@ -10,18 +10,21 @@ import {
 } from '../../common/results.js';
 import { is_api_key_valid } from '../../common/validation.js';
 import { config } from '../../config/env.js';
-import { FirecrawlAgentProvider } from '../../providers/processing/firecrawl_agent/index.js';
 import {
-	mark_provider_error,
-	mark_provider_success,
-} from '../provider_health.js';
-import { assert_provider_not_cooling } from '../provider_cooldown.js';
-import { assert_spend_within_cap } from '../spend_caps.js';
+	credit_ceiling_error,
+	firecrawl_agent_credit_ceiling,
+	firecrawl_agent_default_credits,
+	FirecrawlAgentProvider,
+} from '../../providers/processing/firecrawl_agent/index.js';
+import { mark_provider_error } from '../provider_health.js';
 import { tool_descriptions } from './descriptions.js';
+import { run_provider_call } from './provider_call.js';
 
 let provider: FirecrawlAgentProvider | null = null;
 
 export const initialize_firecrawl_agent = (): boolean => {
+	// Read even without a key so a malformed ceiling fails startup.
+	firecrawl_agent_credit_ceiling();
 	if (
 		is_api_key_valid(
 			config.processing.firecrawl_agent.api_key,
@@ -41,13 +44,16 @@ export const register_firecrawl_agent = (
 	server: McpServer<GenericSchema>,
 ) => {
 	if (!provider) return;
+	const ceiling = firecrawl_agent_credit_ceiling();
 
 	server.tool(
 		{
 			name: 'firecrawl_agent',
 			description: tool_descriptions.firecrawl_agent,
+			// A start launches a billable autonomous job and cancel stops
+			// one; neither is a read.
 			annotations: {
-				readOnlyHint: true,
+				readOnlyHint: false,
 				destructiveHint: false,
 				idempotentHint: false,
 				openWorldHint: true,
@@ -95,7 +101,7 @@ export const register_firecrawl_agent = (
 						v.number(),
 						v.integer(),
 						v.minValue(1),
-						v.maxValue(Number.MAX_SAFE_INTEGER),
+						v.maxValue(ceiling),
 						v.description(
 							'Maximum credits to spend; positive integer. Defaults to 100, not the provider default.',
 						),
@@ -112,75 +118,7 @@ export const register_firecrawl_agent = (
 			wait_for_completion,
 		}) => {
 			const started = performance.now();
-			try {
-				const valid =
-					action === 'start'
-						? Boolean(prompt?.trim()) && job_id === undefined
-						: (action === 'status' || action === 'cancel') &&
-							Boolean(job_id) &&
-							prompt === undefined &&
-							model === undefined &&
-							max_credits === undefined &&
-							wait_for_completion === undefined;
-				if (!valid)
-					throw new ProviderError(
-						ErrorType.INVALID_INPUT,
-						'start requires prompt only; status/cancel require job_id only',
-						'firecrawl_agent',
-					);
-				// Managing an existing job costs nothing; only a start is capped.
-				if (action === 'start') {
-					assert_spend_within_cap('firecrawl_agent');
-					assert_provider_not_cooling(
-						'processing',
-						'firecrawl_agent',
-					);
-				}
-				const result =
-					action === 'status' || action === 'cancel'
-						? await provider!.manage_job(action, job_id!)
-						: await provider!.run_agent(prompt!, {
-								model,
-								max_credits,
-								wait_for_completion: wait_for_completion ?? false,
-							});
-				const metadata = request_metadata(
-					result,
-					'firecrawl_agent',
-					action,
-					performance.now() - started,
-				);
-				const presented = present_job_result(
-					result,
-					'firecrawl_agent',
-					'firecrawl_agent',
-					metadata,
-				);
-				mark_provider_success('processing', 'firecrawl_agent', {
-					tool: 'firecrawl_agent',
-					elapsed_ms: metadata.elapsed_ms,
-					usage: metadata.usage,
-					...(metadata.job ? { job_id: metadata.job.id } : {}),
-				});
-				return {
-					_meta: {
-						retriever: {
-							...metadata,
-							local_completeness: presented.local_completeness,
-						},
-					},
-					content: [
-						{
-							type: 'text' as const,
-							text: presented.text,
-						},
-					],
-				};
-			} catch (error) {
-				mark_provider_error('processing', 'firecrawl_agent', error, {
-					tool: 'firecrawl_agent',
-					elapsed_ms: Math.round(performance.now() - started),
-				});
+			const fail = (error: unknown) => {
 				const metadata = {
 					...request_metadata(
 						error,
@@ -210,6 +148,89 @@ export const register_firecrawl_agent = (
 					],
 					isError: true,
 				};
+			};
+			const credits =
+				max_credits ?? firecrawl_agent_default_credits(ceiling);
+			try {
+				const valid =
+					action === 'start'
+						? Boolean(prompt?.trim()) && job_id === undefined
+						: (action === 'status' || action === 'cancel') &&
+							Boolean(job_id) &&
+							prompt === undefined &&
+							model === undefined &&
+							max_credits === undefined &&
+							wait_for_completion === undefined;
+				if (!valid)
+					throw new ProviderError(
+						ErrorType.INVALID_INPUT,
+						'start requires prompt only; status/cancel require job_id only',
+						'firecrawl_agent',
+					);
+				if (credits > ceiling) throw credit_ceiling_error(ceiling);
+			} catch (error) {
+				mark_provider_error('processing', 'firecrawl_agent', error, {
+					tool: 'firecrawl_agent',
+					elapsed_ms: Math.round(performance.now() - started),
+				});
+				return fail(error);
+			}
+			let call;
+			try {
+				// Managing an existing job costs nothing; only a start is
+				// capped, and it holds its max_credits until it reports.
+				call = await run_provider_call(
+					{
+						category: 'processing',
+						provider: 'firecrawl_agent',
+						tool: 'firecrawl_agent',
+						started,
+						...(action === 'start'
+							? { max_usage: { credits }, reserve_job: true }
+							: { paid: false }),
+					},
+					() =>
+						action === 'status' || action === 'cancel'
+							? provider!.manage_job(action, job_id!)
+							: provider!.run_agent(prompt!, {
+									model,
+									max_credits: credits,
+									wait_for_completion: wait_for_completion ?? false,
+								}),
+				);
+			} catch (error) {
+				return fail(error);
+			}
+			// The call is recorded; rendering is local from here on.
+			try {
+				const metadata = request_metadata(
+					call.result,
+					'firecrawl_agent',
+					action,
+					call.elapsed_ms,
+				);
+				const presented = present_job_result(
+					call.result,
+					'firecrawl_agent',
+					'firecrawl_agent',
+					metadata,
+				);
+				return {
+					_meta: {
+						retriever: {
+							...metadata,
+							local_completeness: presented.local_completeness,
+						},
+					},
+					content: [
+						{
+							type: 'text' as const,
+							text: presented.text,
+						},
+					],
+				};
+			} catch (error) {
+				return fail(error);
 			}
 		},
 	);

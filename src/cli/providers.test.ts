@@ -214,6 +214,28 @@ describe('run_check', () => {
 		expect(result.status).toBe('unchecked');
 	});
 
+	it.each([
+		['ftp://fc.example', 'must be an http:// or https:// URL'],
+		['https://fc.example/?a=1', 'must not have a query or fragment'],
+		['fc.example', 'is not a valid URL'],
+	])(
+		'refuses the Firecrawl base URL %s before any request',
+		async (base, message) => {
+			const fetcher = responding(200);
+			const result = await run_check(
+				provider('firecrawl'),
+				KEY,
+				new Map([['FIRECRAWL_BASE_URL', base]]),
+				fetcher,
+			);
+			expect(result).toEqual({
+				status: 'error',
+				detail: `FIRECRAWL_BASE_URL ${message}`,
+			});
+			expect(fetcher).not.toHaveBeenCalled();
+		},
+	);
+
 	it('does not call out for a provider without a check', async () => {
 		const fetcher = responding(200);
 		const result = await run_check(

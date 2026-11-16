@@ -253,6 +253,7 @@ exports[`P0 web_extract legacy contract > snapshots success and exact request op
       "body": {
         "extract_depth": "basic",
         "include_images": false,
+        "include_usage": true,
         "query": "fixture evidence",
         "urls": [
           "https://example.test/report?edition=2",
@@ -319,6 +320,7 @@ exports[`P0 web_search legacy contract > snapshots success and exact request opt
       "body": {
         "exclude_domains": [],
         "include_domains": [],
+        "include_usage": true,
         "max_results": 5,
         "query": "fixture evidence",
         "search_depth": "basic",

@@ -5,9 +5,15 @@ module.exports = {
 			script: '/opt/mcp-retriever/start-server.sh',
 			cwd: '/opt/mcp-retriever',
 			interpreter: '/bin/bash',
+			// start-server.sh runs RETRIEVER_NODE_BIN when it is set (here
+			// or in .env), otherwise the first node on this PATH, and logs
+			// which one it chose.
 			env: {
 				PATH: process.env.PATH,
 				HOME: process.env.HOME,
+				...(process.env.RETRIEVER_NODE_BIN
+					? { RETRIEVER_NODE_BIN: process.env.RETRIEVER_NODE_BIN }
+					: {}),
 			},
 			autorestart: true,
 			min_uptime: 10000,

@@ -85,6 +85,7 @@ describe('P1A Tavily extraction public contract', () => {
 			expect(JSON.parse(fetch_mock.mock.calls[0][1].body)).toEqual({
 				urls: ['https://example.test'],
 				include_images: false,
+				include_usage: true,
 				extract_depth: 'advanced',
 				query: 'evidence',
 				chunks_per_source,

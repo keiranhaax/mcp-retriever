@@ -359,3 +359,49 @@ it('ignores context_answers parameters for other providers', async () => {
 		config.ai_response.exa_answer.api_key = old_key;
 	}
 });
+
+it.each([
+	[
+		{ provider: 'exa_answer', action: 'status', request_id: 'job-1' },
+		'action=status is only for provider tavily_research, not exa_answer',
+	],
+	[
+		{ provider: 'exa_answer' },
+		'query is required for provider exa_answer: 1 to 10000 characters',
+	],
+	[
+		{ provider: 'exa_answer', query: 'q', request_id: 'job-1' },
+		'request_id is only used with action=status for provider tavily_research, not with research for exa_answer',
+	],
+	[
+		{ provider: 'tavily_research', action: 'status' },
+		'request_id is required with action=status for provider tavily_research',
+	],
+	[
+		{
+			provider: 'tavily_research',
+			action: 'status',
+			request_id: 'job-1',
+			query: 'q',
+		},
+		'query is not used with action=status for provider tavily_research; pass request_id only',
+	],
+])(
+	'names the field and the provider involved: %j',
+	async (input, message) => {
+		const old_key = config.ai_response.exa_answer.api_key;
+		try {
+			config.ai_response.exa_answer.api_key = 'fixture-valid-key';
+			const result = await registered().handler(input);
+			expect(result.isError).toBe(true);
+			expect(result._meta.retriever.error).toMatchObject({
+				kind: 'bad_input',
+				provider: 'ai_search',
+			});
+			expect(result.content[0].text).toContain(message);
+			expect(fetch_mock).not.toHaveBeenCalled();
+		} finally {
+			config.ai_response.exa_answer.api_key = old_key;
+		}
+	},
+);

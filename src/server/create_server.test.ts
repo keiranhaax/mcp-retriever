@@ -67,3 +67,26 @@ describe('Retriever request context', () => {
 		});
 	});
 });
+
+describe('advertised capabilities', () => {
+	it('does not advertise list-changed notifications it never sends', async () => {
+		const server = create_server({ name: 'audit', version: '1' });
+		const response = (await server.receive({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'initialize',
+			params: {
+				protocolVersion: '2025-11-25',
+				capabilities: {},
+				clientInfo: { name: 'capability-audit', version: '1' },
+			},
+		})) as {
+			result: { capabilities: Record<string, object> };
+		};
+		const { capabilities } = response.result;
+		expect(capabilities.tools).toBeDefined();
+		expect(capabilities.resources).toBeDefined();
+		expect(capabilities.tools).not.toHaveProperty('listChanged');
+		expect(capabilities.resources).not.toHaveProperty('listChanged');
+	});
+});

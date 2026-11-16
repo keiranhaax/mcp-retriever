@@ -1,11 +1,13 @@
 import {
 	chmodSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,6 +19,7 @@ import {
 	parse_credentials,
 	read_credentials,
 	serialize_credentials,
+	skipped_lines,
 	too_open,
 	write_credentials,
 } from './credentials_file.js';
@@ -100,6 +103,45 @@ describe('credentials file format', () => {
 		]);
 	});
 
+	it('accepts export and treats " #" after an unquoted value as a comment', () => {
+		const values = parse_credentials(
+			[
+				'﻿LINKUP_API_KEY=lnk-first-line',
+				'export TAVILY_API_KEY=tvly-exported',
+				'export\tEXA_API_KEY = exa-tab',
+				'GITHUB_API_KEY=ghp-inline # rotated 2026-10',
+				'BRAVE_API_KEY="brave # kept" # dropped',
+				'SEARXNG_URL=http://127.0.0.1:8080/#kept',
+				'YOU_API_KEY= # only a comment',
+			].join('\n'),
+		);
+		expect([...values]).toEqual([
+			['LINKUP_API_KEY', 'lnk-first-line'],
+			['TAVILY_API_KEY', 'tvly-exported'],
+			['EXA_API_KEY', 'exa-tab'],
+			['GITHUB_API_KEY', 'ghp-inline'],
+			['BRAVE_API_KEY', 'brave # kept'],
+			['SEARXNG_URL', 'http://127.0.0.1:8080/#kept'],
+		]);
+	});
+
+	it('lists the line numbers it skips, and only those', () => {
+		expect(
+			skipped_lines(
+				[
+					'# a comment',
+					'',
+					'TAVILY_API_KEY=tvly-abc',
+					'not a setting',
+					'lower_case=ignored',
+					'=missing-name',
+					'EMPTY_VALUE=',
+					'export EXA_API_KEY=exa-1',
+				].join('\r\n'),
+			),
+		).toEqual([4, 5, 6]);
+	});
+
 	it('round-trips settings in order, including unknown names', () => {
 		const values = new Map([
 			['EXA_API_KEY', 'exa-1'],
@@ -160,6 +202,94 @@ describe('write_credentials', () => {
 			expect(readFileSync(path, 'utf8')).not.toContain('old');
 		},
 	);
+
+	it('keeps comments, unparsed lines and untouched settings on rewrite', () => {
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(
+			path,
+			[
+				'# my note about the keys below',
+				'export TAVILY_API_KEY=tvly-abc # rotated 2026-10',
+				'not a setting',
+				'EXA_API_KEY=exa-old',
+				'SEARXNG_URL=',
+				'GITHUB_API_KEY=ghp-1',
+				'GITHUB_API_KEY=ghp-2',
+				'',
+			].join('\n'),
+			{ mode: 0o600 },
+		);
+		const values = read_credentials(path);
+		values.delete('EXA_API_KEY');
+		values.set('GITHUB_API_KEY', 'ghp-3');
+		values.set('LINKUP_API_KEY', 'lnk-1');
+		write_credentials(path, values);
+		expect(readFileSync(path, 'utf8')).toBe(
+			[
+				'# my note about the keys below',
+				'export TAVILY_API_KEY=tvly-abc # rotated 2026-10',
+				'not a setting',
+				'SEARXNG_URL=',
+				'GITHUB_API_KEY=ghp-3',
+				'LINKUP_API_KEY=lnk-1',
+				'',
+			].join('\n'),
+		);
+		expect([...read_credentials(path)]).toEqual([
+			['TAVILY_API_KEY', 'tvly-abc'],
+			['GITHUB_API_KEY', 'ghp-3'],
+			['LINKUP_API_KEY', 'lnk-1'],
+		]);
+	});
+
+	it('quotes a value that would not read back as written', () => {
+		const values = new Map([
+			['RETRIEVER_TOOL_GROUPS', 'research #media'],
+			['RETRIEVER_SPEND_CAPS', '"exa:monthly:usd=5"'],
+			['EXA_API_KEY', 'exa-plain#1'],
+		]);
+		write_credentials(path, values);
+		expect(readFileSync(path, 'utf8')).toContain(
+			[
+				`RETRIEVER_TOOL_GROUPS="research #media"`,
+				`RETRIEVER_SPEND_CAPS='"exa:monthly:usd=5"'`,
+				'EXA_API_KEY=exa-plain#1',
+			].join('\n'),
+		);
+		expect([...read_credentials(path)]).toEqual([...values]);
+		values.set('RETRIEVER_TOOL_GROUPS', 'media #research');
+		write_credentials(path, values);
+		expect([...read_credentials(path)]).toEqual([...values]);
+	});
+
+	it('keeps an exported setting exported when its value changes', () => {
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, 'export EXA_API_KEY=exa-old\r\n', {
+			mode: 0o600,
+		});
+		write_credentials(path, new Map([['EXA_API_KEY', 'exa-new']]));
+		expect(readFileSync(path, 'utf8')).toBe(
+			'export EXA_API_KEY=exa-new\r\n',
+		);
+	});
+
+	it.runIf(posix)('writes through a symlink to its target', () => {
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		const target = join(home, 'dotfiles-credentials.env');
+		writeFileSync(target, 'EXA_API_KEY=exa-old\n', { mode: 0o644 });
+		symlinkSync(target, path);
+		write_credentials(path, new Map([['EXA_API_KEY', 'exa-new']]));
+		expect(lstatSync(path).isSymbolicLink()).toBe(true);
+		expect(readFileSync(target, 'utf8')).toBe(
+			'EXA_API_KEY=exa-new\n',
+		);
+		expect(mode(target)).toBe(0o600);
+		expect(readdirSync(dirname(path))).toEqual(['credentials.env']);
+		expect(readdirSync(home).sort()).toEqual([
+			'.config',
+			'dotfiles-credentials.env',
+		]);
+	});
 
 	it('keeps the previous file when the new content is invalid', () => {
 		write_credentials(path, new Map([['EXA_API_KEY', 'exa-1']]));
@@ -225,6 +355,23 @@ describe('load_credentials_file', () => {
 		expect(report?.skipped_by_env).toEqual(['RETRIEVER_TOOL_GROUPS']);
 	});
 
+	it('loads the Firecrawl agent ceiling beside the spend caps', () => {
+		write_credentials(
+			path,
+			new Map([
+				['RETRIEVER_SPEND_CAPS', 'firecrawl:daily:credits=500'],
+				['RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS', '250'],
+			]),
+		);
+		const env: Record<string, string | undefined> = { HOME: home };
+		const { report } = load(env);
+		expect(env.RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS).toBe('250');
+		expect(report?.loaded).toEqual([
+			'RETRIEVER_SPEND_CAPS',
+			'RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS',
+		]);
+	});
+
 	it('loads only known settings, never arbitrary variables', () => {
 		mkdirSync(dirname(path), { recursive: true });
 		writeFileSync(
@@ -241,6 +388,31 @@ describe('load_credentials_file', () => {
 		const { report } = load(env);
 		expect(env).toEqual({ HOME: home, GITHUB_API_KEY: 'ghp_ok' });
 		expect(report?.loaded).toEqual(['GITHUB_API_KEY']);
+	});
+
+	it('names skipped lines by number only', () => {
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(
+			path,
+			[
+				'GITHUB_API_KEY=ghp-ok',
+				'tvly-pasted-without-a-name',
+				'# comment',
+				'exa_api_key=exa-lowercase',
+			].join('\n'),
+			{ mode: 0o600 },
+		);
+		const env: Record<string, string | undefined> = { HOME: home };
+		const { report, logged } = load(env);
+		expect(report).toMatchObject({
+			loaded: ['GITHUB_API_KEY'],
+			skipped_lines: [2, 4],
+		});
+		expect(logged).toEqual([
+			`Ignoring line(s) 2, 4 of ${path}: not NAME=value`,
+			`Loaded 1 setting(s) from ${path}`,
+		]);
+		expect(logged.join('\n')).not.toMatch(/tvly|exa-|ghp/);
 	});
 
 	it('is disabled by RETRIEVER_CREDENTIALS_FILE=none', () => {

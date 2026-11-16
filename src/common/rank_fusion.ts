@@ -1,13 +1,15 @@
-import { canonical_url } from './canonical_url.js';
+import { canonical_key, canonical_url } from './canonical_url.js';
 import type { SearchResult } from './types.js';
 
 /**
  * Reciprocal rank fusion of several providers' ranked lists. Each
  * result scores the sum of 1 / (k + rank) over the providers that
- * returned it, after URL canonicalisation collapses duplicates. The
- * first provider in the caller's order supplies the title, snippet and
- * metadata of a merged result; every contributing provider and its
- * rank are kept.
+ * returned it, after the URL comparison key collapses duplicates. A
+ * repeat inside one list is dropped without taking a rank. The first
+ * provider in the caller's order supplies the URL and metadata of a
+ * merged result, and the first real title and snippet in that order
+ * win over placeholders; every contributing provider and its rank are
+ * kept.
  */
 
 export const RRF_K = 60;
@@ -41,8 +43,34 @@ interface Entry extends FusedResult {
 	order: number;
 }
 
-const prefer = (current: string, candidate: string) =>
-	current.trim() ? current : candidate;
+// Fixed filler some adapters emit when a provider sent no text.
+const PLACEHOLDERS = new Set([
+	'no content available',
+	'no description available',
+	'no description available.',
+	'untitled',
+	'untitled result',
+]);
+
+const is_placeholder = (text: string, key: string) => {
+	const value = text.trim();
+	return (
+		!value ||
+		PLACEHOLDERS.has(value.toLowerCase()) ||
+		canonical_key(value) === key
+	);
+};
+
+const prefer = (current: string, candidate: string, key: string) =>
+	is_placeholder(current, key) && !is_placeholder(candidate, key)
+		? candidate
+		: current;
+
+// Sum in rank order so equal rank sets give bit-identical scores.
+const rrf_score = (ranks: Record<string, number>, k: number) =>
+	Object.values(ranks)
+		.sort((a, b) => a - b)
+		.reduce((sum, rank) => sum + 1 / (k + rank), 0);
 
 export const fuse_results = (
 	lists: RankedList[],
@@ -55,23 +83,26 @@ export const fuse_results = (
 	for (const { provider, results } of lists) {
 		let rank = 0;
 		for (const result of results) {
-			const key = canonical_url(result.url);
+			const key = canonical_key(result.url);
 			if (!key) {
 				unaddressed++;
 				continue;
 			}
-			rank++;
 			const existing = entries.get(key);
+			if (existing?.ranks[provider] !== undefined) {
+				duplicates_removed++;
+				continue;
+			}
+			rank++;
 			if (existing) {
-				if (existing.ranks[provider] !== undefined) {
-					duplicates_removed++;
-					continue;
-				}
-				existing.score += 1 / (k + rank);
 				existing.source_providers.push(provider);
 				existing.ranks[provider] = rank;
-				existing.title = prefer(existing.title, result.title);
-				existing.snippet = prefer(existing.snippet, result.snippet);
+				existing.title = prefer(existing.title, result.title, key);
+				existing.snippet = prefer(
+					existing.snippet,
+					result.snippet,
+					key,
+				);
 				continue;
 			}
 			entries.set(key, {
@@ -80,14 +111,16 @@ export const fuse_results = (
 				snippet: result.snippet,
 				...(result.metadata ? { metadata: result.metadata } : {}),
 				source_provider: provider,
-				canonical_url: key,
+				canonical_url: canonical_url(result.url)!,
 				source_providers: [provider],
 				ranks: { [provider]: rank },
-				score: 1 / (k + rank),
+				score: 0,
 				order: entries.size,
 			});
 		}
 	}
+	for (const entry of entries.values())
+		entry.score = rrf_score(entry.ranks, k);
 	const best_rank = (entry: Entry) =>
 		Math.min(...Object.values(entry.ranks));
 	const ranked = [...entries.values()].sort(

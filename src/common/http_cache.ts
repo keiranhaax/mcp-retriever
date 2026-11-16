@@ -90,6 +90,32 @@ export const mark_served_from_cache = (body: unknown): void => {
 export const was_served_from_cache = (body: unknown): boolean =>
 	body !== null && typeof body === 'object' && replayed.has(body);
 
+// A fetched body waits here until its caller has validated and mapped
+// it. Only a committed body is stored, so an answer the caller rejects
+// (an all-failed batch, a schema mismatch) is never replayed.
+const candidates = new WeakMap<
+	object,
+	{ key: string; raw: string }
+>();
+
+export const hold_cache_candidate = (
+	body: unknown,
+	key: string,
+	raw: string,
+): void => {
+	if (body !== null && typeof body === 'object')
+		candidates.set(body, { key, raw });
+};
+
+/** Store a body `http_json` fetched with `cacheable: true`. */
+export const commit_cached_response = (body: unknown): void => {
+	if (body === null || typeof body !== 'object') return;
+	const candidate = candidates.get(body);
+	if (!candidate) return;
+	candidates.delete(body);
+	cache_set(candidate.key, candidate.raw);
+};
+
 const evict = (key: string) => {
 	const entry = entries.get(key);
 	if (!entry) return;

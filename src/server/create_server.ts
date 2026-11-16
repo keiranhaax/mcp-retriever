@@ -24,9 +24,11 @@ export const create_server = (identity: {
 		},
 		{
 			adapter: new ValibotJsonSchemaAdapter(),
+			// The tool and resource lists are fixed at startup, so the
+			// server never sends list-changed notifications.
 			capabilities: {
-				tools: { listChanged: true },
-				resources: { listChanged: true },
+				tools: {},
+				resources: {},
 			},
 		},
 	);

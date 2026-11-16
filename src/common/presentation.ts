@@ -76,6 +76,42 @@ const object = (value: unknown): Record<string, unknown> =>
 	value && typeof value === 'object'
 		? (value as Record<string, unknown>)
 		: {};
+// Caller-facing notes a result carries in its own metadata, such as a
+// page read from an archived snapshot. Few and short, so a result
+// cannot inflate the envelope; the full text stays in the result.
+const MAX_RESULT_WARNINGS = 3;
+const MAX_WARNING_LENGTH = 300;
+const PROVENANCE_REFUSAL =
+	'Output budget cannot fit required result provenance';
+const provenance_refusal = () =>
+	new ProviderError(
+		ErrorType.INVALID_INPUT,
+		PROVENANCE_REFUSAL,
+		'presentation',
+		{ retryable: false },
+	);
+const is_provenance_refusal = (error: unknown) =>
+	error instanceof ProviderError &&
+	error.message === PROVENANCE_REFUSAL;
+const clip_warning = (text: string) => {
+	if (text.length <= MAX_WARNING_LENGTH) return text;
+	let end = MAX_WARNING_LENGTH - 1;
+	// Never split a surrogate pair.
+	if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+	return `${text.slice(0, end)}…`;
+};
+const result_warnings = (result: unknown): string[] => {
+	const warnings = object(object(result).metadata).warnings;
+	return Array.isArray(warnings)
+		? warnings
+				.filter(
+					(item): item is string =>
+						typeof item === 'string' && item.length > 0,
+				)
+				.slice(0, MAX_RESULT_WARNINGS)
+				.map(clip_warning)
+		: [];
+};
 interface Source {
 	id: string;
 	url?: string;
@@ -171,11 +207,13 @@ export const present_result = (
 	const failed_urls = object(object(result).metadata).failed_urls;
 	const partial =
 		Array.isArray(failed_urls) && failed_urls.length > 0;
-	const warnings = partial
+	const own_warnings = partial
 		? [
 				'Provider reported failed sources; retained content includes successful sources only.',
 			]
 		: [];
+	const lifted = result_warnings(result);
+	const warnings = [...own_warnings, ...lifted];
 	const full = {
 		response_mode: options.response_mode,
 		metadata: {
@@ -193,108 +231,124 @@ export const present_result = (
 		result: canonical_result(result),
 	};
 	if (measure_bytes(full) <= budget) return full;
+	// Lifted warnings are also in the inline result's own metadata; they
+	// must not push a complete result out of the envelope.
+	if (lifted.length) {
+		const { warnings: _lifted, ...lean } = full;
+		const without_lifted = {
+			...lean,
+			...(own_warnings.length ? { warnings: own_warnings } : {}),
+		};
+		if (measure_bytes(without_lifted) <= budget)
+			return without_lifted;
+	}
 	// Always retain the entire normalized canonical result before selecting,
 	// including results below the historical 80000-byte offload threshold.
-	let stored;
+	let stored: ReturnType<typeof store_result>;
 	try {
 		stored = store_result(JSON.stringify(full, null, 2));
 	} catch (failure) {
 		throw retention_error('presentation', failure);
 	}
-	const retained = {
-		response_mode: options.response_mode,
-		metadata: { ...full.metadata, local_completeness: 'retained' },
-		...(warnings.length ? { warnings } : {}),
-		...stored,
-		read_hint:
-			'Call result_read; concatenate pages using next_offset and next_byte_offset as byte_offset to recover the complete canonical JSON.',
-	};
-	if (options.response_mode === 'full') {
-		if (measure_bytes(retained) > budget)
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
-				'Output budget cannot fit required result provenance',
-				'presentation',
-				{ retryable: false },
-			);
-		return retained;
+	try {
+		return present_stored(warnings);
+	} catch (error) {
+		// Lifted warnings stay in the stored result; without them the
+		// handle and the selected evidence may still fit.
+		if (!lifted.length || !is_provenance_refusal(error)) throw error;
+		return present_stored(own_warnings);
 	}
-	const sources = sources_of(
-		full.result,
-		['scrape', 'summarize', 'extract', 'contents'].includes(
-			options.operation,
-		)
-			? options.urls
-			: undefined,
-	);
-	// Budget the exact escaped MCP tool-result object, not just passage text.
-	const compact = {
-		...retained,
-		metadata: {
-			...retained.metadata,
-			local_completeness: 'selected',
-		},
-		warnings: [
-			...warnings,
-			'Selected gateway evidence only; provider-omitted page content is not recoverable.',
-		],
-		offset_unit: 'utf16_code_units_in_canonical_source',
-		source_count: sources.length,
-		omitted_sources: 0,
-		sources: [] as Array<
-			Omit<Source, 'text'> & {
-				selection_method: string;
-				passages: Array<{ start: number; end: number; text: string }>;
-				omitted: boolean;
-			}
-		>,
-	};
-	// Bound work independently of upstream result-count promises. Prefer a
-	// smaller source-ordered subset with useful evidence over many empty
-	// source identities. Geometric reduction avoids serializing every suffix.
-	let count = Math.min(
-		sources.length,
-		Math.max(1, Math.floor(budget / 512)),
-	);
-	while (count > 0) {
-		let allowance = Math.min(4000, Math.floor(budget / count));
-		for (;;) {
-			compact.sources = sources
-				.slice(0, count)
-				.map(({ text, ...source }) => {
-					const selected = select_passages(
-						text,
-						options.query,
-						allowance,
-					);
-					return {
-						...source,
-						selection_method: selected.method,
-						passages: selected.passages,
-						omitted: selected.omitted,
-					};
-				});
-			compact.omitted_sources = sources.length - count;
-			if (measure_bytes(compact) <= budget) return compact;
-			if (allowance <= 64) break;
-			allowance = Math.floor(allowance / 2);
+
+	function present_stored(warnings: string[]) {
+		const retained = {
+			response_mode: options.response_mode,
+			metadata: { ...full.metadata, local_completeness: 'retained' },
+			...(warnings.length ? { warnings } : {}),
+			...stored,
+			read_hint:
+				'Call result_read; concatenate pages using next_offset and next_byte_offset as byte_offset to recover the complete canonical JSON.',
+		};
+		if (options.response_mode === 'full') {
+			if (measure_bytes(retained) > budget)
+				throw provenance_refusal();
+			return retained;
 		}
-		count = Math.floor(count / 2);
-	}
-	compact.sources = [];
-	compact.omitted_sources = sources.length;
-	// With an expanded envelope, prefer a recoverable handle to an empty
-	// selection. Text-only callers retain their existing compact shape.
-	if (options.measure_bytes && measure_bytes(retained) <= budget)
-		return retained;
-	if (measure_bytes(compact) > budget) {
-		if (measure_bytes(retained) <= budget) return retained;
-		throw new ProviderError(
-			ErrorType.INVALID_INPUT,
-			'Output budget cannot fit required result provenance',
-			'presentation',
-			{ retryable: false },
+		const sources = sources_of(
+			full.result,
+			['scrape', 'summarize', 'extract', 'contents'].includes(
+				options.operation,
+			)
+				? options.urls
+				: undefined,
 		);
+		// Budget the exact escaped MCP tool-result object, not just passage text.
+		const compact = {
+			...retained,
+			metadata: {
+				...retained.metadata,
+				local_completeness: 'selected',
+			},
+			warnings: [
+				...warnings,
+				'Selected gateway evidence only; provider-omitted page content is not recoverable.',
+			],
+			offset_unit: 'utf16_code_units_in_canonical_source',
+			source_count: sources.length,
+			omitted_sources: 0,
+			sources: [] as Array<
+				Omit<Source, 'text'> & {
+					selection_method: string;
+					passages: Array<{
+						start: number;
+						end: number;
+						text: string;
+					}>;
+					omitted: boolean;
+				}
+			>,
+		};
+		// Bound work independently of upstream result-count promises. Prefer a
+		// smaller source-ordered subset with useful evidence over many empty
+		// source identities. Geometric reduction avoids serializing every suffix.
+		let count = Math.min(
+			sources.length,
+			Math.max(1, Math.floor(budget / 512)),
+		);
+		while (count > 0) {
+			let allowance = Math.min(4000, Math.floor(budget / count));
+			for (;;) {
+				compact.sources = sources
+					.slice(0, count)
+					.map(({ text, ...source }) => {
+						const selected = select_passages(
+							text,
+							options.query,
+							allowance,
+						);
+						return {
+							...source,
+							selection_method: selected.method,
+							passages: selected.passages,
+							omitted: selected.omitted,
+						};
+					});
+				compact.omitted_sources = sources.length - count;
+				if (measure_bytes(compact) <= budget) return compact;
+				if (allowance <= 64) break;
+				allowance = Math.floor(allowance / 2);
+			}
+			count = Math.floor(count / 2);
+		}
+		compact.sources = [];
+		compact.omitted_sources = sources.length;
+		// With an expanded envelope, prefer a recoverable handle to an empty
+		// selection. Text-only callers retain their existing compact shape.
+		if (options.measure_bytes && measure_bytes(retained) <= budget)
+			return retained;
+		if (measure_bytes(compact) > budget) {
+			if (measure_bytes(retained) <= budget) return retained;
+			throw provenance_refusal();
+		}
+		return compact;
 	}
-	return compact;
 };

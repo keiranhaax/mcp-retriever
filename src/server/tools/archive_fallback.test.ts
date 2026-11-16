@@ -13,8 +13,17 @@ import {
 	gone_urls_of,
 	is_gone_message,
 	parse_wayback_snapshot,
+	with_archive_fallback,
 } from '../../common/archive_fallback.js';
-import { ErrorType, ProviderError } from '../../common/types.js';
+import {
+	get_response_metadata,
+	set_response_metadata,
+} from '../../common/response_metadata.js';
+import {
+	ErrorType,
+	ProviderError,
+	type ProcessingResult,
+} from '../../common/types.js';
 import { config } from '../../config/env.js';
 import { create_server } from '../create_server.js';
 import {
@@ -173,7 +182,11 @@ describe('web_extract archive_fallback', () => {
 					attempted: [gone],
 					recovered: [gone],
 					unavailable: [],
+					lookup_failed: [],
 				},
+				warnings: [
+					'1 of 1 URL came from a Wayback Machine snapshot, not the live page: https://example.com/gone (captured 2024-01-02)',
+				],
 			},
 			source_provider: 'tavily_extract',
 		});
@@ -204,6 +217,36 @@ describe('web_extract archive_fallback', () => {
 		).not.toHaveProperty('wayback');
 	});
 
+	it('shows the snapshot warning beside the passages in compact mode', async () => {
+		// Large enough that compact mode selects passages.
+		const body = 'Archived needle body. '.repeat(2000);
+		dispatch((call) =>
+			call.url.startsWith('https://archive.org/')
+				? availability(found)
+				: call.body.urls[0] === gone
+					? tavily(call)
+					: Response.json({
+							results: [
+								{ url: call.body.urls[0], raw_content: body },
+							],
+							failed_results: [],
+							usage: { credits: 1 },
+						}),
+		);
+		const response = await call({
+			url: gone,
+			provider: 'tavily',
+			archive_fallback: true,
+			response_mode: 'compact',
+		});
+		expect(response.result.isError).not.toBe(true);
+		const data = response.result.structuredContent.data;
+		expect(data.metadata.local_completeness).toBe('selected');
+		expect(data.warnings).toContain(
+			'1 of 1 URL came from a Wayback Machine snapshot, not the live page: https://example.com/gone (captured 2024-01-02)',
+		);
+	});
+
 	it('never contacts archive.org unless asked', async () => {
 		dispatch(tavily);
 		const response = await call({ url: gone, provider: 'tavily' });
@@ -211,7 +254,7 @@ describe('web_extract archive_fallback', () => {
 			isError: true,
 			structuredContent: {
 				error: {
-					kind: 'upstream_failure',
+					kind: 'no_content',
 					provider: 'tavily_extract',
 				},
 			},
@@ -254,7 +297,7 @@ describe('web_extract archive_fallback', () => {
 				isError: true,
 				structuredContent: {
 					error: {
-						kind: 'upstream_failure',
+						kind: 'no_content',
 						provider: 'tavily_extract',
 					},
 				},
@@ -302,7 +345,15 @@ describe('web_extract archive_fallback', () => {
 		const result = response.result.structuredContent.data.result;
 		expect(result.raw_contents).toEqual([
 			{ url: live, content: 'Live page' },
-			{ url: extract_url, content: 'Archived page' },
+			{
+				url: extract_url,
+				content: 'Archived page',
+				archived: {
+					url: gone,
+					snapshot_url,
+					timestamp: '2024-01-02T03:04:05.000Z',
+				},
+			},
 		]);
 		expect(result.metadata).toMatchObject({
 			urls_processed: 2,
@@ -379,7 +430,15 @@ describe('web_extract archive_fallback', () => {
 		expect(response.result.isError).not.toBe(true);
 		const data = response.result.structuredContent.data;
 		expect(data.result.raw_contents).toEqual([
-			{ url: extract_url, content: 'Archived body' },
+			{
+				url: extract_url,
+				content: 'Archived body',
+				archived: {
+					url: gone,
+					snapshot_url,
+					timestamp: '2024-01-02T03:04:05.000Z',
+				},
+			},
 		]);
 		expect(data.result.metadata.archived[0]).toMatchObject({
 			url: gone,
@@ -402,6 +461,263 @@ describe('web_extract archive_fallback', () => {
 			'archive_fallback is only supported for tavily extract, firecrawl scrape or summarize, and exa contents',
 		);
 		expect(fetch_mock).not.toHaveBeenCalled();
+	});
+});
+
+describe('with_archive_fallback', () => {
+	const other = 'https://example.com/other';
+	const snapshot_of = (url: string, status = '200') => ({
+		...found,
+		url: `http://web.archive.org/web/${stamp}/${url}`,
+		status,
+	});
+	const requested = (item: Call) =>
+		new URL(item.url).searchParams.get('url');
+	const live_result = (
+		gone_urls: string[] = [gone],
+	): ProcessingResult => ({
+		content: 'Not found page\n\nLIVE',
+		raw_contents: [
+			{ url: gone, content: 'Not found page' },
+			{ url: live, content: 'LIVE' },
+		],
+		metadata: {
+			gone_urls,
+			urls_processed: 2,
+			successful_extractions: 2,
+			word_count: 4,
+		},
+		source_provider: 'fixture',
+	});
+	const read = (
+		items: Array<{ url: string; content: string }>,
+	): ProcessingResult => ({
+		content: items.map((item) => item.content).join('\n\n'),
+		raw_contents: items,
+		metadata: { successful_extractions: items.length },
+		source_provider: 'fixture',
+	});
+	const is_archive = (targets: string[]) =>
+		targets.every((target) =>
+			target.startsWith('https://web.archive.org/'),
+		);
+	const marker = {
+		url: gone,
+		snapshot_url,
+		timestamp: '2024-01-02T03:04:05.000Z',
+	};
+
+	it.each([
+		['the extract URL', extract_url],
+		['the extract URL with a trailing slash', `${extract_url}/`],
+		['the original page URL', gone],
+		[
+			'another capture flag and scheme',
+			`http://web.archive.org/web/${stamp}if_/http://www.example.com/gone/`,
+		],
+		['an unrelated URL, by position', 'https://cdn.test/x'],
+	])(
+		'labels the archived page and drops its live body when the provider echoes %s',
+		async (_, echoed) => {
+			dispatch(() => availability(snapshot_of(gone)));
+			const result = await with_archive_fallback(
+				[gone, live],
+				async (targets) =>
+					is_archive(targets)
+						? read([{ url: echoed, content: 'ARCHIVED' }])
+						: live_result(),
+			);
+			expect(result.raw_contents).toEqual([
+				{ url: live, content: 'LIVE' },
+				{ url: extract_url, content: 'ARCHIVED', archived: marker },
+			]);
+			expect(result.content).toBe('LIVE\n\nARCHIVED');
+			expect(JSON.stringify(result)).not.toContain('Not found page');
+			expect(result.metadata).toMatchObject({
+				successful_extractions: 2,
+				word_count: 2,
+				archived: [{ ...marker, extract_url }],
+				archive_fallback: {
+					attempted: [gone],
+					recovered: [gone],
+					unavailable: [],
+					lookup_failed: [],
+				},
+				warnings: [
+					'1 of 2 URLs came from a Wayback Machine snapshot, not the live page: https://example.com/gone (captured 2024-01-02)',
+				],
+			});
+			expect(result.metadata).not.toHaveProperty('failed_urls');
+		},
+	);
+
+	it('matches a gone URL the provider reports in normalized form', async () => {
+		dispatch(() => availability(snapshot_of(gone)));
+		const result = await with_archive_fallback(
+			[gone, live],
+			async (targets) =>
+				is_archive(targets)
+					? read([{ url: extract_url, content: 'ARCHIVED' }])
+					: live_result([`${gone}/`]),
+		);
+		expect(requested(calls[0])).toBe(gone);
+		expect(result.metadata.archive_fallback.recovered).toEqual([
+			gone,
+		]);
+	});
+
+	it('drops archived content it cannot attribute to a snapshot', async () => {
+		dispatch((item) => availability(snapshot_of(requested(item)!)));
+		const result = await with_archive_fallback(
+			[gone, other, live],
+			async (targets) =>
+				is_archive(targets)
+					? read([{ url: 'https://cdn.test/x', content: 'ARCHIVED' }])
+					: live_result([gone, other]),
+		);
+		expect(JSON.stringify(result)).not.toContain('ARCHIVED');
+		expect(result.metadata.archive_fallback).toEqual({
+			attempted: [gone, other],
+			recovered: [],
+			unavailable: [gone, other],
+			lookup_failed: [],
+		});
+		expect(result.metadata).not.toHaveProperty('warnings');
+	});
+
+	it('keeps every unread URL in failed_urls when the live run failed for the whole batch', async () => {
+		dispatch(() => availability(snapshot_of(gone)));
+		const timeout = 'https://example.com/timeout';
+		const result = await with_archive_fallback(
+			[gone, timeout],
+			async (targets) => {
+				if (is_archive(targets))
+					return read([{ url: extract_url, content: 'ARCHIVED' }]);
+				throw new ProviderError(
+					ErrorType.PROVIDER_ERROR,
+					'No content extracted from URL',
+					'fixture',
+					{ retryable: false, gone_urls: [gone] },
+				);
+			},
+		);
+		expect(result.metadata).toMatchObject({
+			urls_processed: 2,
+			successful_extractions: 1,
+			failed_urls: [timeout],
+			archive_fallback: { recovered: [gone] },
+		});
+		expect(result.raw_contents).toEqual([
+			{ url: extract_url, content: 'ARCHIVED', archived: marker },
+		]);
+	});
+
+	it('keeps the usage of a paid archive read when the live failure is rethrown', async () => {
+		dispatch(() => availability(snapshot_of(gone)));
+		const live_failure = new ProviderError(
+			ErrorType.PROVIDER_ERROR,
+			'No content extracted from URL',
+			'fixture',
+			{ retryable: false, cause: 'no_content', gone_urls: [gone] },
+		);
+		set_response_metadata(
+			live_failure,
+			{ usage: { credits: 1 } },
+			'tavily',
+		);
+		let runs = 0;
+		const error = await with_archive_fallback(
+			[gone],
+			async (targets) => {
+				runs++;
+				if (!is_archive(targets)) throw live_failure;
+				// Items the snapshot cannot be paired with.
+				const archived = read([
+					{ url: 'https://cdn.test/x', content: 'A' },
+					{ url: 'https://cdn.test/y', content: 'B' },
+				]);
+				set_response_metadata(
+					archived,
+					{ usage: { credits: 5 } },
+					'tavily',
+				);
+				return archived;
+			},
+		).catch((failure: unknown) => failure);
+		expect(runs).toBe(2);
+		expect(error).toBe(live_failure);
+		// Both paid reads reach the ledger: the live one and the archive one.
+		expect(get_response_metadata(error as object)?.usage).toEqual({
+			credits: 6,
+		});
+	});
+
+	it('tells a failed lookup apart from a missing snapshot', async () => {
+		dispatch((item) =>
+			requested(item) === gone
+				? new Response('busy', { status: 503 })
+				: availability(),
+		);
+		const result = await with_archive_fallback(
+			[gone, other, live],
+			async () => live_result([gone, other]),
+		);
+		expect(result.metadata.archive_fallback).toEqual({
+			attempted: [gone, other],
+			recovered: [],
+			unavailable: [other],
+			lookup_failed: [gone],
+		});
+		expect(result.raw_contents).toEqual(live_result().raw_contents);
+	});
+
+	it('keeps the provider usage when no snapshot is used', async () => {
+		dispatch(() => availability());
+		const outcome = live_result();
+		set_response_metadata(
+			outcome,
+			{ usage: { credits: 2 } },
+			'tavily',
+		);
+		const result = await with_archive_fallback(
+			[gone, live],
+			async () => outcome,
+		);
+		expect(result.metadata.archive_fallback.unavailable).toEqual([
+			gone,
+		]);
+		expect(get_response_metadata(result)?.usage).toEqual({
+			credits: 2,
+		});
+	});
+
+	it('treats a network failure of the lookup as lookup_failed', async () => {
+		fetch_mock.mockRejectedValue(new TypeError('fetch failed'));
+		const result = await with_archive_fallback(
+			[gone, live],
+			async () => live_result(),
+		);
+		expect(result.metadata.archive_fallback).toEqual({
+			attempted: [gone],
+			recovered: [],
+			unavailable: [],
+			lookup_failed: [gone],
+		});
+	});
+
+	it('refuses a snapshot whose capture was not a success', async () => {
+		dispatch(() => availability(snapshot_of(gone, '404')));
+		const run = vi.fn(async (targets: string[]) =>
+			is_archive(targets)
+				? read([{ url: extract_url, content: 'ARCHIVED' }])
+				: live_result(),
+		);
+		const result = await with_archive_fallback([gone, live], run);
+		expect(run).toHaveBeenCalledTimes(1);
+		expect(result.metadata.archive_fallback).toMatchObject({
+			recovered: [],
+			unavailable: [gone],
+		});
 	});
 });
 
@@ -432,6 +748,16 @@ describe('archive fallback helpers', () => {
 			undefined,
 		],
 		[{ ...found, url: 'not a url' }, undefined],
+		[{ ...found, status: '404' }, undefined],
+		[{ ...found, status: '302' }, undefined],
+		[{ ...found, status: undefined }, undefined],
+		[
+			{
+				...found,
+				url: `https://web.archive.org/web/${stamp}/https://example.com/elsewhere`,
+			},
+			undefined,
+		],
 		[undefined, undefined],
 	])('validates snapshot %j', (closest, expected) => {
 		const snapshot = parse_wayback_snapshot(gone, {
@@ -444,6 +770,46 @@ describe('archive fallback helpers', () => {
 				extract_url,
 				timestamp: '2024-01-02T03:04:05.000Z',
 			});
+	});
+
+	it('accepts a capture of the same page under another scheme or www', () => {
+		const target = 'http://www.example.com/gone/';
+		expect(
+			parse_wayback_snapshot(gone, {
+				archived_snapshots: {
+					closest: {
+						...found,
+						url: `http://web.archive.org/web/${stamp}/${target}`,
+					},
+				},
+			}),
+		).toEqual({
+			url: gone,
+			snapshot_url: `https://web.archive.org/web/${stamp}/${target}`,
+			extract_url: `https://web.archive.org/web/${stamp}id_/${target}`,
+			timestamp: '2024-01-02T03:04:05.000Z',
+		});
+	});
+
+	it.each([
+		['Failed to fetch: 404 Client Error', true],
+		['HTTP 410 Gone', true],
+		['Page not found (404)', true],
+		['HTTP 404 Not Found', true],
+		['Page gone', true],
+		['API key not found', false],
+		['Request timed out after 410 ms', false],
+		[
+			'Failed to fetch https://site.com/blog/404-errors-explained: blocked (403)',
+			false,
+		],
+		[
+			'Extraction blocked by robots.txt (file not found fallback)',
+			false,
+		],
+		['Timed out after 4040 ms', false],
+	])('is_gone_message(%j) is %s', (text, expected) => {
+		expect(is_gone_message(text)).toBe(expected);
 	});
 
 	it('reads gone URLs only from a result or a provider error, public URLs only', () => {

@@ -1,5 +1,7 @@
 // Environment variable configuration for the MCP Retriever server
 
+import { normalize_base_url } from './base_url.js';
+
 // Search provider API keys
 export const TAVILY_API_KEY = process.env.TAVILY_API_KEY;
 export const BRAVE_API_KEY = process.env.BRAVE_API_KEY;
@@ -17,6 +19,43 @@ export const SEARXNG_URL = process.env.SEARXNG_URL;
 export const FIRECRAWL_API_KEY = process.env.FIRECRAWL_API_KEY;
 export const FIRECRAWL_BASE_URL = process.env.FIRECRAWL_BASE_URL;
 export const FIRECRAWL_AGENT_URL = process.env.FIRECRAWL_AGENT_URL;
+
+/**
+ * An operator URL normalized once (see `normalize_base_url`). An
+ * invalid one yields a reason instead, never the value itself.
+ */
+const checked_url = (
+	name: string,
+	raw: string | undefined,
+	disabled: string,
+): { url?: string; problem?: string } => {
+	if (raw === undefined || raw.trim() === '') return {};
+	try {
+		return { url: normalize_base_url(raw) };
+	} catch (error) {
+		return {
+			problem: `${name} ${(error as Error).message}; ${disabled}`,
+		};
+	}
+};
+
+const firecrawl_base = checked_url(
+	'FIRECRAWL_BASE_URL',
+	FIRECRAWL_BASE_URL,
+	'Firecrawl is disabled',
+);
+const firecrawl_agent_url = checked_url(
+	'FIRECRAWL_AGENT_URL',
+	FIRECRAWL_AGENT_URL,
+	'the Firecrawl agent is disabled',
+);
+// An invalid base URL disables Firecrawl rather than sending what may
+// be a self-hosted key to the public API.
+const FIRECRAWL_KEY = firecrawl_base.problem
+	? undefined
+	: FIRECRAWL_API_KEY;
+const firecrawl_endpoint = (path: string) =>
+	`${firecrawl_base.url ?? 'https://api.firecrawl.dev'}${path}`;
 
 // Provider configuration
 export const config = {
@@ -108,38 +147,28 @@ export const config = {
 			timeout: 30000, // 30 seconds
 		},
 		firecrawl_scrape: {
-			api_key: FIRECRAWL_API_KEY,
-			base_url: FIRECRAWL_BASE_URL
-				? `${FIRECRAWL_BASE_URL}/v2/scrape`
-				: 'https://api.firecrawl.dev/v2/scrape',
+			api_key: FIRECRAWL_KEY,
+			base_url: firecrawl_endpoint('/v2/scrape'),
 			timeout: 60000, // 60 seconds - web scraping can take longer
 		},
 		firecrawl_crawl: {
-			api_key: FIRECRAWL_API_KEY,
-			base_url: FIRECRAWL_BASE_URL
-				? `${FIRECRAWL_BASE_URL}/v2/crawl`
-				: 'https://api.firecrawl.dev/v2/crawl',
+			api_key: FIRECRAWL_KEY,
+			base_url: firecrawl_endpoint('/v2/crawl'),
 			timeout: 120000, // 120 seconds - crawling can take even longer
 		},
 		firecrawl_map: {
-			api_key: FIRECRAWL_API_KEY,
-			base_url: FIRECRAWL_BASE_URL
-				? `${FIRECRAWL_BASE_URL}/v2/map`
-				: 'https://api.firecrawl.dev/v2/map',
+			api_key: FIRECRAWL_KEY,
+			base_url: firecrawl_endpoint('/v2/map'),
 			timeout: 60000, // 60 seconds
 		},
 		firecrawl_extract: {
-			api_key: FIRECRAWL_API_KEY,
-			base_url: FIRECRAWL_BASE_URL
-				? `${FIRECRAWL_BASE_URL}/v2/extract`
-				: 'https://api.firecrawl.dev/v2/extract',
+			api_key: FIRECRAWL_KEY,
+			base_url: firecrawl_endpoint('/v2/extract'),
 			timeout: 60000, // 60 seconds
 		},
 		firecrawl_actions: {
-			api_key: FIRECRAWL_API_KEY,
-			base_url: FIRECRAWL_BASE_URL
-				? `${FIRECRAWL_BASE_URL}/v2/scrape`
-				: 'https://api.firecrawl.dev/v2/scrape',
+			api_key: FIRECRAWL_KEY,
+			base_url: firecrawl_endpoint('/v2/scrape'),
 			timeout: 90000, // 90 seconds - actions can take longer
 		},
 		exa_contents: {
@@ -158,18 +187,16 @@ export const config = {
 			timeout: 30000,
 		},
 		firecrawl_agent: {
-			api_key: FIRECRAWL_API_KEY,
-			override_url: FIRECRAWL_AGENT_URL,
-			base_url: FIRECRAWL_BASE_URL
-				? `${FIRECRAWL_BASE_URL}/v2/agent`
-				: 'https://api.firecrawl.dev/v2/agent',
+			api_key: firecrawl_agent_url.problem
+				? undefined
+				: FIRECRAWL_KEY,
+			override_url: firecrawl_agent_url.url,
+			base_url: firecrawl_endpoint('/v2/agent'),
 			timeout: 180000, // 3 minutes for agent tasks
 		},
 		firecrawl_search: {
-			api_key: FIRECRAWL_API_KEY,
-			base_url: FIRECRAWL_BASE_URL
-				? `${FIRECRAWL_BASE_URL}/v2/search`
-				: 'https://api.firecrawl.dev/v2/search',
+			api_key: FIRECRAWL_KEY,
+			base_url: firecrawl_endpoint('/v2/search'),
 			timeout: 60000,
 		},
 		context_highlights: {
@@ -180,48 +207,49 @@ export const config = {
 	},
 };
 
-// Validate required environment variables
+/**
+ * Every setting that enables a provider, with the value the server
+ * uses: Firecrawl's key counts only with a usable base URL. The one
+ * list validate_config reports from.
+ */
+export const PROVIDER_SETTINGS: ReadonlyArray<
+	readonly [string, string | undefined]
+> = [
+	['TAVILY_API_KEY', TAVILY_API_KEY],
+	['BRAVE_API_KEY', BRAVE_API_KEY],
+	['BRAVE_ANSWERS_API_KEY', BRAVE_ANSWERS_API_KEY],
+	['GITHUB_API_KEY', GITHUB_API_KEY],
+	['EXA_API_KEY', EXA_API_KEY],
+	['YOU_API_KEY', YOU_API_KEY],
+	['LINKUP_API_KEY', LINKUP_API_KEY],
+	['CONTEXT_DEV_API_KEY', CONTEXT_DEV_API_KEY],
+	['FIRECRAWL_API_KEY', FIRECRAWL_KEY],
+	['SEARXNG_URL', SEARXNG_URL?.trim() || undefined],
+];
+
+/** Logs which providers are configured, by setting name only. */
 export const validate_config = () => {
-	const missing_keys: string[] = [];
-	const available_keys: string[] = [];
-
-	// Check search provider keys
-	if (!TAVILY_API_KEY) missing_keys.push('TAVILY_API_KEY');
-	else available_keys.push('TAVILY_API_KEY');
-
-	if (!BRAVE_API_KEY) missing_keys.push('BRAVE_API_KEY');
-	else available_keys.push('BRAVE_API_KEY');
-
-	if (!GITHUB_API_KEY) missing_keys.push('GITHUB_API_KEY');
-	else available_keys.push('GITHUB_API_KEY');
-
-	if (!FIRECRAWL_API_KEY) missing_keys.push('FIRECRAWL_API_KEY');
-	else available_keys.push('FIRECRAWL_API_KEY');
-
-	if (!EXA_API_KEY) missing_keys.push('EXA_API_KEY');
-	else available_keys.push('EXA_API_KEY');
-
-	if (!LINKUP_API_KEY) missing_keys.push('LINKUP_API_KEY');
-	else available_keys.push('LINKUP_API_KEY');
-
-	if (!CONTEXT_DEV_API_KEY) missing_keys.push('CONTEXT_DEV_API_KEY');
-	else available_keys.push('CONTEXT_DEV_API_KEY');
-
-	// Log available keys
-	if (available_keys.length > 0) {
-		console.error(`Found API keys for: ${available_keys.join(', ')}`);
-	} else {
+	for (const problem of [
+		firecrawl_base.problem,
+		firecrawl_agent_url.problem,
+	])
+		if (problem) console.warn(problem);
+	const available = PROVIDER_SETTINGS.filter(
+		([, value]) => value,
+	).map(([name]) => name);
+	const missing = PROVIDER_SETTINGS.filter(([, value]) => !value).map(
+		([name]) => name,
+	);
+	if (available.length > 0)
 		console.error(
-			'Warning: No API keys found. No providers will be available.',
+			`Found provider settings for: ${available.join(', ')}`,
 		);
-	}
-
-	// Log missing keys as informational
-	if (missing_keys.length > 0) {
+	else
+		console.error(
+			'Warning: No provider settings found. No providers will be available.',
+		);
+	if (missing.length > 0)
 		console.warn(
-			`Missing API keys for: ${missing_keys.join(
-				', ',
-			)}. Some providers will not be available.`,
+			`Missing provider settings: ${missing.join(', ')}. Some providers will not be available.`,
 		);
-	}
 };

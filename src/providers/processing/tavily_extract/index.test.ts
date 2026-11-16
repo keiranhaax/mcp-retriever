@@ -6,6 +6,7 @@ import {
 	it,
 	vi,
 } from 'vitest';
+import { reset_http_cache } from '../../../common/http_cache.js';
 import { get_response_metadata } from '../../../common/response_metadata.js';
 import { config } from '../../../config/env.js';
 import { TavilySearchProvider } from '../../search/tavily/index.js';
@@ -167,6 +168,7 @@ describe('TavilyExtractProvider response validation', () => {
 		expect(JSON.parse(fetch_mock.mock.calls[0][1].body)).toEqual({
 			urls,
 			include_images: false,
+			include_usage: true,
 			extract_depth: 'basic',
 		});
 	});
@@ -196,6 +198,7 @@ describe('TavilyExtractProvider response validation', () => {
 			expect(JSON.parse(fetch_mock.mock.calls[0][1].body)).toEqual({
 				urls: ['https://example.test'],
 				include_images: false,
+				include_usage: true,
 				extract_depth: 'basic',
 				format,
 			});
@@ -269,6 +272,7 @@ describe('TavilyExtractProvider response validation', () => {
 			chunks_per_source: 5,
 			extract_depth: 'basic',
 			include_images: false,
+			include_usage: true,
 		});
 	});
 	beforeEach(() => {
@@ -376,8 +380,72 @@ describe('TavilyExtractProvider response validation', () => {
 			type: 'PROVIDER_ERROR',
 			provider: 'tavily_extract',
 			message: 'No content extracted from URL',
-			details: { retryable: false },
+			details: { retryable: false, cause: 'no_content' },
 		});
 		expect(fetch_mock).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not replay an all-failed extraction from the cache', async () => {
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+		reset_http_cache();
+		try {
+			fetch_mock
+				.mockResolvedValueOnce(
+					Response.json({
+						results: [],
+						failed_results: [
+							{
+								url: 'https://example.com/a',
+								error: 'Failed to fetch: timeout',
+							},
+						],
+					}),
+				)
+				.mockImplementation(async () =>
+					Response.json({
+						results: [
+							{ url: 'https://example.com/a', raw_content: 'BODY' },
+						],
+						failed_results: [],
+					}),
+				);
+			const provider = new TavilyExtractProvider();
+			await expect(
+				provider.process_content('https://example.com/a'),
+			).rejects.toMatchObject({ details: { cause: 'no_content' } });
+			const second = await provider.process_content(
+				'https://example.com/a',
+			);
+			expect(second.content).toBe('BODY');
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+			// A good extraction is cached and replayed.
+			await provider.process_content('https://example.com/a');
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.unstubAllEnvs();
+			reset_http_cache();
+		}
+	});
+
+	it('keeps gone URLs on an empty extraction for the archive fallback', async () => {
+		fetch_mock.mockResolvedValue(
+			Response.json({
+				results: [],
+				failed_results: [
+					{ url: 'https://example.com/gone', error: 'HTTP 404' },
+				],
+			}),
+		);
+		await expect(
+			new TavilyExtractProvider().process_content(
+				'https://example.com/gone',
+			),
+		).rejects.toMatchObject({
+			details: {
+				retryable: false,
+				cause: 'no_content',
+				gone_urls: ['https://example.com/gone'],
+			},
+		});
 	});
 });

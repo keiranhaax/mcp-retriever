@@ -78,24 +78,30 @@ export class ExaContentsProvider implements ProcessingProvider {
 		}
 
 		// Exa accepts either all public URLs or all result IDs, not a mix.
+		// A result ID is opaque: anything that parses as a URL or has a
+		// host or path shape (a dot, slash, backslash, colon port, or
+		// localhost) must pass URL validation instead of skipping it.
 		const looksLikeUrl = (value: string) => {
 			try {
 				new URL(value);
 				return true;
 			} catch {
-				return false;
+				return (
+					/[./\\:]/.test(value) || value.toLowerCase() === 'localhost'
+				);
 			}
 		};
-		const url_count = items.filter(looksLikeUrl).length;
-		if (url_count > 0 && url_count !== items.length) {
+		const url_like = items.filter(looksLikeUrl);
+		if (url_like.length > 0)
+			validate_processing_urls(url_like, this.name);
+		if (url_like.length > 0 && url_like.length !== items.length) {
 			throw new ProviderError(
 				ErrorType.INVALID_INPUT,
 				'Do not mix Exa result IDs and URLs in one contents request',
 				this.name,
 			);
 		}
-		const allAreUrls = url_count === items.length;
-		if (allAreUrls) validate_processing_urls(items, this.name);
+		const allAreUrls = url_like.length === items.length;
 
 		const request_body: ExaContentsRequest = {
 			...(allAreUrls ? { urls: items } : { ids: items }),
@@ -208,6 +214,7 @@ export class ExaContentsProvider implements ProcessingProvider {
 						this.name,
 						{
 							retryable: false,
+							cause: 'no_content',
 							...(gone_urls.length ? { gone_urls } : {}),
 						},
 					);

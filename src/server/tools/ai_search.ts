@@ -15,20 +15,12 @@ import {
 	present_job_result,
 	present_job_error,
 } from '../../common/results.js';
-import {
-	ErrorType,
-	ProviderError,
-	SearchProvider,
-} from '../../common/types.js';
+import { SearchProvider } from '../../common/types.js';
 import { is_api_key_valid } from '../../common/validation.js';
 import { config } from '../../config/env.js';
-import {
-	mark_provider_error,
-	mark_provider_success,
-} from '../provider_health.js';
-import { assert_provider_not_cooling } from '../provider_cooldown.js';
-import { assert_spend_within_cap } from '../spend_caps.js';
+import { mark_provider_error } from '../provider_health.js';
 import { describe_ai_search } from './descriptions.js';
+import { run_provider_call } from './provider_call.js';
 
 // Concrete provider imports
 import { ExaAnswerProvider } from '../../providers/ai_response/exa_answer/index.js';
@@ -96,6 +88,53 @@ export const initialize_ai_search = (): boolean => {
 
 export const get_available_providers = () =>
 	Array.from(providers.keys());
+
+// Validation messages name the field and the provider involved, using
+// only field names and picklist values, so they are safe to show.
+const validated_provider = (
+	provider: string,
+	action: 'research' | 'status',
+	input: { query?: string; request_id?: string },
+): SearchProvider => {
+	const refuse = (message: string) => {
+		throw input_error(message, 'ai_search');
+	};
+	if (action === 'status') {
+		if (provider !== 'tavily_research')
+			refuse(
+				`action=status is only for provider tavily_research, not ${provider}`,
+			);
+		if (input.query !== undefined)
+			refuse(
+				'query is not used with action=status for provider tavily_research; pass request_id only',
+			);
+		if (
+			!v.safeParse(tavily_request_id_schema, input.request_id).success
+		)
+			refuse(
+				'request_id is required with action=status for provider tavily_research',
+			);
+	} else {
+		if (input.request_id !== undefined)
+			refuse(
+				`request_id is only used with action=status for provider tavily_research, not with research for ${provider}`,
+			);
+		if (
+			typeof input.query !== 'string' ||
+			!input.query.trim() ||
+			input.query.length > 10000
+		)
+			refuse(
+				`query is required for provider ${provider}: 1 to 10000 characters`,
+			);
+	}
+	const selected = providers.get(provider);
+	if (!selected)
+		refuse(
+			`Provider "${provider}" is not available. Available: ${Array.from(providers.keys()).join(', ')}`,
+		);
+	return selected!;
+};
 
 export const register_ai_search = (
 	server: McpServer<GenericSchema>,
@@ -213,103 +252,7 @@ export const register_ai_search = (
 			system_prompt,
 		}) => {
 			const started = performance.now();
-			try {
-				throw_if_aborted(get_request_signal());
-				if (action === 'status') {
-					if (
-						provider !== 'tavily_research' ||
-						query !== undefined ||
-						!v.safeParse(tavily_request_id_schema, request_id).success
-					) {
-						throw new ProviderError(
-							ErrorType.INVALID_INPUT,
-							'Tavily status requires request_id only; research requires query only',
-							'ai_search',
-						);
-					}
-				} else if (
-					action !== 'research' ||
-					request_id !== undefined ||
-					typeof query !== 'string' ||
-					!query.trim() ||
-					query.length > 10000
-				) {
-					throw new ProviderError(
-						ErrorType.INVALID_INPUT,
-						'Tavily status requires request_id only; research requires query only',
-						'ai_search',
-					);
-				}
-				const selected = providers.get(provider);
-				if (!selected) {
-					throw input_error(
-						`Provider "${provider}" is not available. Available: ${Array.from(providers.keys()).join(', ')}`,
-						'ai_search',
-					);
-				}
-
-				// Reading an existing job costs nothing; only new work is capped.
-				if (action !== 'status') {
-					assert_spend_within_cap(provider);
-					assert_provider_not_cooling('ai_response', provider);
-				}
-				const results =
-					action === 'status'
-						? await (selected as TavilyResearchProvider).status({
-								request_id: request_id!,
-								limit,
-							})
-						: await selected.search({
-								query,
-								limit,
-								output_schema,
-								search_type: exa_deep_search_type,
-								system_prompt,
-								context_mode,
-								json_format,
-							} as any);
-				if (provider !== 'tavily_research')
-					throw_if_aborted(get_request_signal());
-				const metadata = request_metadata(
-					results,
-					provider,
-					action,
-					performance.now() - started,
-				);
-				const presented = present_job_result(
-					results,
-					provider,
-					'ai_search',
-					metadata,
-				);
-				mark_provider_success('ai_response', provider, {
-					tool: 'ai_search',
-					elapsed_ms: metadata.elapsed_ms,
-					usage: metadata.usage,
-					cached: metadata.cached === true,
-					...(metadata.job ? { job_id: metadata.job.id } : {}),
-				});
-				return {
-					_meta: {
-						retriever: {
-							...metadata,
-							local_completeness: presented.local_completeness,
-						},
-					},
-					content: [
-						{
-							type: 'text' as const,
-							text: presented.text,
-						},
-					],
-				};
-			} catch (error) {
-				if (!get_job_failure(error))
-					throw_if_aborted(get_request_signal());
-				mark_provider_error('ai_response', provider, error, {
-					tool: 'ai_search',
-					elapsed_ms: Math.round(performance.now() - started),
-				});
+			const fail = (error: unknown) => {
 				const metadata = {
 					...request_metadata(
 						error,
@@ -339,6 +282,93 @@ export const register_ai_search = (
 					],
 					isError: true,
 				};
+			};
+			// Caller cancellation propagates instead of becoming a tool
+			// response, unless the failure carries recoverable job state.
+			const propagate_abort = (error: unknown) => {
+				if (!get_job_failure(error))
+					throw_if_aborted(get_request_signal());
+			};
+			let selected: SearchProvider;
+			try {
+				throw_if_aborted(get_request_signal());
+				selected = validated_provider(provider, action, {
+					query,
+					request_id,
+				});
+			} catch (error) {
+				propagate_abort(error);
+				mark_provider_error('ai_response', provider, error, {
+					tool: 'ai_search',
+					elapsed_ms: Math.round(performance.now() - started),
+				});
+				return fail(error);
+			}
+			let call;
+			try {
+				// Reading an existing job costs nothing; only new work is
+				// capped.
+				call = await run_provider_call(
+					{
+						category: 'ai_response',
+						provider,
+						tool: 'ai_search',
+						started,
+						paid: action !== 'status',
+					},
+					() =>
+						action === 'status'
+							? (selected as TavilyResearchProvider).status({
+									request_id: request_id!,
+									limit,
+								})
+							: selected.search({
+									query,
+									limit,
+									output_schema,
+									search_type: exa_deep_search_type,
+									system_prompt,
+									context_mode,
+									json_format,
+								} as any),
+				);
+			} catch (error) {
+				propagate_abort(error);
+				return fail(error);
+			}
+			// The call and its usage are recorded; what follows is local.
+			try {
+				if (provider !== 'tavily_research')
+					throw_if_aborted(get_request_signal());
+				const metadata = request_metadata(
+					call.result,
+					provider,
+					action,
+					call.elapsed_ms,
+				);
+				const presented = present_job_result(
+					call.result,
+					provider,
+					'ai_search',
+					metadata,
+				);
+				return {
+					_meta: {
+						retriever: {
+							...metadata,
+							local_completeness: presented.local_completeness,
+						},
+					},
+					content: [
+						{
+							type: 'text' as const,
+							text: presented.text,
+						},
+					],
+				};
+			} catch (error) {
+				propagate_abort(error);
+				return fail(error);
 			}
 		},
 	);

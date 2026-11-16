@@ -1,6 +1,11 @@
 import * as v from 'valibot';
 import { http_json } from './http.js';
+import {
+	commit_cached_response,
+	was_served_from_cache,
+} from './http_cache.js';
 import { parse_provider_response } from './provider_response.js';
+import { mark_response_cached } from './response_metadata.js';
 import {
 	delay,
 	is_non_retryable_provider_error,
@@ -55,6 +60,29 @@ export const validate_firecrawl_formats = (
 	}
 };
 
+/**
+ * A live or private fetch is never answered from the local cache:
+ * `maxAge: 0` asks Firecrawl for a fresh page, and
+ * `zeroDataRetention` or `storeInCache: false` ask that it not be kept.
+ */
+export const allows_local_cache = (
+	...option_sets: Array<object | undefined>
+): boolean =>
+	!option_sets.some((options) => {
+		const controls = options as
+			| {
+					maxAge?: unknown;
+					zeroDataRetention?: unknown;
+					storeInCache?: unknown;
+			  }
+			| undefined;
+		return (
+			controls?.maxAge === 0 ||
+			controls?.zeroDataRetention === true ||
+			controls?.storeInCache === false
+		);
+	});
+
 export const firecrawl_poll_status_schema = v.picklist([
 	'scraping',
 	'processing',
@@ -93,6 +121,12 @@ export const make_firecrawl_request = async <
 	options: {
 		/** Only idempotent lookups (scrape, map, search) opt in. */
 		cacheable?: boolean;
+		/**
+		 * Whether a validated body may be replayed, for example false
+		 * for an empty scrape. Narrows the default rule (no
+		 * `success: false`, no `error`); it can never widen it.
+		 */
+		cache_if?: (data: v.InferOutput<TSchema>) => boolean;
 	} = {},
 ): Promise<v.InferOutput<TSchema>> => {
 	// The per-call timer always applies; a caller signal only adds the
@@ -120,7 +154,24 @@ export const make_firecrawl_request = async <
 			request_signal,
 		);
 
-		return parse_provider_response(provider_name, schema, data);
+		const parsed = parse_provider_response(
+			provider_name,
+			schema,
+			data,
+		);
+		const replayed = was_served_from_cache(data);
+		// Firecrawl reports failures inside a 200; only a body that
+		// passed the schema and reports no failure may be replayed.
+		const failed =
+			data !== null &&
+			typeof data === 'object' &&
+			((data as { success?: unknown }).success === false ||
+				Boolean((data as { error?: unknown }).error));
+		if (!replayed && !failed && (options.cache_if?.(parsed) ?? true))
+			commit_cached_response(data);
+		if (replayed && parsed !== null && typeof parsed === 'object')
+			mark_response_cached(parsed);
+		return parsed;
 	} finally {
 		budget.dispose();
 	}
@@ -208,6 +259,8 @@ export const create_firecrawl_budget = (timeout: number) => {
 		signal: caller_signal
 			? AbortSignal.any([controller.signal, caller_signal])
 			: controller.signal,
+		/** Aborts only when this budget's own timer fires. */
+		deadline: controller.signal,
 		dispose: () => clearTimeout(timer),
 	};
 };
@@ -229,12 +282,63 @@ export interface PollingConfig {
 	 * (all transient failures), the timeout is still thrown.
 	 */
 	return_on_exhaustion?: boolean;
-	/** Agent callers own terminal-state interpretation and evidence recovery. */
+	/**
+	 * Return any terminal status, including failed and cancelled ones,
+	 * instead of throwing. The caller owns terminal-state interpretation
+	 * and evidence recovery.
+	 */
 	return_terminal_status?: boolean;
 	on_status?: (status: unknown) => void;
 	/** Overall operation budget, separate from each GET timeout. */
 	signal?: AbortSignal;
+	/**
+	 * Consecutive transient status failures tolerated before the wait
+	 * ends: a 5xx, a network error, an unparsable or malformed body, or
+	 * a GET that hit its own timeout. Rate limits are paced, not
+	 * counted. Unset keeps the strict default, which polls through only
+	 * retryable statuses and stops at a 500 or a malformed body.
+	 */
+	max_consecutive_failures?: number;
 }
+
+/**
+ * Tag an error that ended a wait on an accepted job with its id, and
+ * mark it non-retryable: repeating the call would start a second paid
+ * job instead of resuming this one.
+ */
+const with_job_id = (error: unknown, job_id: string | undefined) => {
+	if (job_id !== undefined && error instanceof ProviderError)
+		error.details = { ...error.details, job_id, retryable: false };
+	return error;
+};
+
+const is_transient_poll_failure = (
+	error: unknown,
+	tolerant: boolean,
+): boolean => {
+	if (
+		error instanceof Error &&
+		['AbortError', 'TimeoutError'].includes(error.name)
+	)
+		return false;
+	if (!(error instanceof ProviderError)) return true;
+	const details =
+		error.details !== null && typeof error.details === 'object'
+			? error.details
+			: {};
+	if (
+		tolerant &&
+		((typeof details.status === 'number' && details.status >= 500) ||
+			details.cause === 'network' ||
+			details.cause === 'invalid_json' ||
+			typeof details.issue_count === 'number')
+	)
+		return true;
+	return (
+		!is_non_retryable_provider_error(error) &&
+		is_retryable_error(error)
+	);
+};
 
 export const poll_firecrawl_job = async <
 	const TSchema extends v.BaseSchema<
@@ -257,6 +361,8 @@ export const poll_firecrawl_job = async <
 		config.signal ?? budget!.signal,
 	)!;
 	let next_poll_delay = config.poll_interval;
+	const tolerant = config.max_consecutive_failures !== undefined;
+	let consecutive_failures = 0;
 	try {
 		for (
 			let attempts = 0;
@@ -312,15 +418,27 @@ export const poll_firecrawl_job = async <
 			} catch (error) {
 				throw_if_aborted(signal);
 				// Only this GET's own timer permits a retry of a timeout.
-				if (attempt.signal.aborted) continue;
+				const own_timeout = attempt.signal.aborted;
 				if (
-					(error instanceof Error &&
-						['AbortError', 'TimeoutError'].includes(error.name)) ||
-					is_non_retryable_provider_error(error) ||
-					(error instanceof ProviderError &&
-						!is_retryable_error(error))
+					!own_timeout &&
+					!is_transient_poll_failure(error, tolerant)
 				) {
 					throw error;
+				}
+				const rate_limited =
+					error instanceof ProviderError &&
+					error.type === ErrorType.RATE_LIMIT;
+				if (
+					!rate_limited &&
+					tolerant &&
+					++consecutive_failures >= config.max_consecutive_failures!
+				) {
+					throw error instanceof ProviderError
+						? error
+						: firecrawl_job_timeout_error(
+								config.provider_name,
+								config.job_id,
+							);
 				}
 				const reset =
 					error instanceof ProviderError
@@ -340,6 +458,7 @@ export const poll_firecrawl_job = async <
 				attempt.dispose();
 			}
 
+			consecutive_failures = 0;
 			config.on_status?.(status_result);
 			if (
 				config.return_terminal_status &&
@@ -388,7 +507,7 @@ export const poll_firecrawl_job = async <
 			error.name === 'TimeoutError'
 		)
 			return last_pending;
-		throw error;
+		throw with_job_id(error, config.job_id);
 	} finally {
 		budget?.dispose();
 	}

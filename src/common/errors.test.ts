@@ -307,6 +307,21 @@ describe('public_error_metadata', () => {
 			'entitlement',
 			false,
 		],
+		[
+			ErrorType.ENTITLEMENT_REQUIRED,
+			{ status: 403 },
+			'entitlement',
+			false,
+		],
+		// A 403 the HTTP layer did not call an entitlement problem, such
+		// as a site a scraper refuses, is a plain upstream rejection.
+		[ErrorType.API_ERROR, { status: 403 }, 'upstream_failure', false],
+		[
+			ErrorType.PROVIDER_ERROR,
+			{ status: 403 },
+			'upstream_failure',
+			false,
+		],
 		[ErrorType.RATE_LIMIT, {}, 'rate_limit', true],
 		[ErrorType.RATE_LIMIT, { retryable: false }, 'rate_limit', false],
 		[
@@ -756,5 +771,239 @@ describe('create_error_response', () => {
 				error: 'Unexpected error: operation failed',
 			},
 		);
+	});
+});
+
+describe('empty provider outcomes', () => {
+	it.each([
+		['no_content', 'No content extracted from URL'],
+		['no_content', 'No content returned from Exa contents'],
+		['no_results', 'No context returned for query'],
+		['no_results', 'No search results returned'],
+	] as const)(
+		'reports cause %s with its own kind and fixed message: %s',
+		(cause, message) => {
+			const error = new ProviderError(
+				ErrorType.PROVIDER_ERROR,
+				message,
+				'test_provider',
+				{ retryable: false, cause, gone_urls: ['https://a.test'] },
+			);
+			expect(public_error_metadata(error)).toEqual({
+				kind: cause,
+				retryable: false,
+				provider: 'test_provider',
+			});
+			expect(create_error_response(error)).toEqual({
+				error: `test_provider error [PROVIDER_ERROR]: ${message}`,
+			});
+		},
+	);
+
+	it('never reports an empty outcome as retryable', () => {
+		const error = new ProviderError(
+			ErrorType.PROVIDER_ERROR,
+			'No content extracted from URL',
+			'test_provider',
+			{ cause: 'no_content' },
+		);
+		expect(public_error_metadata(error)).toMatchObject({
+			kind: 'no_content',
+			retryable: false,
+		});
+	});
+
+	it.each(['no_content', 'no_results'] as const)(
+		'replaces an unlisted %s message with fixed text',
+		(cause) => {
+			const error = new ProviderError(
+				ErrorType.PROVIDER_ERROR,
+				'PRIVATE_PAGE_TEXT https://user:pw@private.test/SECRET',
+				'test_provider',
+				{ retryable: false, cause },
+			);
+			const text = create_error_response(error).error;
+			expect(text).not.toMatch(/PRIVATE|SECRET|private\.test/);
+			expect(text).toBe(
+				cause === 'no_content'
+					? 'test_provider error [PROVIDER_ERROR]: Provider returned no extractable content'
+					: 'test_provider error [PROVIDER_ERROR]: Provider found no results',
+			);
+		},
+	);
+});
+
+describe('fixed provider failure messages', () => {
+	it.each([
+		'Context.dev returned an invalid response shape',
+		'Context.dev reported an application failure',
+		'Provider request budget exhausted',
+		'Failed to extract content from all URLs',
+		'Research task failed',
+		'No data returned from API',
+		'Failed to start agent: no job ID returned',
+		'Unsafe crawl continuation URL',
+		'Firecrawl returned legacy v1 search data for a v2 request',
+		'No complete content extracted',
+		'Job timed out - try again later or with a smaller scope',
+		'Error scraping URL',
+		'Job failed: cancelled',
+	])('shows %s instead of a generic failure', (message) => {
+		expect(
+			create_error_response(
+				new ProviderError(
+					ErrorType.PROVIDER_ERROR,
+					message,
+					'test_provider',
+					{ retryable: false },
+				),
+			).error,
+		).toBe(`test_provider error [PROVIDER_ERROR]: ${message}`);
+	});
+
+	it('keeps the HTTP status next to a fixed status-bearing message', () => {
+		expect(
+			create_error_response(
+				new ProviderError(
+					ErrorType.PROVIDER_ERROR,
+					'firecrawl_scrape API internal error',
+					'firecrawl_scrape',
+					{ status: 503 },
+				),
+			).error,
+		).toBe(
+			'firecrawl_scrape error [PROVIDER_ERROR]: firecrawl_scrape API internal error (HTTP 503)',
+		);
+		expect(
+			create_error_response(
+				new ProviderError(
+					ErrorType.API_ERROR,
+					'Invalid or unauthorized GitHub API key',
+					'github_search',
+					{ status: 401 },
+				),
+			).error,
+		).toBe(
+			'github_search error [API_ERROR]: Invalid or unauthorized GitHub API key (HTTP 401)',
+		);
+	});
+
+	it('accepts a provider template only for the provider that threw it', () => {
+		const render = (message: string, provider = 'exa') =>
+			create_error_response(
+				new ProviderError(
+					ErrorType.PROVIDER_ERROR,
+					message,
+					provider,
+					{ retryable: false },
+				),
+			).error;
+		expect(render('Malformed exa response')).toBe(
+			'exa error [PROVIDER_ERROR]: Malformed exa response',
+		);
+		for (const message of [
+			'Malformed PRIVATE response',
+			'Malformed tavily response',
+			'Malformed exa response\n',
+			'PRIVATE API internal error',
+		])
+			expect(render(message)).toBe(
+				'exa error [PROVIDER_ERROR]: Provider request failed',
+			);
+	});
+
+	it.each([
+		'Job failed: PRIVATE_STATUS',
+		'Job failed: failed and more',
+		'Job failed: failed\n',
+		'Failed to start agent: PRIVATE upstream text',
+		'No content extracted from URL https://private.test/SECRET',
+	])('keeps variable text hidden: %j', (message) => {
+		const text = create_error_response(
+			new ProviderError(
+				ErrorType.PROVIDER_ERROR,
+				message,
+				'test_provider',
+				{ retryable: false },
+			),
+		).error;
+		expect(text).toBe(
+			'test_provider error [PROVIDER_ERROR]: Provider request failed',
+		);
+	});
+
+	it('no longer publishes the retired combined ai_search message', () => {
+		// ai_search now names the field and provider in each message.
+		const text = create_error_response(
+			new ProviderError(
+				ErrorType.INVALID_INPUT,
+				'Tavily status requires request_id only; research requires query only',
+				'ai_search',
+				{ retryable: false },
+			),
+		).error;
+		expect(text).not.toContain('requires query only');
+	});
+});
+
+describe('rate limit retry time', () => {
+	const reset_time = new Date('2026-11-15T12:00:00.000Z');
+
+	it('reports retry_at from a valid reset time', () => {
+		expect(
+			public_error_metadata(
+				new ProviderError(
+					ErrorType.RATE_LIMIT,
+					'Rate limit exceeded for exa',
+					'exa',
+					{ reset_time },
+				),
+			),
+		).toEqual({
+			kind: 'rate_limit',
+			retryable: true,
+			provider: 'exa',
+			retry_at: '2026-11-15T12:00:00.000Z',
+		});
+		expect(
+			public_error_metadata(
+				new ProviderError(ErrorType.API_ERROR, 'private', 'exa', {
+					status: 429,
+					reset_time,
+				}),
+			),
+		).toMatchObject({
+			kind: 'rate_limit',
+			http_status: 429,
+			retry_at: '2026-11-15T12:00:00.000Z',
+		});
+	});
+
+	it.each([
+		new Date(Number.NaN),
+		'2026-11-15T12:00:00.000Z',
+		1_763_208_000_000,
+		undefined,
+	])('omits retry_at for an unusable reset time %j', (value) => {
+		expect(
+			public_error_metadata(
+				new ProviderError(ErrorType.RATE_LIMIT, 'private', 'exa', {
+					reset_time: value,
+				}),
+			),
+		).not.toHaveProperty('retry_at');
+	});
+
+	it('does not add retry_at to other kinds', () => {
+		expect(
+			public_error_metadata(
+				new ProviderError(
+					ErrorType.PROVIDER_ERROR,
+					'private',
+					'exa',
+					{ status: 503, reset_time },
+				),
+			),
+		).not.toHaveProperty('retry_at');
 	});
 });

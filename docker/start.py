@@ -7,22 +7,38 @@ from pathlib import Path
 import tempfile
 
 
+# Provider and RETRIEVER_* settings the server may receive: the
+# start-server.sh allowlist without the guard's GUARD_* settings and
+# MCP_API_KEY, which is MCPO's own key. docker/test_start.py fails when
+# the two lists drift.
 PROVIDER_ENV = (
+    "TAVILY_API_KEY",
     "BRAVE_API_KEY",
     "BRAVE_ANSWERS_API_KEY",
-    "TAVILY_API_KEY",
     "GITHUB_API_KEY",
     "EXA_API_KEY",
     "YOU_API_KEY",
     "LINKUP_API_KEY",
     "CONTEXT_DEV_API_KEY",
+    "SEARXNG_URL",
     "FIRECRAWL_API_KEY",
     "FIRECRAWL_BASE_URL",
     "FIRECRAWL_AGENT_URL",
+    "RETRIEVER_TOOL_GROUPS",
+    "RETRIEVER_CREDENTIALS_FILE",
+    "RETRIEVER_MAX_INFLIGHT",
+    "RETRIEVER_STDIO_MAX_FRAME_BYTES",
+    "RETRIEVER_STDIO_MAX_OUTPUT_BYTES",
     "RETRIEVER_RESULT_DIR",
     "RETRIEVER_RESULT_TTL_MS",
     "RETRIEVER_RESULT_MAX_BYTES",
     "RETRIEVER_RESULT_STORE_MAX_BYTES",
+    "RETRIEVER_HTTP_CACHE_BYTES",
+    "RETRIEVER_HTTP_CACHE_TTL_MS",
+    "RETRIEVER_CALL_LOG",
+    "RETRIEVER_SPEND_CAPS",
+    "RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS",
+    "RETRIEVER_PROVIDER_COOLDOWN_MS",
 )
 
 
@@ -38,12 +54,23 @@ def main():
     except ValueError:
         raise SystemExit("PORT must be an integer from 1 to 65535") from None
 
+    # Like start-server.sh: a setting passes only with a value, except
+    # that an explicitly empty group list must reach the server and fail
+    # closed.
+    server_env = {
+        key: os.environ[key]
+        for key in PROVIDER_ENV
+        if os.environ.get(key) or (key == "RETRIEVER_TOOL_GROUPS" and key in os.environ)
+    }
+    # The image's providers are the ones configured here; a per-user
+    # credentials file stays out unless the operator names one.
+    server_env.setdefault("RETRIEVER_CREDENTIALS_FILE", "none")
     config = {
         "mcpServers": {
             "retriever": {
                 "command": "node",
                 "args": [str(Path(__file__).resolve().parent.parent / "dist/index.js")],
-                "env": {key: os.environ[key] for key in PROVIDER_ENV if key in os.environ},
+                "env": server_env,
             }
         }
     }

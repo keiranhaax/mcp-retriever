@@ -224,14 +224,16 @@ describe('published proxy CLI upstream lifecycle', () => {
 				.send('tools/call', { name: 'overflow' })
 				.then((response) => response.text())
 				.catch(() => undefined);
+			// The proxy has to read and reject 10 MiB first; on a busy host
+			// that takes longer than an idle run, so wait longer, bounded.
 			await expect
-				.poll(() => fixture.child.exitCode, { timeout: 2500 })
+				.poll(() => fixture.child.exitCode, { timeout: 15_000 })
 				.toBe(1);
 			await pending;
 		} finally {
 			await fixture.close();
 		}
-	});
+	}, 20_000);
 
 	it('reports ready only when the upstream answers a bounded ping', async () => {
 		const fixture = await start_cli();

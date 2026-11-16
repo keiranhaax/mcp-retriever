@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -14,6 +15,16 @@ import start
 
 
 LAUNCHER = Path(__file__).with_name("start.py")
+NATIVE_LAUNCHER = Path(__file__).resolve().parent.parent / "start-server.sh"
+
+
+def native_forwarded_variables():
+    """The allowlist start-server.sh hands the native guard and server."""
+    text = NATIVE_LAUNCHER.read_text()
+    block = re.search(r"^forwarded_variables=\(\n(.*?)\n\)$", text, re.S | re.M)
+    if block is None:
+        raise AssertionError("start-server.sh has no forwarded_variables list")
+    return {line.strip() for line in block.group(1).splitlines() if line.strip()}
 
 
 class LauncherTests(unittest.TestCase):
@@ -101,7 +112,9 @@ class LauncherTests(unittest.TestCase):
             server = config["mcpServers"]["retriever"]
             self.assertEqual(server["command"], "node")
             self.assertEqual(server["args"], [str(LAUNCHER.resolve().parent.parent / "dist/index.js")])
-            self.assertEqual(server["env"], {k: v for k, v in env.items() if k != "MCP_API_KEY"})
+            expected = {k: v for k, v in env.items() if k != "MCP_API_KEY"}
+            expected["RETRIEVER_CREDENTIALS_FILE"] = "none"
+            self.assertEqual(server["env"], expected)
             self.assertNotIn(api_key, path.read_text())
 
         mcpo_main.run = inspect_run
@@ -111,6 +124,74 @@ class LauncherTests(unittest.TestCase):
             start.main()
         self.assertEqual(len(config_paths), 1)
         self.assertFalse(config_paths[0].parent.exists())
+
+    def test_server_settings_match_the_native_launcher(self):
+        # Same provider and RETRIEVER_* settings as start-server.sh. The
+        # guard's GUARD_* settings and MCP_API_KEY (MCPO's own key) stay
+        # out; the launcher passes the two RETRIEVER_* names it handles
+        # outside its list as well.
+        native = native_forwarded_variables()
+        self.assertIn("RETRIEVER_SPEND_CAPS", native)
+        expected = {
+            name
+            for name in native
+            if name != "MCP_API_KEY" and not name.startswith("GUARD_")
+        } | {"RETRIEVER_TOOL_GROUPS", "RETRIEVER_CREDENTIALS_FILE"}
+        self.assertEqual(set(start.PROVIDER_ENV), expected)
+        self.assertEqual(len(start.PROVIDER_ENV), len(set(start.PROVIDER_ENV)))
+
+    def run_with_env(self, env):
+        captured = []
+        mcpo_main = types.ModuleType("mcpo.main")
+
+        async def capture(**kwargs):
+            captured.append(json.loads(Path(kwargs["config_path"]).read_text()))
+
+        mcpo_main.run = capture
+        with patch.dict(os.environ, {"MCP_API_KEY": "fixture-token", **env}, clear=True), patch.dict(
+            sys.modules, {"mcpo": types.ModuleType("mcpo"), "mcpo.main": mcpo_main}
+        ):
+            start.main()
+        return captured[0]["mcpServers"]["retriever"]["env"]
+
+    def test_credentials_file_is_off_unless_named(self):
+        self.assertEqual(self.run_with_env({})["RETRIEVER_CREDENTIALS_FILE"], "none")
+        named = self.run_with_env({"RETRIEVER_CREDENTIALS_FILE": "/run/secrets/retriever.env"})
+        self.assertEqual(named["RETRIEVER_CREDENTIALS_FILE"], "/run/secrets/retriever.env")
+
+    def test_operator_controls_and_empty_groups_reach_the_server(self):
+        env = self.run_with_env(
+            {
+                "RETRIEVER_SPEND_CAPS": "exa:daily:usd=1",
+                "RETRIEVER_TOOL_GROUPS": "",
+                "SEARXNG_URL": "http://127.0.0.1:8888",
+                "GUARD_MAX_CONNECTIONS": "9",
+                "UNRELATED_SECRET": "fixture",
+            }
+        )
+        self.assertEqual(env["RETRIEVER_SPEND_CAPS"], "exa:daily:usd=1")
+        self.assertEqual(env["RETRIEVER_TOOL_GROUPS"], "")
+        self.assertEqual(env["SEARXNG_URL"], "http://127.0.0.1:8888")
+        self.assertNotIn("GUARD_MAX_CONNECTIONS", env)
+        self.assertNotIn("UNRELATED_SECRET", env)
+        self.assertNotIn("MCP_API_KEY", env)
+
+    def test_empty_values_stay_out_like_the_native_launcher(self):
+        # start-server.sh forwards a setting only with a value; an empty
+        # RETRIEVER_MAX_INFLIGHT would stop the stdio server.
+        env = self.run_with_env(
+            {
+                "RETRIEVER_MAX_INFLIGHT": "",
+                "TAVILY_API_KEY": "",
+                "RETRIEVER_TOOL_GROUPS": "",
+                "RETRIEVER_CREDENTIALS_FILE": "",
+            }
+        )
+        self.assertNotIn("RETRIEVER_MAX_INFLIGHT", env)
+        self.assertNotIn("TAVILY_API_KEY", env)
+        # An explicitly empty group list must still reach the server.
+        self.assertEqual(env["RETRIEVER_TOOL_GROUPS"], "")
+        self.assertEqual(env["RETRIEVER_CREDENTIALS_FILE"], "none")
 
 
 if __name__ == "__main__":

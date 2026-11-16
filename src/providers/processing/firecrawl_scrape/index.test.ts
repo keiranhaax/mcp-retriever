@@ -407,7 +407,7 @@ describe('FirecrawlScrapeProvider', () => {
 		expect(fetch_mock).not.toHaveBeenCalled();
 	});
 
-	it('aborts all workers and never drains the queue after a fatal response', async () => {
+	it('stops the queue after a fatal response and keeps the pages in flight', async () => {
 		vi.useFakeTimers();
 		try {
 			fetch_mock.mockImplementationOnce(
@@ -431,21 +431,32 @@ describe('FirecrawlScrapeProvider', () => {
 						),
 					),
 			);
-			await expect(
-				new FirecrawlScrapeProvider().process_content(
-					Array.from(
-						{ length: 20 },
-						(_, i) => `https://example.test/${i}`,
-					),
+			const pending = new FirecrawlScrapeProvider().process_content(
+				Array.from(
+					{ length: 20 },
+					(_, i) => `https://example.test/${i}`,
 				),
-			).rejects.toMatchObject({ details: { retryable: false } });
+			);
 			await vi.advanceTimersByTimeAsync(1000);
+			const result = await pending;
+			// The three scrapes already sent finish; nothing new is sent.
 			expect(fetch_mock).toHaveBeenCalledTimes(4);
 			expect(
-				fetch_mock.mock.calls.every(
+				result.raw_contents?.map((item) => item.content),
+			).toEqual(['late', 'late', 'late']);
+			expect(result.metadata.failed).toEqual(
+				[0, ...Array.from({ length: 16 }, (_, i) => i + 4)].map(
+					(i) => ({
+						url: `https://example.test/${i}`,
+						kind: 'stopped',
+					}),
+				),
+			);
+			expect(
+				fetch_mock.mock.calls.some(
 					([, options]) => options.signal.aborted,
 				),
-			).toBe(true);
+			).toBe(false);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -477,22 +488,41 @@ describe('FirecrawlScrapeProvider', () => {
 				details: { status: 429, reset_time },
 			});
 			await vi.advanceTimersByTimeAsync(60000);
+			// No paid request is queued after the 429; the four already
+			// sent were answered, not abandoned.
 			expect(fetch_mock).toHaveBeenCalledTimes(4);
-			expect(
-				fetch_mock.mock.calls.every(
-					([, options]) => options.signal.aborted,
-				),
-			).toBe(true);
 		} finally {
 			vi.useRealTimers();
 		}
 	});
 
-	it.each([401, 403, 404])(
-		'stops the queue on permanent HTTP %s',
+	it('stops the queue on HTTP 401', async () => {
+		fetch_mock.mockImplementation(
+			async () => new Response('{}', { status: 401 }),
+		);
+		await expect(
+			new FirecrawlScrapeProvider().process_content(
+				Array.from(
+					{ length: 20 },
+					(_, i) => `https://example.test/${i}`,
+				),
+			),
+		).rejects.toMatchObject({ details: { status: 401 } });
+		expect(fetch_mock).toHaveBeenCalledTimes(4);
+	});
+
+	it.each([403, 404])(
+		'treats HTTP %s as a per-URL failure and finishes the queue',
 		async (status) => {
+			// A page-level refusal, not an access problem of the key.
 			fetch_mock.mockImplementation(
-				async () => new Response('{}', { status }),
+				async () =>
+					new Response(
+						JSON.stringify({
+							error: 'This website is no longer supported',
+						}),
+						{ status },
+					),
 			);
 			await expect(
 				new FirecrawlScrapeProvider().process_content(
@@ -501,8 +531,10 @@ describe('FirecrawlScrapeProvider', () => {
 						(_, i) => `https://example.test/${i}`,
 					),
 				),
-			).rejects.toMatchObject({ details: { status } });
-			expect(fetch_mock).toHaveBeenCalledTimes(4);
+			).rejects.toMatchObject({
+				details: { cause: 'no_content', retryable: false },
+			});
+			expect(fetch_mock).toHaveBeenCalledTimes(20);
 		},
 	);
 
@@ -530,11 +562,15 @@ describe('FirecrawlScrapeProvider', () => {
 			new Response('temporary failure', { status: 503 }),
 		);
 
+		// A single URL keeps its typed upstream error, status included.
 		await expect(
 			new FirecrawlScrapeProvider().process_content(
 				'https://example.com',
 			),
-		).rejects.toThrow('Failed to extract content from all URLs');
+		).rejects.toMatchObject({
+			type: 'PROVIDER_ERROR',
+			details: { status: 503 },
+		});
 		expect(fetch_mock).toHaveBeenCalledTimes(1);
 	});
 });

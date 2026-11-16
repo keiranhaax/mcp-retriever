@@ -4,6 +4,14 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { config } from '../../config/env.js';
 import { create_server } from '../create_server.js';
+import {
+	get_provider_health_snapshot,
+	reset_provider_health,
+} from '../provider_health.js';
+import {
+	get_spend_snapshot,
+	reset_spend_ledger,
+} from '../spend_caps.js';
 
 const settings = Object.values(config).flatMap(Object.values);
 const keys = settings.map((item) => item.api_key);
@@ -67,6 +75,8 @@ beforeEach(() => {
 	fetch_mock.mockReset();
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
+	reset_provider_health();
+	reset_spend_ledger();
 	server = create_server({ name: 'workflow-offline', version: '1' });
 });
 afterEach(() => {
@@ -820,7 +830,78 @@ it('returns no sources without making extraction calls for empty search results'
 	const result = parsed(await call('search_and_read'));
 	expect(result.sources).toEqual([]);
 	expect(result.metadata.http_requests).toBe(1);
+	// Nothing was read, so the evidence is not complete.
+	expect(result.metadata.complete).toBe(false);
 	expect(fetch_mock).toHaveBeenCalledTimes(1);
+});
+
+it('reads one page once however the search spells its URL', async () => {
+	const spellings = [
+		'https://example.test/a',
+		'https://example.test/a?utm_source=x',
+		'https://example.test/a/',
+		'https://example.test/a#top',
+		'https://EXAMPLE.test/a',
+		'http://www.example.test/a',
+	];
+	respond([...spellings, second]);
+	const result = parsed(
+		await call('search_and_read', {
+			...args,
+			max_sources: 5,
+			search_limit: 10,
+		}),
+	);
+	expect(
+		result.sources.map((source: any) => [source.url, source.status]),
+	).toEqual([
+		[spellings[0], 'ok'],
+		[second, 'ok'],
+	]);
+	const extracted = fetch_mock.mock.calls
+		.filter(([target]) => String(target).endsWith('/extract'))
+		.flatMap(([, options]) => JSON.parse(options.body).urls);
+	expect(extracted).toEqual([spellings[0], second]);
+	expect(result.metadata).toMatchObject({
+		duplicates_removed: 5,
+		considered_hits: 7,
+		sources_omitted: 0,
+		complete: true,
+	});
+});
+
+it('does not spend a source slot on a hit it cannot read', async () => {
+	respond([
+		'https://user:PRIVATE_URL_PASSWORD@127.0.0.1/secret',
+		'not a url',
+		first,
+		second,
+		'https://example.test/third',
+	]);
+	const result = parsed(
+		await call('search_and_read', { ...args, max_sources: 2 }),
+	);
+	expect(
+		result.sources.map((source: any) => [
+			source.id,
+			source.url,
+			source.status,
+		]),
+	).toEqual([
+		['/sources/0', undefined, 'error'],
+		['/sources/1', undefined, 'error'],
+		['/sources/2', first, 'ok'],
+		['/sources/3', second, 'ok'],
+	]);
+	expect(result.metadata).toMatchObject({
+		sources_omitted: 1,
+		complete: false,
+	});
+	expect(JSON.stringify(result)).not.toContain(
+		'PRIVATE_URL_PASSWORD',
+	);
+	// One search and two reads.
+	expect(fetch_mock).toHaveBeenCalledTimes(3);
 });
 
 it('treats an empty provider extraction as a failed source, not complete evidence', async () => {
@@ -858,9 +939,14 @@ it('keeps successful evidence and records a failed page without fallback', async
 	});
 	const result = parsed(await call('search_and_read'));
 	expect(result.sources[0].status).toBe('ok');
+	// The 403 names no access problem, so it is a refused page.
 	expect(result.sources[1]).toMatchObject({
 		status: 'error',
-		error: { kind: 'entitlement', retryable: false },
+		error: {
+			kind: 'upstream_failure',
+			retryable: false,
+			http_status: 403,
+		},
 	});
 	expect(result.metadata.complete).toBe(false);
 	expect(JSON.stringify(result)).not.toContain(
@@ -935,4 +1021,180 @@ it('searches once, deduplicates URLs and returns source-linked evidence without 
 		complete: true,
 	});
 	expect(fetch_mock).toHaveBeenCalledTimes(3);
+});
+
+it('lets parallel calls overrun a spend cap by at most one read', async () => {
+	vi.stubEnv('RETRIEVER_SPEND_CAPS', 'exa:daily:usd=1');
+	vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '0');
+	config.search.brave.api_key = 'workflow-fixture-key';
+	config.processing.exa_contents.api_key = 'workflow-fixture-key';
+	server = create_server({ name: 'workflow-offline', version: '1' });
+	fetch_mock.mockImplementation(async (target, options) => {
+		const url = new URL(String(target));
+		if (url.hostname === 'api.search.brave.com') {
+			const query = url.searchParams.get('q');
+			return Response.json({
+				web: {
+					results: [
+						{
+							url: `https://example.test/${encodeURIComponent(query!)}`,
+							title: 'hit',
+							description: 'needle search evidence',
+						},
+					],
+				},
+			});
+		}
+		expect(url.pathname).toBe('/contents');
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		return Response.json({
+			results: JSON.parse(options.body).urls.map((page: string) => ({
+				url: page,
+				text: 'needle evidence',
+			})),
+			costDollars: { total: 0.6 },
+		});
+	});
+	const results = (
+		await Promise.all(
+			Array.from({ length: 10 }, (_, i) =>
+				call('search_and_read', {
+					query: `needle ${i}`,
+					search_provider: 'brave',
+					extract_provider: 'exa',
+					max_sources: 1,
+				}),
+			),
+		)
+	).map(parsed);
+	const reads = results.map((result) => result.sources[0]);
+	// The first read runs as the probe, the second fits beside its 0.6
+	// estimate, and the rest see 0.6 + 0.6 reach the cap.
+	expect(
+		reads.filter((source) => source.status === 'ok'),
+	).toHaveLength(2);
+	for (const source of reads.filter(
+		(item) => item.status === 'error',
+	))
+		expect(source.error).toMatchObject({
+			kind: 'spend_cap',
+			provider: 'exa',
+		});
+	expect(
+		fetch_mock.mock.calls.filter(([target]) =>
+			String(target).endsWith('/contents'),
+		),
+	).toHaveLength(2);
+	const snapshot = get_spend_snapshot();
+	expect(
+		snapshot.enabled && snapshot.accounts.exa.day.usd,
+	).toBeCloseTo(1.2);
+});
+
+it('keeps the search and read estimates of one provider apart', async () => {
+	vi.stubEnv('RETRIEVER_SPEND_CAPS', 'tavily:daily:credits=8');
+	vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '0');
+	server = create_server({ name: 'workflow-offline', version: '1' });
+	const urls = Array.from(
+		{ length: 4 },
+		(_, i) => `https://example.test/page-${i}`,
+	);
+	fetch_mock.mockImplementation(async (target, options) => {
+		if (String(target) === 'https://api.tavily.com/search')
+			return Response.json({
+				usage: { credits: 1 },
+				results: urls.map((url) => ({
+					url,
+					title: 'hit',
+					content: 'needle search evidence',
+					score: 0.8,
+				})),
+			});
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		return Response.json({
+			usage: { credits: 5 },
+			results: JSON.parse(options.body).urls.map((url: string) => ({
+				url,
+				raw_content: `needle evidence from ${url}`,
+			})),
+			failed_results: [],
+		});
+	});
+	const result = parsed(
+		await call('search_and_read', {
+			...args,
+			max_sources: 4,
+			search_limit: 4,
+		}),
+	);
+	// A 1-credit search must not set the estimate for 5-credit reads:
+	// the first read probes alone, the second fits beside it, the rest
+	// are refused. Shared, all four would run and spend 21 credits.
+	const statuses = result.sources.map((source: any) => source.status);
+	expect(statuses.filter((s: string) => s === 'ok')).toHaveLength(2);
+	expect(
+		result.sources
+			.filter((source: any) => source.status === 'error')
+			.map((source: any) => source.error.kind),
+	).toEqual(['spend_cap', 'spend_cap']);
+	const snapshot = get_spend_snapshot();
+	expect(
+		snapshot.enabled && snapshot.accounts.tavily.day.credits,
+	).toBe(11);
+});
+
+it('does not blame the extract provider for a read the deadline cut', async () => {
+	respond([first]);
+	const ordinary = fetch_mock.getMockImplementation()!;
+	fetch_mock.mockImplementation(async (target, options) => {
+		if (String(target).endsWith('/extract'))
+			return new Promise((_resolve, reject) =>
+				options.signal.addEventListener(
+					'abort',
+					() => reject(options.signal.reason),
+					{ once: true },
+				),
+			);
+		return ordinary(target, options);
+	});
+	const result = parsed(
+		await call('search_and_read', { ...args, timeout_ms: 100 }),
+	);
+	expect(result.sources[0]).toMatchObject({
+		status: 'error',
+		error: { kind: 'timeout' },
+	});
+	expect(
+		get_provider_health_snapshot().processing.tavily,
+	).toMatchObject({ last_runtime_status: 'unknown' });
+});
+
+it('records the spend of a read it rejects as incomplete', async () => {
+	vi.stubEnv('RETRIEVER_SPEND_CAPS', 'tavily:daily:credits=100');
+	vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '0');
+	server = create_server({ name: 'workflow-offline', version: '1' });
+	fetch_mock.mockImplementation(async (target) => {
+		if (String(target) === 'https://api.tavily.com/search')
+			return Response.json({
+				usage: { credits: 1 },
+				results: [
+					{ url: first, title: 'hit', content: 'x', score: 0.8 },
+				],
+			});
+		return Response.json({
+			usage: { credits: 3 },
+			results: [{ url: first, raw_content: 'Partial evidence' }],
+			failed_results: [{ url: first, error: 'unavailable section' }],
+		});
+	});
+	const result = parsed(await call('search_and_read'));
+	expect(result.sources[0]).toMatchObject({
+		status: 'error',
+		error: { kind: 'upstream_failure' },
+	});
+	// The provider answered and charged; the rejection is the tool's.
+	const snapshot = get_spend_snapshot();
+	expect(
+		snapshot.enabled && snapshot.accounts.tavily.day.credits,
+	).toBe(4);
 });

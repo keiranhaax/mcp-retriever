@@ -7,7 +7,10 @@ import {
 	vi,
 } from 'vitest';
 import { http_json, safe_endpoint } from './http.js';
-import { reset_http_cache } from './http_cache.js';
+import {
+	commit_cached_response,
+	reset_http_cache,
+} from './http_cache.js';
 import {
 	consume_response_bytes,
 	MAX_REQUEST_RESPONSE_BYTES,
@@ -381,6 +384,72 @@ describe('http_json', () => {
 		});
 	});
 
+	describe('HTTP 403', () => {
+		const forbidden = (body: unknown) =>
+			fetch_mock.mockResolvedValue(
+				new Response(JSON.stringify(body), { status: 403 }),
+			);
+		const fail = () =>
+			http_json('test_provider', 'https://api.example.com').catch(
+				(failure: unknown) => failure,
+			);
+
+		it('stays an entitlement problem without a structured message', async () => {
+			forbidden({});
+			expect(await fail()).toMatchObject({
+				type: ErrorType.ENTITLEMENT_REQUIRED,
+				message: 'API key does not have access to this endpoint',
+				details: { status: 403 },
+			});
+		});
+
+		it('stays an entitlement problem when the message says so', async () => {
+			forbidden({
+				error: 'This endpoint requires the Growth plan or higher',
+			});
+			expect(await fail()).toMatchObject({
+				type: ErrorType.ENTITLEMENT_REQUIRED,
+				message: 'API key does not have access to this endpoint',
+			});
+		});
+
+		it('is a generic rejection when the message names something else', async () => {
+			forbidden({
+				success: false,
+				error:
+					'This website is no longer supported, please reach out to support PRIVATE_403_CANARY',
+			});
+			const error = await fail();
+			expect(error).toMatchObject({
+				type: ErrorType.API_ERROR,
+				provider: 'test_provider',
+				message: 'Provider rejected the request (HTTP 403)',
+				details: { status: 403 },
+			});
+			expect(is_retryable_error(error)).toBe(false);
+			expect(public_error_metadata(error)).toMatchObject({
+				retryable: false,
+				http_status: 403,
+			});
+			expect(
+				JSON.stringify(public_error_metadata(error)),
+			).not.toContain('PRIVATE_403_CANARY');
+			expect(fetch_mock).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not read entitlement words from an unstructured body', async () => {
+			fetch_mock.mockResolvedValue(
+				new Response('<html>please upgrade your plan</html>', {
+					status: 403,
+				}),
+			);
+			// No structured message: the status alone decides, as before.
+			expect(await fail()).toMatchObject({
+				type: ErrorType.ENTITLEMENT_REQUIRED,
+			});
+		});
+	});
+
 	it('throws a non-retryable credits error for 402 usage-exceeded responses without echoing the body', async () => {
 		fetch_mock.mockResolvedValue(
 			new Response(
@@ -546,6 +615,7 @@ describe('http_json', () => {
 				options,
 			);
 			expect(fetch_mock).toHaveBeenCalledTimes(3);
+			commit_cached_response(first);
 			// A hit returns an equal body and makes no provider call, but
 			// still counts against the response byte budget.
 			await run_with_request_context(
@@ -594,6 +664,32 @@ describe('http_json', () => {
 				'cacheable',
 			);
 			expect(fetch_mock.mock.calls[0][1]).not.toHaveProperty('cache');
+		} finally {
+			vi.unstubAllEnvs();
+			reset_http_cache();
+		}
+	});
+
+	it('stores a fetched body only once its caller commits it', async () => {
+		reset_http_cache();
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+		try {
+			fetch_mock.mockImplementation(async () =>
+				Response.json({ value: fetch_mock.mock.calls.length }),
+			);
+			const call = () =>
+				http_json('fixture', 'https://api.example.com/x', {
+					cacheable: true,
+				});
+			await call();
+			const second = await call();
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+			commit_cached_response(second);
+			commit_cached_response({ value: 2 });
+			const replay = await call();
+			expect(replay).toEqual({ value: 2 });
+			expect(replay).not.toBe(second);
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
 		} finally {
 			vi.unstubAllEnvs();
 			reset_http_cache();

@@ -101,6 +101,7 @@ export interface EvalReport {
 }
 
 export function canonical_url(raw: unknown): string | undefined;
+export function canonical_key(raw: unknown): string | undefined;
 export function anchor_hit(
 	raw_url: string,
 	anchors: EvalAnchors,

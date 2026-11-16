@@ -6,6 +6,7 @@ import {
 	it,
 	vi,
 } from 'vitest';
+import { public_error_metadata } from '../../../common/errors.js';
 import { ErrorType } from '../../../common/types.js';
 import { config } from '../../../config/env.js';
 import { FirecrawlExtractProvider } from './index.js';
@@ -131,13 +132,13 @@ describe('FirecrawlExtractProvider', () => {
 		expect(fetch_mock).toHaveBeenCalledTimes(1);
 	});
 
-	it('rejects malformed status as non-retryable', async () => {
+	it('rejects a status that stays malformed, keeping the job id', async () => {
 		const sentinel = 'extract-payload-secret-must-not-leak';
 		fetch_mock
 			.mockResolvedValueOnce(
 				json_response({ success: true, id: 'extract-1' }),
 			)
-			.mockResolvedValueOnce(
+			.mockImplementation(async () =>
 				json_response({
 					status: { private: sentinel },
 				}),
@@ -146,16 +147,124 @@ describe('FirecrawlExtractProvider', () => {
 		const promise = new FirecrawlExtractProvider()
 			.process_content('https://extract.test')
 			.catch((error: unknown) => error);
-		await vi.advanceTimersByTimeAsync(3000);
+		await vi.advanceTimersByTimeAsync(9000);
 		const thrown = await promise;
 
 		expect(thrown).toMatchObject({
 			type: ErrorType.PROVIDER_ERROR,
 			provider: 'firecrawl_extract',
 			message: 'Malformed firecrawl_extract response',
-			details: { retryable: false },
+			details: { retryable: false, job_id: 'extract-1' },
 		});
 		expect(JSON.stringify(thrown)).not.toContain(sentinel);
-		expect(fetch_mock).toHaveBeenCalledTimes(2);
+		// One start, then three status reads before giving up.
+		expect(fetch_mock).toHaveBeenCalledTimes(4);
+	});
+
+	it('keeps polling through a transient status failure', async () => {
+		fetch_mock
+			.mockResolvedValueOnce(
+				json_response({ success: true, id: 'extract-1' }),
+			)
+			.mockResolvedValueOnce(new Response('{}', { status: 500 }))
+			.mockResolvedValueOnce(
+				json_response({ status: 'completed', data: { ok: 1 } }),
+			);
+		const promise = new FirecrawlExtractProvider().process_content(
+			'https://extract.test',
+		);
+		await vi.advanceTimersByTimeAsync(6000);
+		expect((await promise).metadata.structured_data).toEqual({
+			ok: 1,
+		});
+	});
+
+	it('ends after three failed polls and keeps the job id', async () => {
+		fetch_mock
+			.mockResolvedValueOnce(
+				json_response({ success: true, id: 'extract-2' }),
+			)
+			.mockImplementation(
+				async () => new Response('{}', { status: 500 }),
+			);
+		const promise = new FirecrawlExtractProvider()
+			.process_content('https://extract.test')
+			.catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(9000);
+		expect(await promise).toMatchObject({
+			type: ErrorType.PROVIDER_ERROR,
+			details: { status: 500, job_id: 'extract-2', retryable: false },
+		});
+		expect(fetch_mock).toHaveBeenCalledTimes(4);
+	});
+
+	it('reports a failed job with its id', async () => {
+		fetch_mock
+			.mockResolvedValueOnce(
+				json_response({ success: true, id: 'extract-3' }),
+			)
+			.mockResolvedValueOnce(json_response({ status: 'failed' }));
+		const promise = new FirecrawlExtractProvider()
+			.process_content('https://extract.test')
+			.catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(await promise).toMatchObject({
+			message: 'Job failed: failed',
+			details: { job_id: 'extract-3' },
+		});
+	});
+
+	it('polls for the whole budget and says the job may still finish', async () => {
+		const job_id = '12345678-1234-4123-8123-123456789abc';
+		fetch_mock
+			.mockResolvedValueOnce(
+				json_response({ success: true, id: job_id }),
+			)
+			.mockImplementation(async () =>
+				json_response({ status: 'processing' }),
+			);
+		let settled = false;
+		const promise = new FirecrawlExtractProvider()
+			.process_content('https://extract.test')
+			.catch((error: unknown) => error)
+			.finally(() => {
+				settled = true;
+			});
+		await vi.advanceTimersByTimeAsync(50_000);
+		expect(settled).toBe(false);
+		await vi.advanceTimersByTimeAsync(10_000);
+		const thrown = await promise;
+		expect(thrown).toMatchObject({
+			type: ErrorType.PROVIDER_ERROR,
+			message:
+				'Extraction did not finish in time; the job may still finish at the provider but cannot be resumed through this tool',
+			details: {
+				cause: 'timeout',
+				retryable: false,
+				public: true,
+				job_id,
+			},
+		});
+		expect(public_error_metadata(thrown)).toMatchObject({
+			kind: 'timeout',
+			job_id,
+		});
+		expect(fetch_mock.mock.calls.length).toBeGreaterThanOrEqual(20);
+	});
+
+	it('marks a completed extraction without data as no_content', async () => {
+		fetch_mock
+			.mockResolvedValueOnce(
+				json_response({ success: true, id: 'extract-4' }),
+			)
+			.mockResolvedValueOnce(json_response({ status: 'completed' }));
+		const promise = new FirecrawlExtractProvider()
+			.process_content('https://extract.test')
+			.catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(await promise).toMatchObject({
+			type: ErrorType.PROVIDER_ERROR,
+			details: { cause: 'no_content', retryable: false },
+		});
 	});
 });

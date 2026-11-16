@@ -109,6 +109,48 @@ describe('BraveLlmContextProvider', () => {
 		},
 	);
 
+	it.each([
+		{ grounding: { generic: [] } },
+		{ grounding: { generic: [], poi: null, map: [] } },
+		{
+			grounding: {
+				generic: [
+					{
+						url: 'https://example.com',
+						title: 'Blank',
+						snippets: ['  '],
+					},
+				],
+			},
+		},
+	])(
+		'reports grounding with no chunks as no_results: %o',
+		async (body) => {
+			fetch_mock.mockResolvedValue(Response.json(body));
+			await expect(
+				new BraveLlmContextProvider().get_context('query'),
+			).rejects.toMatchObject({
+				type: 'PROVIDER_ERROR',
+				message: 'No context returned for query',
+				details: { retryable: false, cause: 'no_results' },
+			});
+			expect(fetch_mock).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it('keeps a malformed grounding envelope a provider failure', async () => {
+		fetch_mock.mockResolvedValue(Response.json({ grounding: [] }));
+		const error = await new BraveLlmContextProvider()
+			.get_context('query')
+			.catch((failure: unknown) => failure);
+		expect(error).toMatchObject({
+			message: 'Malformed brave_llm_context response',
+		});
+		expect(
+			(error as { details: { cause?: unknown } }).details.cause,
+		).toBeUndefined();
+	});
+
 	it('forwards valid numeric boundary options without changing them', async () => {
 		fetch_mock.mockResolvedValue(
 			new Response(
@@ -231,6 +273,56 @@ describe('BraveLlmContextProvider', () => {
 			'X-Loc-State-Name': 'California',
 			'X-Loc-Country': 'US',
 			'X-Loc-Postal-Code': '94103',
+		});
+	});
+
+	it.each([
+		['loc_city', 'Łódź'],
+		['loc_state_name', 'Île-de-France'],
+		['loc_country', 'U\nS'],
+		['loc_postal_code', '94103\r\nX-Injected: 1'],
+		['loc_state', 'C'.repeat(129)],
+	] as const)(
+		'rejects an unsendable %s before calling Brave',
+		async (field, value) => {
+			// Same header validation real fetch performs; no network.
+			fetch_mock.mockImplementation(async (_url, init) => {
+				new Request('https://localhost.invalid/', init);
+				return Response.json({ grounding: { generic: [] } });
+			});
+			const error = await new BraveLlmContextProvider()
+				.get_context('weather', { [field]: value })
+				.catch((failure: unknown) => failure);
+			expect(error).toMatchObject({
+				type: 'INVALID_INPUT',
+				provider: 'brave_llm_context',
+				message: `${field} must be printable ASCII text of at most 128 characters`,
+				details: { retryable: false, public: true },
+			});
+			expect(fetch_mock).not.toHaveBeenCalled();
+		},
+	);
+
+	it('accepts printable ASCII location text up to 128 characters', async () => {
+		fetch_mock.mockResolvedValue(
+			Response.json({
+				grounding: {
+					generic: [
+						{
+							url: 'https://example.com',
+							snippets: ['Snippet'],
+						},
+					],
+				},
+			}),
+		);
+		await new BraveLlmContextProvider().get_context('weather', {
+			loc_city: 'C'.repeat(128),
+			loc_state_name: "Provence-Alpes-Cote d'Azur",
+		});
+		expect(fetch_mock.mock.calls[0][1].headers).toMatchObject({
+			'X-Loc-City': 'C'.repeat(128),
+			'X-Loc-State-Name': "Provence-Alpes-Cote d'Azur",
 		});
 	});
 

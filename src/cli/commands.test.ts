@@ -22,7 +22,13 @@ import {
 	read_credentials,
 	write_credentials,
 } from '../config/credentials_file.js';
-import { HELP, run_cli, type CliContext } from './commands.js';
+import {
+	effective_settings,
+	HELP,
+	reconcile_inline,
+	run_cli,
+	type CliContext,
+} from './commands.js';
 import { fake_terminal, KEY, request_url } from './test_terminal.js';
 
 const GITHUB_KEY = 'ghp_0123456789abcdefWXYZ';
@@ -73,6 +79,7 @@ const cli = (options: Options = {}) => {
 		terminal,
 		printed,
 		fetcher,
+		ctx,
 		run: (...argv: string[]) => run_cli(argv, ctx),
 	};
 };
@@ -149,6 +156,21 @@ describe('keys commands in scripts', () => {
 		expect(report).toMatch(/spend caps\s+exa:monthly:usd=5/);
 		expect(report).not.toContain(GITHUB_KEY);
 		expect(report).not.toContain(TAVILY_KEY);
+	});
+
+	it('names lines the credentials file skips, by number only', async () => {
+		save(['GITHUB_API_KEY', GITHUB_KEY]);
+		writeFileSync(
+			path,
+			`${readFileSync(path, 'utf8')}pasted-without-a-name\n`,
+		);
+		const { run, printed } = cli();
+		expect(await run('keys', 'list')).toBe(0);
+		const report = printed.join('\n');
+		expect(report).toContain(
+			'  Ignored line(s) 7 of the file: not NAME=value',
+		);
+		expect(report).not.toContain('pasted');
 	});
 
 	it('prints the list when run without a terminal or an action', async () => {
@@ -422,7 +444,154 @@ describe('setup', () => {
 			const text = terminal.text();
 			expect(text).toContain('carries TAVILY_API_KEY inline');
 			expect(text).toContain(`Moved TAVILY_API_KEY into ${path}`);
+			expect(text).toContain(
+				`Cursor: ${config}.bak still holds TAVILY_API_KEY in plain text`,
+			);
+			if (process.platform !== 'win32')
+				expect(statSync(`${config}.bak`).mode & 0o777).toBe(0o600);
 			expect(terminal.raw()).not.toContain(TAVILY_KEY);
+		});
+
+		const OLD_KEY = 'tvly-OLD-0123456789abcd';
+		// Tavily is preselected from the file and its saved key kept,
+		// no caps, Cursor preselected, the write confirmed.
+		const keep_saved_then_write = [
+			KEY.enter,
+			KEY.enter,
+			'n',
+			KEY.enter,
+			KEY.enter,
+		];
+
+		it('asks which value to keep when the inline key differs', async () => {
+			save(['TAVILY_API_KEY', OLD_KEY]);
+			const { run, terminal } = cli({ tty: true });
+			terminal.keys(
+				...keep_saved_then_write,
+				// Use the value from Cursor.
+				KEY.down,
+				KEY.enter,
+			);
+			expect(await run('setup')).toBe(0);
+			expect(read_credentials(path).get('TAVILY_API_KEY')).toBe(
+				TAVILY_KEY,
+			);
+			const text = terminal.text();
+			expect(text).toContain(
+				'TAVILY_API_KEY in Cursor differs from the saved value',
+			);
+			expect(text).toContain(`Moved TAVILY_API_KEY into ${path}`);
+			expect(terminal.raw()).not.toContain(TAVILY_KEY);
+			expect(terminal.raw()).not.toContain(OLD_KEY);
+		});
+
+		it('keeps the saved key on request and says where the inline one went', async () => {
+			save(['TAVILY_API_KEY', OLD_KEY]);
+			const { run, terminal } = cli({ tty: true });
+			terminal.keys(...keep_saved_then_write, KEY.enter);
+			expect(await run('setup')).toBe(0);
+			expect(read_credentials(path).get('TAVILY_API_KEY')).toBe(
+				OLD_KEY,
+			);
+			const text = terminal.text();
+			expect(text).not.toContain('Moved TAVILY_API_KEY');
+			expect(text).toContain(
+				`Cursor: kept the saved TAVILY_API_KEY; the inline value was discarded and remains in ${config}.bak`,
+			);
+			expect(
+				JSON.parse(readFileSync(config, 'utf8')).mcpServers[
+					'mcp-retriever'
+				].env,
+			).toEqual({ RETRIEVER_TOOL_GROUPS: 'search' });
+			expect(terminal.raw()).not.toContain(TAVILY_KEY);
+			expect(terminal.raw()).not.toContain(OLD_KEY);
+		});
+
+		it('warns when an inline control overrides the one just saved', async () => {
+			writeFileSync(
+				config,
+				JSON.stringify({
+					mcpServers: {
+						'mcp-retriever': {
+							...before().mcpServers['mcp-retriever'],
+							env: {
+								TAVILY_API_KEY: TAVILY_KEY,
+								RETRIEVER_SPEND_CAPS: 'tavily:monthly:credits=100000',
+							},
+						},
+					},
+				}),
+			);
+			const { run, terminal } = cli({ tty: true });
+			terminal.keys(
+				KEY.down,
+				KEY.down,
+				KEY.space,
+				KEY.enter,
+				TAVILY_KEY,
+				KEY.enter,
+				// Add caps, accept the suggestion, Cursor, write.
+				KEY.enter,
+				KEY.enter,
+				KEY.enter,
+				KEY.enter,
+			);
+			expect(await run('setup')).toBe(0);
+			expect(read_credentials(path).get('RETRIEVER_SPEND_CAPS')).toBe(
+				'tavily:monthly:credits=1000',
+			);
+			const text = terminal.text();
+			expect(text).toContain(
+				'Cursor: the entry sets RETRIEVER_SPEND_CAPS inline, which overrides the credentials file for this client',
+			);
+			expect(text).not.toContain('credits=100000');
+		});
+
+		it('reports a broken config by position, never by its text', async () => {
+			const broken =
+				'{"mcpServers": {"mcp-retriever": {"env": {"TAVILY_API_KEY": tvly-LEAK-0123456789}}}}';
+			writeFileSync(config, broken);
+			const { run, terminal } = cli({ tty: true });
+			terminal.keys(
+				KEY.down,
+				KEY.space,
+				KEY.enter,
+				GITHUB_KEY,
+				KEY.enter,
+				KEY.enter,
+				KEY.enter,
+			);
+			expect(await run('setup')).toBe(0);
+			const text = terminal.text();
+			expect(text).toContain(
+				'Cursor: config file is not valid JSON; add the entry above by hand',
+			);
+			expect(text).not.toContain('LEAK');
+			expect(text).not.toContain('tvly-');
+			expect(readFileSync(config, 'utf8')).toBe(broken);
+		});
+
+		it('says what was already saved when cancelled while connecting', async () => {
+			const { run, terminal } = cli({ tty: true });
+			terminal.keys(
+				KEY.down,
+				KEY.space,
+				KEY.enter,
+				GITHUB_KEY,
+				KEY.enter,
+				KEY.enter,
+				KEY.ctrl_c,
+			);
+			expect(await run('setup')).toBe(130);
+			expect(terminal.text()).toContain(
+				`Cancelled. The credentials file ${path} was already saved; nothing else was changed.`,
+			);
+			expect(read_credentials(path).get('GITHUB_API_KEY')).toBe(
+				GITHUB_KEY,
+			);
+			expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual(
+				before(),
+			);
 		});
 
 		it('leaves the client and its keys alone when the write is declined', async () => {
@@ -445,6 +614,58 @@ describe('setup', () => {
 				'GITHUB_API_KEY',
 			]);
 		});
+	});
+});
+
+describe('effective_settings', () => {
+	it('resolves every setting a check reads as the server does', () => {
+		const settings = effective_settings(
+			{
+				FIRECRAWL_BASE_URL: 'https://fc.env.example',
+				SEARXNG_URL: '',
+				RETRIEVER_TOOL_GROUPS: '',
+				PATH: '/usr/bin',
+			},
+			new Map([
+				['FIRECRAWL_BASE_URL', 'https://fc.file.example'],
+				['SEARXNG_URL', 'http://127.0.0.1:8080'],
+				['RETRIEVER_TOOL_GROUPS', 'search'],
+			]),
+		);
+		expect([...settings]).toEqual([
+			['FIRECRAWL_BASE_URL', 'https://fc.env.example'],
+			['SEARXNG_URL', 'http://127.0.0.1:8080'],
+			['RETRIEVER_TOOL_GROUPS', ''],
+		]);
+	});
+});
+
+describe('reconcile_inline', () => {
+	it('keeps the saved value without a terminal and moves only new names', async () => {
+		const terminal = fake_terminal({ tty: false });
+		const values = new Map([
+			['TAVILY_API_KEY', 'tvly-saved-0123456789'],
+		]);
+		const outcome = await reconcile_inline(
+			{ ...cli().ctx, io: terminal.io },
+			'Cursor',
+			new Map([
+				['TAVILY_API_KEY', TAVILY_KEY],
+				['GITHUB_API_KEY', GITHUB_KEY],
+				['EXA_API_KEY', 'exa-same-0123456789'],
+			]),
+			values.set('EXA_API_KEY', 'exa-same-0123456789'),
+		);
+		expect(outcome).toEqual({
+			moved: ['GITHUB_API_KEY'],
+			discarded: ['TAVILY_API_KEY'],
+		});
+		expect([...values]).toEqual([
+			['TAVILY_API_KEY', 'tvly-saved-0123456789'],
+			['EXA_API_KEY', 'exa-same-0123456789'],
+			['GITHUB_API_KEY', GITHUB_KEY],
+		]);
+		expect(terminal.raw()).toBe('');
 	});
 });
 

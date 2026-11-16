@@ -86,3 +86,71 @@ describe('Brave media response contract', () => {
 		},
 	);
 });
+
+describe('Brave media parameters', () => {
+	const empty = () =>
+		fetch_mock.mockImplementation(
+			async () => new Response(JSON.stringify({ results: [] })),
+		);
+
+	it.each([
+		[{ type: 'images', offset: 3 }, 'offset'],
+		[{ type: 'images', freshness: 'pd' }, 'freshness'],
+		[{ type: 'images', safesearch: 'moderate' }, 'safesearch'],
+		[{ type: 'videos', safesearch: 'garbage' }, 'safesearch'],
+		[{ type: 'videos', freshness: 'yesterday' }, 'freshness'],
+		[
+			{ type: 'videos', freshness: '2024-02-30to2024-03-01' },
+			'freshness',
+		],
+		[
+			{ type: 'videos', freshness: '2024-03-02to2024-03-01' },
+			'freshness',
+		],
+		[{ type: 'images', country: 'United States' }, 'country'],
+		[{ type: 'videos', country: 'u' }, 'country'],
+	] as const)(
+		'refuses %o before networking',
+		async (options, field) => {
+			empty();
+			await expect(
+				new BraveMediaSearchProvider().search({
+					query: 'cats',
+					...options,
+				}),
+			).rejects.toMatchObject({
+				type: 'INVALID_INPUT',
+				message: expect.stringContaining(field),
+				details: { retryable: false, public: true },
+			});
+			expect(fetch_mock).not.toHaveBeenCalled();
+		},
+	);
+
+	it('sends the values Brave accepts unchanged', async () => {
+		empty();
+		await new BraveMediaSearchProvider().search({
+			query: 'cats',
+			type: 'images',
+			safesearch: 'off',
+			country: 'de',
+		});
+		await new BraveMediaSearchProvider().search({
+			query: 'cats',
+			type: 'videos',
+			offset: 2,
+			safesearch: 'moderate',
+			freshness: '2024-01-01to2024-02-29',
+			country: 'ALL',
+		});
+		const [images, videos] = fetch_mock.mock.calls.map(
+			([target]) => new URL(String(target)).searchParams,
+		);
+		expect(images.get('safesearch')).toBe('off');
+		expect(images.get('country')).toBe('de');
+		expect(videos.get('offset')).toBe('2');
+		expect(videos.get('safesearch')).toBe('moderate');
+		expect(videos.get('freshness')).toBe('2024-01-01to2024-02-29');
+		expect(videos.get('country')).toBe('ALL');
+	});
+});

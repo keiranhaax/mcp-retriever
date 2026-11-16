@@ -65,9 +65,9 @@
 		"test:watch": "vp test watch",
 		"test:smoke": "node scripts/smoke-mcp.mjs",
 		"changeset": "changeset",
-		"version": "changeset version",
+		"version": "changeset version && node scripts/sync-server-json.mjs",
 		"release": "pnpm run build && changeset publish",
-		"sync-server-json": "node -e \"const pkg = require('./package.json'); const server = require('./server.json'); server.version = pkg.version; server.packages[0].version = pkg.version; require('fs').writeFileSync('./server.json', JSON.stringify(server, null, 2));\"",
+		"sync-server-json": "node scripts/sync-server-json.mjs",
 		"publish-mcp": "pnpm run sync-server-json && mcp-publisher publish"
 	},
 	"dependencies": {

@@ -119,8 +119,8 @@ describe('result_read tool', () => {
 				result_id: stored.result_id,
 			});
 			expect(response.isError).toBe(true);
-			expect(response.content[0].text).toContain(
-				'result_read error [INVALID_INPUT]',
+			expect(response.content[0].text).toBe(
+				'result_read error [PROVIDER_ERROR]: Stored result is corrupt or exceeds the logical limit',
 			);
 			expect(response.content[0].text).not.toContain(result_dir);
 		} finally {

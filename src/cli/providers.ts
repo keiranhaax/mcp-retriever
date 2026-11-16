@@ -6,6 +6,8 @@
  * bodies and keys are never echoed.
  */
 
+import { normalize_base_url } from '../config/base_url.js';
+
 export type CheckStatus =
 	| 'ok'
 	| 'invalid'
@@ -243,10 +245,19 @@ export const PROVIDERS: readonly ProviderSpec[] = [
 		signup: 'https://www.firecrawl.dev/app/api-keys',
 		check_cost: 'free',
 		check: async (value, values, fetcher) => {
-			const base = (
-				values.get('FIRECRAWL_BASE_URL') ||
-				'https://api.firecrawl.dev'
-			).replace(/\/+$/, '');
+			// `values` resolves the environment over the file, as the
+			// server does, so a self-hosted key meets its own instance.
+			const configured = values.get('FIRECRAWL_BASE_URL');
+			let base = 'https://api.firecrawl.dev';
+			if (configured)
+				try {
+					base = normalize_base_url(configured);
+				} catch (error) {
+					return {
+						status: 'error',
+						detail: `FIRECRAWL_BASE_URL ${(error as Error).message}`,
+					};
+				}
 			const { result, response } = await probe(
 				fetcher,
 				`${base}/v2/team/credit-usage`,

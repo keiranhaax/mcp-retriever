@@ -559,7 +559,53 @@ describe('ContextHighlightsProvider markdown', () => {
 	});
 
 	it.each([
-		['blank markdown', markdown_page('  ')],
+		['blank', '  '],
+		['empty', ''],
+		['null', null],
+	])(
+		'reports %s markdown on every page as no_content',
+		async (_label, data) => {
+			respond(markdown_page(data));
+			await expect(
+				new ContextHighlightsProvider('markdown').process_content([
+					first,
+					second,
+				]),
+			).rejects.toMatchObject({
+				type: 'PROVIDER_ERROR',
+				provider: 'context_highlights',
+				message: 'No content extracted from URL',
+				details: { retryable: false, cause: 'no_content' },
+			});
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+		},
+	);
+
+	it('keeps a mix of blank and failed pages a provider failure', async () => {
+		respond_by_url({
+			[first]: markdown_page('  '),
+			[second]: page({
+				markdown: {
+					requested: true,
+					success: false,
+					data: null,
+					error_code: 'TIMEOUT',
+				},
+			}),
+		});
+		const error = await new ContextHighlightsProvider('markdown')
+			.process_content([first, second])
+			.catch((failure: unknown) => failure);
+		expect(error).toMatchObject({
+			type: 'PROVIDER_ERROR',
+			message: 'Failed to extract content from all URLs',
+		});
+		expect(
+			(error as { details: { cause?: unknown } }).details.cause,
+		).toBeUndefined();
+	});
+
+	it.each([
 		['non-string markdown', markdown_page(42)],
 		[
 			'failed markdown',

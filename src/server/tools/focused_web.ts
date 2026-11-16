@@ -5,7 +5,10 @@ import { presentation_schema } from '../../common/presentation.js';
 import { input_error } from '../../common/errors.js';
 import { ErrorType, ProviderError } from '../../common/types.js';
 import { validate_processing_urls } from '../../common/validation.js';
-import { define_presented_tool } from './define_tool.js';
+import {
+	define_presented_tool,
+	distinct_urls,
+} from './define_tool.js';
 import { get_extract_provider } from './web_extract.js';
 
 const read_modes = {
@@ -44,6 +47,8 @@ export const register_web_read = (
 			},
 			category: 'processing',
 			provider: (input) => input.provider,
+			// A list costs per page: the estimate is kept per URL.
+			units: (input) => distinct_urls(input.url),
 			schema: v.strictObject({
 				...presentation_schema.entries,
 				provider: v.picklist(available),

@@ -62,6 +62,19 @@ const RESULT_ID_PATTERN =
 const result_error = (message: string) =>
 	new ProviderError(ErrorType.INVALID_INPUT, message, 'result_read');
 
+// The stored file is damaged or changed underneath the read: a local
+// storage failure, not something the caller can fix with other input.
+const stored_result_error = (message: string) =>
+	new ProviderError(
+		ErrorType.PROVIDER_ERROR,
+		message,
+		'result_read',
+		{
+			retryable: false,
+			cause: 'storage',
+		},
+	);
+
 const storage_error = (message: string) =>
 	new ProviderError(
 		ErrorType.PROVIDER_ERROR,
@@ -280,7 +293,7 @@ const decode_result = (fd: number, size: number): Buffer => {
 		// Keep the fs/zlib failure reachable for diagnostics; an EIO or
 		// EBADF is not the same operator problem as a corrupt file.
 		throw with_cause(
-			result_error(
+			stored_result_error(
 				'Stored result is corrupt or exceeds the logical limit',
 			),
 			failure,
@@ -308,7 +321,9 @@ const get_line_index = (
 		checkpoints.push({ position, line, line_start });
 		const count = read(scan, position);
 		if (count === 0)
-			throw result_error('Stored result changed while reading');
+			throw stored_result_error(
+				'Stored result changed while reading',
+			);
 		for (
 			let i = scan.indexOf(10);
 			i >= 0 && i < count;
@@ -355,7 +370,7 @@ const find_line_start = (
 	) {
 		if (++line === target) return checkpoint.position + i + 1;
 	}
-	throw result_error('Stored result changed while reading');
+	throw stored_result_error('Stored result changed while reading');
 };
 
 export const read_result_chunk = (
@@ -414,7 +429,9 @@ export const read_result_chunk = (
 			}
 			decoded = decoded_cache.bytes;
 		} else if (stats.size > MAX_LOGICAL_BYTES) {
-			throw result_error('Stored result exceeds the logical limit');
+			throw stored_result_error(
+				'Stored result exceeds the logical limit',
+			);
 		}
 		const size = decoded?.length ?? stats.size;
 		const read: ReadBytes = decoded

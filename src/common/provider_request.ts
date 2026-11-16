@@ -1,7 +1,10 @@
 import * as v from 'valibot';
 import { handle_provider_error } from './errors.js';
 import { http_json } from './http.js';
-import { was_served_from_cache } from './http_cache.js';
+import {
+	commit_cached_response,
+	was_served_from_cache,
+} from './http_cache.js';
 import { parse_provider_response } from './provider_response.js';
 import { mark_response_cached } from './response_metadata.js';
 import { retry_with_backoff } from './retry.js';
@@ -66,6 +69,8 @@ export const provider_json_request = <
 				const result = await map(
 					parse_provider_response(provider, request.schema, raw),
 				);
+				// Validated and mapped: only now may the body be replayed.
+				commit_cached_response(raw);
 				// A replayed body made no provider call: its usage figures
 				// were already charged and must not be reported again.
 				if (

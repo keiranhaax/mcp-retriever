@@ -150,6 +150,15 @@ export class ContextHighlightsProvider implements ProcessingProvider {
 				),
 			);
 			if (state.failed) throw state.error;
+			// Every page was read and none held any markdown: the read
+			// worked and found nothing, which no retry changes.
+			if (results.every((item) => item.metadata?.no_content === true))
+				throw new ProviderError(
+					ErrorType.PROVIDER_ERROR,
+					'No content extracted from URL',
+					this.name,
+					{ retryable: false, cause: 'no_content' },
+				);
 
 			const result = aggregate_url_results(
 				results,
@@ -268,6 +277,11 @@ export class ContextHighlightsProvider implements ProcessingProvider {
 					content: '',
 					success: false,
 					error: 'No content extracted from URL',
+					// A non-string payload is a malformed answer, not an
+					// empty page.
+					...(output.data == null || typeof output.data === 'string'
+						? { metadata: { no_content: true } }
+						: {}),
 				};
 			return {
 				url,

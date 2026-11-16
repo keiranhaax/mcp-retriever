@@ -152,6 +152,8 @@ export type PublicErrorKind =
 	| 'queue_full'
 	| 'spend_cap'
 	| 'provider_cooldown'
+	| 'no_content'
+	| 'no_results'
 	| 'upstream_failure';
 
 export interface PublicErrorMetadata {
@@ -164,7 +166,10 @@ export interface PublicErrorMetadata {
 	request_id?: string;
 	/** When a reached spending cap next resets, ISO 8601 UTC. */
 	reset_at?: string;
-	/** When a cooling-down provider accepts new work, ISO 8601 UTC. */
+	/**
+	 * When a cooling-down or rate-limited provider accepts new work,
+	 * ISO 8601 UTC.
+	 */
 	retry_at?: string;
 	/** HTTP status that started the cooldown, when the provider sent one. */
 	trigger_status?: number;
@@ -180,6 +185,9 @@ const safe_identifier = (
 	!/[^a-z0-9_-]/i.test(value);
 
 const job_id_schema = v.pipe(v.string(), v.uuid());
+
+const valid_date = (value: unknown): value is Date =>
+	value instanceof Date && Number.isFinite(value.getTime());
 
 // Only bounded identifiers and classifications cross the public boundary.
 // Never infer a kind from arbitrary messages or serialize upstream details.
@@ -229,22 +237,22 @@ export const public_error_metadata = (
 		// This server's own per-provider queue is full; the provider
 		// never saw the request.
 		metadata.kind = 'queue_full';
+	} else if (
+		details?.cause === 'no_content' ||
+		details?.cause === 'no_results'
+	) {
+		// The provider answered and found nothing. Asking again returns
+		// the same nothing, so this is never a retryable failure.
+		metadata.kind = details.cause;
+		metadata.retryable = false;
 	} else if (details?.cause === 'spend_cap') {
 		metadata.kind = 'spend_cap';
-		const reset_time = details.reset_time;
-		if (
-			reset_time instanceof Date &&
-			Number.isFinite(reset_time.getTime())
-		)
-			metadata.reset_at = reset_time.toISOString();
+		if (valid_date(details.reset_time))
+			metadata.reset_at = details.reset_time.toISOString();
 	} else if (details?.cause === 'provider_cooldown') {
 		metadata.kind = 'provider_cooldown';
-		const retry_time = details.retry_time;
-		if (
-			retry_time instanceof Date &&
-			Number.isFinite(retry_time.getTime())
-		)
-			metadata.retry_at = retry_time.toISOString();
+		if (valid_date(details.retry_time))
+			metadata.retry_at = details.retry_time.toISOString();
 		const trigger_status = details.trigger_status;
 		if (
 			typeof trigger_status === 'number' &&
@@ -272,8 +280,10 @@ export const public_error_metadata = (
 					case 401:
 						metadata.kind = 'authentication';
 						break;
+					// A 403 is an entitlement only when the HTTP layer typed
+					// it ENTITLEMENT_REQUIRED; a refused target or request
+					// stays an upstream failure.
 					case 402:
-					case 403:
 						metadata.kind = 'entitlement';
 						break;
 					case 429:
@@ -289,6 +299,11 @@ export const public_error_metadata = (
 				}
 		}
 	}
+	if (
+		metadata.kind === 'rate_limit' &&
+		valid_date(details?.reset_time)
+	)
+		metadata.retry_at = details.reset_time.toISOString();
 
 	const job_id = details?.job_id;
 	if (
@@ -359,6 +374,9 @@ export const local_fetch_error = (reason: LocalFetchFailure) =>
 const safe_messages = new Set([
 	...Object.values(local_fetch_messages),
 	'Cannot retain complete canonical result; no evidence was returned',
+	'Stored result is corrupt or exceeds the logical limit',
+	'Stored result changed while reading',
+	'Stored result exceeds the logical limit',
 	'Invalid API key',
 	'Provider credits exhausted or payment required',
 	'Network request failed',
@@ -367,6 +385,7 @@ const safe_messages = new Set([
 	'Provider response exceeds byte limit',
 	'Aggregate provider response exceeds byte limit',
 	'Provider returned invalid JSON',
+	'Provider redirected the request; redirects are not followed',
 ]);
 
 const safe_validation_messages = new Set([
@@ -404,7 +423,6 @@ const safe_validation_messages = new Set([
 	'Unsupported Firecrawl formats',
 	'A valid job_id is required',
 	'A valid request_id is required',
-	'Tavily status requires request_id only; research requires query only',
 	'Prompt must contain 1 to 10000 characters',
 	'max_credits must be a positive safe integer',
 	'start requires prompt only; status/cancel require job_id only',
@@ -424,6 +442,66 @@ const safe_validation_messages = new Set([
 	'Invalid GitHub search query',
 	'Brave query exceeds API limits (400 characters / 50 words). Shorten the query.',
 ]);
+
+// Fixed failure text thrown at known provider sites. Each entry is a
+// literal in this repository and carries no provider, caller or URL
+// text, so it is more useful than the generic fallback.
+const public_provider_messages = new Set([
+	'Context.dev returned an invalid response shape',
+	'Context.dev reported an application failure',
+	'Provider request budget exhausted',
+	'Failed to extract content from all URLs',
+	'Research task failed',
+	'Mismatched research task ID',
+	'Unknown research task status',
+	'Research completed but no content returned',
+	'No context returned for query',
+	'No content returned from Exa contents',
+	'No data returned from API',
+	'No content extracted after performing actions',
+	'Failed to start agent: no job ID returned',
+	'Agent job did not complete successfully',
+	'Agent cancellation failed',
+	'Invalid crawl continuation URL',
+	'Unsafe crawl continuation URL',
+	'Crawl pagination did not complete',
+	'Crawl pagination failed',
+	'Crawl returned no data',
+	'All crawled pages failed to extract content',
+	'Error starting crawl',
+	'Error starting extraction',
+	'Error mapping website',
+	'Error scraping URL',
+	'Error performing actions',
+	'Search failed',
+	'Job timed out - try again later or with a smaller scope',
+	'No data extracted from URL',
+	'No URLs discovered during mapping',
+	'No content extracted from URL',
+	'Firecrawl returned legacy v1 search data for a v2 request',
+	'No search results returned',
+	'Invalid or unauthorized GitHub API key',
+	'GitHub API error',
+	'No complete content extracted',
+]);
+
+// Firecrawl's validated poll status picklist, never free text.
+const poll_failure_message =
+	/^Job failed: (scraping|processing|completed|failed|cancelled|error)$/;
+
+const is_public_provider_message = (error: ProviderError) =>
+	public_provider_messages.has(error.message) ||
+	poll_failure_message.test(error.message) ||
+	// Templates that interpolate only the throwing provider's own key.
+	(safe_identifier(error.provider, 64) &&
+		(error.message === `${error.provider} API internal error` ||
+			error.message === `Malformed ${error.provider} response`));
+
+// Shown when an empty outcome carries a message nobody allowlisted.
+const empty_outcome_messages = {
+	no_content: 'Provider returned no extractable content',
+	no_results: 'Provider found no results',
+} as const;
 
 export const public_error_message = (
 	error: ProviderError,
@@ -455,14 +533,20 @@ export const public_error_message = (
 				error.details?.public === true
 			)
 				return error.message;
+			const cause: unknown = error.details?.cause;
+			if (cause === 'no_content' || cause === 'no_results')
+				return is_public_provider_message(error)
+					? error.message
+					: empty_outcome_messages[cause];
 			const status = error.details?.status;
-			if (
-				Number.isInteger(status) &&
-				status >= 400 &&
-				status <= 599
-			) {
-				return `Provider rejected the request (HTTP ${status})`;
-			}
+			const http_status =
+				Number.isInteger(status) && status >= 400 && status <= 599
+					? ` (HTTP ${status})`
+					: '';
+			if (is_public_provider_message(error))
+				return error.message + http_status;
+			if (http_status)
+				return `Provider rejected the request${http_status}`;
 			return 'Provider request failed';
 		}
 	}

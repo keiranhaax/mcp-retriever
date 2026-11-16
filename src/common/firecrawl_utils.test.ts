@@ -583,6 +583,195 @@ describe('poll_firecrawl_job', () => {
 		await rejection;
 	});
 
+	describe('with a consecutive failure allowance', () => {
+		const upstream = (status = 500) =>
+			new ProviderError(
+				ErrorType.PROVIDER_ERROR,
+				'firecrawl API internal error',
+				'firecrawl',
+				{ status },
+			);
+		const tolerant = {
+			provider_name: 'firecrawl',
+			status_url: 'https://api.firecrawl.dev/v2/jobs/123',
+			api_key: 'secret-key',
+			job_id: 'job-123',
+			max_attempts: 10,
+			poll_interval: 10,
+			timeout: 5000,
+			max_consecutive_failures: 3,
+		};
+
+		it('polls through 5xx, invalid JSON and malformed bodies', async () => {
+			http_json_mock
+				.mockRejectedValueOnce(upstream(500))
+				.mockRejectedValueOnce(
+					new ProviderError(
+						ErrorType.PROVIDER_ERROR,
+						'Provider returned invalid JSON',
+						'firecrawl',
+						{ status: 200, retryable: false, cause: 'invalid_json' },
+					),
+				)
+				.mockResolvedValueOnce({ status: 'processing' })
+				.mockResolvedValueOnce({ status: { unexpected: true } })
+				.mockResolvedValueOnce({ status: 'completed', data: 1 });
+			const promise = poll_firecrawl_job(
+				tolerant,
+				firecrawl_job_schema,
+			);
+			await vi.advanceTimersByTimeAsync(50);
+			await expect(promise).resolves.toMatchObject({
+				status: 'completed',
+				data: 1,
+			});
+			expect(http_json_mock).toHaveBeenCalledTimes(5);
+		});
+
+		it('ends the wait at the third consecutive failure with the job id', async () => {
+			http_json_mock.mockRejectedValue(upstream(503));
+			const promise = poll_firecrawl_job(
+				tolerant,
+				firecrawl_job_schema,
+			).catch((error: unknown) => error);
+			await vi.advanceTimersByTimeAsync(100);
+			expect(await promise).toMatchObject({
+				type: ErrorType.PROVIDER_ERROR,
+				details: { status: 503, job_id: 'job-123', retryable: false },
+			});
+			expect(http_json_mock).toHaveBeenCalledTimes(3);
+		});
+
+		it('counts only consecutive failures', async () => {
+			http_json_mock
+				.mockRejectedValueOnce(upstream())
+				.mockRejectedValueOnce(upstream())
+				.mockResolvedValueOnce({ status: 'processing' })
+				.mockRejectedValueOnce(upstream())
+				.mockRejectedValueOnce(upstream())
+				.mockResolvedValueOnce({ status: 'completed' });
+			const promise = poll_firecrawl_job(
+				tolerant,
+				firecrawl_job_schema,
+			);
+			await vi.advanceTimersByTimeAsync(60);
+			await expect(promise).resolves.toMatchObject({
+				status: 'completed',
+			});
+		});
+
+		it('ends after repeated timed-out GETs with the job id', async () => {
+			http_json_mock.mockImplementation(() => new Promise(() => {}));
+			const promise = poll_firecrawl_job(
+				{
+					...tolerant,
+					timeout: 20,
+					signal: new AbortController().signal,
+				},
+				firecrawl_job_schema,
+			).catch((error: unknown) => error);
+			await vi.advanceTimersByTimeAsync(200);
+			expect(await promise).toMatchObject({
+				type: ErrorType.PROVIDER_ERROR,
+				details: { job_id: 'job-123', retryable: false },
+			});
+			expect(http_json_mock).toHaveBeenCalledTimes(3);
+		});
+
+		it('does not count rate limits toward the allowance', async () => {
+			const limited = () =>
+				new ProviderError(
+					ErrorType.RATE_LIMIT,
+					'rate limited',
+					'firecrawl',
+					{ status: 429 },
+				);
+			http_json_mock
+				.mockRejectedValueOnce(limited())
+				.mockRejectedValueOnce(limited())
+				.mockRejectedValueOnce(limited())
+				.mockRejectedValueOnce(upstream())
+				.mockResolvedValueOnce({ status: 'completed' });
+			const promise = poll_firecrawl_job(
+				tolerant,
+				firecrawl_job_schema,
+			);
+			await vi.advanceTimersByTimeAsync(60);
+			await expect(promise).resolves.toMatchObject({
+				status: 'completed',
+			});
+		});
+
+		it.each([401, 403, 404])(
+			'still stops at once on HTTP %s and keeps the job id',
+			async (status) => {
+				http_json_mock.mockRejectedValue(
+					new ProviderError(
+						ErrorType.API_ERROR,
+						'permanent',
+						'firecrawl',
+						{ status },
+					),
+				);
+				const promise = poll_firecrawl_job(
+					tolerant,
+					firecrawl_job_schema,
+				).catch((error: unknown) => error);
+				await vi.advanceTimersByTimeAsync(30);
+				expect(await promise).toMatchObject({
+					details: { status, job_id: 'job-123' },
+				});
+				expect(http_json_mock).toHaveBeenCalledTimes(1);
+			},
+		);
+	});
+
+	it('keeps the strict default when no failure allowance is set', async () => {
+		http_json_mock.mockRejectedValue(
+			new ProviderError(
+				ErrorType.PROVIDER_ERROR,
+				'firecrawl API internal error',
+				'firecrawl',
+				{ status: 500 },
+			),
+		);
+		const promise = poll_firecrawl_job(
+			{
+				provider_name: 'firecrawl',
+				status_url: 'https://api.firecrawl.dev/v2/jobs/123',
+				api_key: 'secret-key',
+				max_attempts: 3,
+				poll_interval: 10,
+				timeout: 5000,
+			},
+			firecrawl_job_schema,
+		).catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(30);
+		expect(await promise).toMatchObject({ details: { status: 500 } });
+		expect(http_json_mock).toHaveBeenCalledTimes(1);
+	});
+
+	it('tags a failed job with its id', async () => {
+		http_json_mock.mockResolvedValue({ status: 'failed' });
+		const promise = poll_firecrawl_job(
+			{
+				provider_name: 'firecrawl',
+				status_url: 'https://api.firecrawl.dev/v2/jobs/123',
+				api_key: 'secret-key',
+				job_id: 'job-123',
+				max_attempts: 3,
+				poll_interval: 10,
+				timeout: 5000,
+			},
+			firecrawl_job_schema,
+		).catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(10);
+		expect(await promise).toMatchObject({
+			message: 'Job failed: failed',
+			details: { job_id: 'job-123' },
+		});
+	});
+
 	it('attaches the job id and a non-retryable cause when polls are exhausted', async () => {
 		http_json_mock.mockResolvedValue({
 			success: true,

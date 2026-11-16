@@ -74,10 +74,38 @@ const host_matches = (hostname: string, domain: string) => {
 	);
 };
 
+/**
+ * The query with the domain lists as `site:` and `-site:` terms, the
+ * way Brave receives them: SearXNG engines restrict to a site only when
+ * the query says so. A term the query already has is not repeated, and
+ * a value with spaces, quotes or brackets is left to the local filter.
+ */
+const with_site_terms = (
+	query: string,
+	include: string[],
+	exclude: string[],
+) => {
+	const present = new Set(query.toLowerCase().split(/\s+/));
+	const terms = (prefix: string, domains: string[]) =>
+		domains
+			.map((domain) => `${prefix}${domain.trim()}`)
+			.filter(
+				(term) =>
+					/^-?site:[^\s"()]+$/.test(term) &&
+					!present.has(term.toLowerCase()),
+			);
+	const sites = terms('site:', include);
+	return [
+		query,
+		...(sites.length ? [sites.join(' OR ')] : []),
+		...terms('-site:', exclude),
+	].join(' ');
+};
+
 export class SearxngSearchProvider implements SearchProvider {
 	name = 'searxng';
 	description =
-		'Self-hosted SearXNG metasearch over the engines the instance enables. No usage reporting; domain filters are applied locally after retrieval.';
+		'Self-hosted SearXNG metasearch over the engines the instance enables. No usage reporting; domain filters are sent as site: terms and applied again locally after retrieval.';
 
 	async search(params: BaseSearchParams): Promise<SearchResult[]> {
 		const base_url = searxng_base_url();
@@ -94,13 +122,17 @@ export class SearxngSearchProvider implements SearchProvider {
 				: 10,
 			MAX_RESULTS,
 		);
+		const include = params.include_domains ?? [];
+		const exclude = params.exclude_domains ?? [];
 		const query_params = new URLSearchParams({
-			q: sanitize_query(params.query),
+			q: with_site_terms(
+				sanitize_query(params.query),
+				include,
+				exclude,
+			),
 			format: 'json',
 			pageno: '1',
 		});
-		const include = params.include_domains ?? [];
-		const exclude = params.exclude_domains ?? [];
 		return provider_json_request(
 			this.name,
 			{

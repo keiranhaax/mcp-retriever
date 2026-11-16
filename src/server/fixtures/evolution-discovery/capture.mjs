@@ -1,17 +1,33 @@
-// P0 fixture verification; --p1a/--p1b allow reviewed optional additions.
-// --p1b includes P1A. Phase flags cannot be combined with each other or
-// --update, which refreshes P0 snapshots only.
-// --workflow verifies P1B plus structured output and search_and_read,
-// without changing any historical schema fixture. --focused includes
-// workflow plus the three focused tools, with unchanged historic schemas.
-// Run only in an approved isolated worktree,
-// after building the exact source revision being recorded. No provider calls.
+// Discovery fixture check for a built server (dist/index.js): starts it
+// once per profile with fixture keys and blocked networking, and
+// compares tools/list and the server capabilities with the reviewed
+// fixtures (see discovery_check.mjs). Any unreviewed change to a tool's
+// schema, annotations or description, or to the tool set, fails.
+//
+//   node src/server/fixtures/evolution-discovery/capture.mjs
+//   node src/server/fixtures/evolution-discovery/capture.mjs --update
+//
+// --update rewrites the fixtures from the build (P0 snapshots,
+// since-p0.json and the values of the reviewed phase additions) and
+// formats them; review the diff before committing it. The historical
+// phase flags --p1a, --p1b, --workflow and --focused now run the same
+// full verification and cannot be combined with each other or --update.
+// Run only in an approved isolated worktree, after building the exact
+// source revision being checked. No provider calls.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+	fixture_files,
+	load_fixtures,
+	merge_additions,
+	profiles,
+	snapshot_profile,
+	verify_profile,
+} from './discovery_check.mjs';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 assert(
@@ -57,66 +73,7 @@ assert(
 	!(update && p1b),
 	'P1B verification must not overwrite P0 fixtures',
 );
-// Workflow and focused verification run against the current server, so
-// they also subtract the later reviewed P4 additions.
-const phases =
-	p1b || workflow
-		? ['p1a', 'p1b', ...(workflow ? ['p4'] : [])]
-		: p1a
-			? ['p1a']
-			: [];
-const additions = await Promise.all(
-	phases.map(async (phase) =>
-		JSON.parse(
-			await readFile(
-				new URL(
-					`../evolution-${phase}/schema-additions.json`,
-					import.meta.url,
-				),
-				'utf8',
-			),
-		),
-	),
-);
-if (p1b || workflow) {
-	const delta = additions[1];
-	assert.deepEqual(Object.keys(delta).sort(), [
-		'web_extract',
-		'web_search',
-	]);
-	for (const fields of Object.values(delta))
-		assert.deepEqual(Object.keys(fields).sort(), [
-			'output_budget_bytes',
-			'response_mode',
-		]);
-}
-const keys = [
-	'TAVILY_API_KEY',
-	'BRAVE_API_KEY',
-	'BRAVE_ANSWERS_API_KEY',
-	'EXA_API_KEY',
-	'GITHUB_API_KEY',
-	'YOU_API_KEY',
-	'LINKUP_API_KEY',
-	'FIRECRAWL_API_KEY',
-	'CONTEXT_DEV_API_KEY',
-];
-const profiles = [
-	{ name: 'all-providers', enabled: keys, count: 15, workflow: true },
-	{ name: 'no-providers', enabled: [], count: 1 },
-	{
-		name: 'no-github',
-		enabled: keys.filter((key) => key !== 'GITHUB_API_KEY'),
-		count: 14,
-		workflow: true,
-	},
-	{
-		name: 'tavily-only',
-		enabled: ['TAVILY_API_KEY'],
-		count: 4,
-		workflow: true,
-	},
-];
+
 const deny_network = `
 import net from 'node:net';
 import {syncBuiltinESMExports} from 'node:module';
@@ -126,12 +83,14 @@ net.Socket.prototype.connect = deny;
 syncBuiltinESMExports();
 `;
 
-for (const profile of profiles) {
+/** tools/list and capabilities of the built server for one profile. */
+const capture = async (profile) => {
 	const home = await mkdtemp(join(tmpdir(), 'retriever-p0-schema-'));
 	const env = {
 		PATH: process.env.PATH,
 		HOME: home,
 		RETRIEVER_RESULT_DIR: join(home, 'results'),
+		RETRIEVER_CREDENTIALS_FILE: 'none',
 		NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(deny_network)}`,
 	};
 	for (const key of profile.enabled)
@@ -207,142 +166,12 @@ for (const profile of profiles) {
 			}) + '\n',
 		);
 		const { tools } = await rpc('tools/list', {});
-		const count =
-			profile.count +
-			(workflow && profile.workflow ? 1 : 0) +
-			(focused && profile.workflow
-				? profile.name === 'tavily-only'
-					? 1
-					: 3
-				: 0);
-		assert.equal(tools.length, count);
-		assert.equal(new Set(tools.map((tool) => tool.name)).size, count);
 		assert(!logs.includes('P0_NETWORK_ATTEMPT'));
-		const target = new URL(`${profile.name}.json`, import.meta.url);
-		if (update)
-			await writeFile(
-				target,
-				JSON.stringify(tools, null, '	') + '\n',
-			);
-		else {
-			const legacy = structuredClone(tools);
-			if (focused) {
-				const expected = profile.workflow
-					? profile.name === 'tavily-only'
-						? ['web_read']
-						: ['web_crawl', 'web_map', 'web_read']
-					: [];
-				const added = legacy.filter((tool) =>
-					['web_read', 'web_crawl', 'web_map'].includes(tool.name),
-				);
-				assert.deepEqual(
-					added.map((tool) => tool.name).sort(),
-					expected,
-				);
-				for (const tool of added) {
-					assert.deepEqual(
-						tool.outputSchema,
-						legacy.find((item) => item.name === 'web_extract')
-							.outputSchema,
-					);
-					assert.equal(tool.inputSchema.additionalProperties, false);
-					assert(!Object.hasOwn(tool.inputSchema.properties, 'mode'));
-					assert.deepEqual(
-						tool.inputSchema.required,
-						tool.name === 'web_read' ? ['provider', 'url'] : ['url'],
-					);
-					legacy.splice(legacy.indexOf(tool), 1);
-				}
-			}
-			if (workflow) {
-				const index = legacy.findIndex(
-					(tool) => tool.name === 'search_and_read',
-				);
-				assert.equal(index >= 0, Boolean(profile.workflow));
-				const outputNames = legacy
-					.filter((tool) => tool.outputSchema !== undefined)
-					.map((tool) => tool.name)
-					.sort();
-				assert.deepEqual(
-					outputNames,
-					profile.workflow
-						? ['search_and_read', 'web_extract', 'web_search']
-						: [],
-				);
-				if (index >= 0) {
-					const search = legacy.find(
-						(tool) => tool.name === 'web_search',
-					);
-					const extract = legacy.find(
-						(tool) => tool.name === 'web_extract',
-					);
-					const combined = legacy[index];
-					assert.deepEqual(search.outputSchema, extract.outputSchema);
-					assert.notDeepEqual(
-						combined.outputSchema,
-						search.outputSchema,
-					);
-					for (const tool of [search, extract, combined]) {
-						assert.equal(tool.outputSchema.type, 'object');
-						assert.deepEqual(
-							Object.keys(tool.outputSchema.properties).sort(),
-							['data', 'error', 'ok'],
-						);
-						assert(tool.outputSchema.required.includes('ok'));
-					}
-					assert.deepEqual(
-						combined.inputSchema.properties.search_provider.enum,
-						search.inputSchema.properties.provider.enum,
-					);
-					assert.deepEqual(
-						combined.inputSchema.properties.extract_provider.enum,
-						extract.inputSchema.properties.provider.enum,
-					);
-					assert.deepEqual(combined.inputSchema.required, [
-						'query',
-						'search_provider',
-						'extract_provider',
-					]);
-					assert.equal(
-						combined.inputSchema.additionalProperties,
-						false,
-					);
-					assert(
-						!Object.hasOwn(combined.inputSchema.properties, 'mode'),
-					);
-					delete search.outputSchema;
-					delete extract.outputSchema;
-					legacy.splice(index, 1);
-				}
-			}
-			for (const tool of legacy) {
-				for (const delta of additions) {
-					for (const [field, schema] of Object.entries(
-						delta[tool.name] ?? {},
-					)) {
-						assert.deepEqual(
-							tool.inputSchema.properties[field],
-							schema,
-						);
-						assert(!tool.inputSchema.required.includes(field));
-						delete tool.inputSchema.properties[field];
-					}
-				}
-			}
-			assert.deepEqual(
-				legacy,
-				JSON.parse(await readFile(target, 'utf8')),
-			);
-		}
-		console.log(
-			JSON.stringify({
-				profile: profile.name,
-				tools: tools.map((tool) => tool.name),
-				count: tools.length,
-				protocol: initialized.protocolVersion,
-				network_attempted: false,
-			}),
-		);
+		return {
+			tools,
+			capabilities: initialized.capabilities,
+			protocol: initialized.protocolVersion,
+		};
 	} finally {
 		if (child.exitCode === null) child.kill('SIGTERM');
 		const timer = setTimeout(() => child.kill('SIGKILL'), 2000);
@@ -350,4 +179,62 @@ for (const profile of profiles) {
 		clearTimeout(timer);
 		await rm(home, { recursive: true, force: true });
 	}
+};
+
+const files = fixture_files();
+const fixtures = await load_fixtures(files, {
+	allow_missing_since_p0: update,
+});
+const snapshots = [];
+for (const profile of profiles) {
+	const discovery = await capture(profile);
+	if (update)
+		snapshots.push([
+			profile.name,
+			snapshot_profile(profile.name, discovery, fixtures),
+		]);
+	else verify_profile(profile.name, discovery, fixtures);
+	console.log(
+		JSON.stringify({
+			profile: profile.name,
+			tools: discovery.tools.map((tool) => tool.name),
+			count: discovery.tools.length,
+			protocol: discovery.protocol,
+			network_attempted: false,
+		}),
+	);
+}
+
+if (update) {
+	const additions = merge_additions(fixtures.additions, snapshots);
+	const written = [];
+	const write_json = async (url, value) => {
+		await writeFile(url, JSON.stringify(value, null, '\t') + '\n');
+		written.push(fileURLToPath(url));
+	};
+	for (const [name, snapshot] of snapshots)
+		await write_json(files.p0[name], snapshot.p0);
+	await write_json(
+		files.since_p0,
+		Object.fromEntries(
+			snapshots.map(([name, snapshot]) => [name, snapshot.since_p0]),
+		),
+	);
+	for (const [phase, url] of Object.entries(files.additions))
+		await write_json(url, additions[phase]);
+	// Match the repository formatting so vp check stays clean.
+	const formatted = spawnSync(
+		join(root, 'node_modules/.bin/vp'),
+		['fmt', ...written],
+		{ cwd: root, stdio: ['ignore', 'ignore', 'inherit'] },
+	);
+	if (formatted.status !== 0) {
+		console.error(
+			`Fixtures written but not formatted; run ./node_modules/.bin/vp fmt on: ${written.join(' ')}`,
+		);
+		process.exit(1);
+	}
+	console.error(
+		`Updated ${written.length} fixture files; review git diff before committing.`,
+	);
 }

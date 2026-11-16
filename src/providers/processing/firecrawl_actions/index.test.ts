@@ -149,4 +149,22 @@ describe('FirecrawlActionsProvider', () => {
 		expect(JSON.stringify(thrown)).not.toContain(sentinel);
 		expect(fetch_mock).toHaveBeenCalledTimes(1);
 	});
+
+	it.each([
+		{ label: 'no data', body: { success: true } },
+		{
+			label: 'no content',
+			body: { success: true, data: { metadata: { title: 'x' } } },
+		},
+	])('marks actions with $label as no_content', async ({ body }) => {
+		fetch_mock.mockResolvedValue(json_response(body));
+		await expect(
+			new FirecrawlActionsProvider().process_content(
+				'https://dynamic.test',
+			),
+		).rejects.toMatchObject({
+			type: ErrorType.PROVIDER_ERROR,
+			details: { cause: 'no_content', retryable: false },
+		});
+	});
 });

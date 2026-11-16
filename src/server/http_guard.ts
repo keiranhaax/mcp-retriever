@@ -6,6 +6,7 @@ import {
 	type Server,
 	type ServerResponse,
 } from 'node:http';
+import { createServer as create_tcp_server } from 'node:net';
 
 /**
  * Narrow HTTP security boundary that sits in front of mcp-proxy.
@@ -36,11 +37,21 @@ export interface GuardConfig {
 	api_key: string;
 	max_connections: number;
 	max_inflight_requests: number;
+	/** Open modern `subscriptions/listen` streams, outside the work lane. */
+	max_listen_streams: number;
 	rate_limit_requests: number;
 	rate_limit_window_ms: number;
 	max_body_bytes: number;
 	/** Deadline for receiving the full request body once it starts. */
 	body_read_timeout_ms: number;
+	/** Deadline for a request's headers; the peer is then dropped. */
+	headers_timeout_ms: number;
+	/**
+	 * Idle time after an authenticated response before the guard closes
+	 * the connection. Longer than Caddy's two-minute upstream pool, so
+	 * Caddy never reuses a connection the guard is closing.
+	 */
+	keep_alive_timeout_ms: number;
 	mcp_path: string;
 	ping_path: string;
 	ready_path: string;
@@ -54,11 +65,16 @@ export const default_guard_config = (
 	allowed_hosts: [],
 	api_key: '',
 	max_connections: 256,
-	max_inflight_requests: 64,
+	// The stdio server's RETRIEVER_MAX_INFLIGHT default; see
+	// default_work_limit.
+	max_inflight_requests: 16,
+	max_listen_streams: 4,
 	rate_limit_requests: 600,
 	rate_limit_window_ms: 60_000,
 	max_body_bytes: 4 * 1024 * 1024,
 	body_read_timeout_ms: 30_000,
+	headers_timeout_ms: 15_000,
+	keep_alive_timeout_ms: 125_000,
 	mcp_path: '/mcp',
 	ping_path: '/ping',
 	ready_path: '/ready',
@@ -85,6 +101,90 @@ export const parse_guard_integer = (
 		);
 	}
 	return value;
+};
+
+/**
+ * Default size of the guard's work lane: the number of requests the
+ * stdio server admits (RETRIEVER_MAX_INFLIGHT, default 16, at most
+ * 256). Above it, extra requests would pass the guard only to be
+ * refused downstream with a JSON-RPC "Server busy" error instead of a
+ * 429 with Retry-After.
+ */
+export const default_work_limit = (
+	env: Record<string, string | undefined>,
+): number =>
+	parse_guard_integer(
+		env.RETRIEVER_MAX_INFLIGHT,
+		16,
+		'RETRIEVER_MAX_INFLIGHT',
+		256,
+	);
+
+/** Fails when something already listens on host:port. */
+export const ensure_port_free = (
+	host: string,
+	port: number,
+): Promise<void> =>
+	new Promise((resolve, reject) => {
+		const probe = create_tcp_server();
+		probe.once('error', (error: NodeJS.ErrnoException) =>
+			reject(
+				error.code === 'EADDRINUSE'
+					? new Error(
+							`upstream port ${host}:${port} is already in use; stop the process holding it (an orphaned mcp-proxy?) or set GUARD_UPSTREAM_PORT`,
+						)
+					: error,
+			),
+		);
+		probe.listen({ host, port, exclusive: true }, () =>
+			probe.close(() => resolve()),
+		);
+	});
+
+const probe_status = (
+	host: string,
+	port: number,
+	path: string,
+	timeout_ms: number,
+): Promise<number> =>
+	new Promise((resolve) => {
+		const probe = http_request(
+			{ host, port, path, method: 'GET', agent: false },
+			(res) => {
+				res.resume();
+				resolve(res.statusCode ?? 0);
+			},
+		);
+		probe.setTimeout(timeout_ms, () => probe.destroy());
+		probe.on('error', () => resolve(0));
+		probe.on('close', () => resolve(0));
+		probe.end();
+	});
+
+/**
+ * Polls the proxy's readiness route until it answers 200. A bare TCP
+ * accept is not enough: a foreign or stuck listener accepts too.
+ */
+export const wait_for_ready = async (
+	host: string,
+	port: number,
+	path: string,
+	deadline_ms: number,
+): Promise<void> => {
+	const deadline = Date.now() + deadline_ms;
+	for (;;) {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) break;
+		const status = await probe_status(
+			host,
+			port,
+			path,
+			Math.min(1_000, remaining),
+		);
+		if (status === 200) return;
+		await new Promise((resolve) => setTimeout(resolve, 100));
+	}
+	throw new Error(`upstream did not become ready in time (${path})`);
 };
 
 export type HostCheck =
@@ -293,6 +393,11 @@ const reject = (
 	send_json(res, status, json_rpc_error(null, -32000, message));
 };
 
+const throttle = (res: ServerResponse, seconds: number): void => {
+	res.setHeader('retry-after', String(Math.max(1, seconds)));
+	reject(res, 429, 'Too Many Requests');
+};
+
 const hop_by_hop_headers = [
 	'connection',
 	'keep-alive',
@@ -305,11 +410,34 @@ const hop_by_hop_headers = [
 	'expect',
 ];
 
+/**
+ * Removes hop-by-hop fields from an upstream response, including any its
+ * Connection header names. Only for responses: a client must not be
+ * able to make the guard drop a header (MCP-Protocol-Version, say)
+ * after the guard has checked it.
+ */
+const strip_response_hop_by_hop = (
+	headers: Record<string, string | string[] | undefined>,
+): void => {
+	const connection = headers['connection'];
+	const named = (
+		Array.isArray(connection)
+			? connection.join(',')
+			: (connection ?? '')
+	)
+		.split(',')
+		.map((name) => name.trim().toLowerCase())
+		.filter((name) => name.length > 0);
+	for (const name of [...hop_by_hop_headers, ...named])
+		delete headers[name];
+};
+
 const forward_to_upstream = (
 	config: GuardConfig,
 	req: IncomingMessage,
 	res: ServerResponse,
 	body: Buffer,
+	options: { path?: string; close?: boolean } = {},
 ): void => {
 	const headers: Record<string, string | string[] | undefined> = {
 		...req.headers,
@@ -322,16 +450,20 @@ const forward_to_upstream = (
 		{
 			host: config.upstream_host,
 			port: config.upstream_port,
-			path: req.url,
+			path: options.path ?? req.url,
 			method: req.method,
 			headers,
 		},
 		(upstream_res) => {
+			// The proxy's connection management (Connection, Keep-Alive:
+			// timeout=300, framing) describes the loopback hop only.
 			const response_headers = { ...upstream_res.headers };
+			strip_response_hop_by_hop(response_headers);
 			for (const name of Object.keys(response_headers)) {
 				if (name.startsWith('access-control-'))
 					delete response_headers[name];
 			}
+			if (options.close) response_headers['connection'] = 'close';
 			res.writeHead(upstream_res.statusCode ?? 502, response_headers);
 			upstream_res.pipe(res);
 			upstream_res.on('error', () => {
@@ -383,6 +515,16 @@ const has_api_key = (
 	);
 };
 
+const listen_method = 'subscriptions/listen';
+
+const body_method = (body: Buffer): unknown => {
+	try {
+		return JSON.parse(body.toString('utf8'))?.method;
+	} catch {
+		return undefined;
+	}
+};
+
 const is_cancellation = (body: Buffer): boolean => {
 	if (body.length > 8192) return false;
 	try {
@@ -404,6 +546,8 @@ const handle_request = async (
 	req: IncomingMessage,
 	res: ServerResponse,
 	admit_body: (body: Buffer) => boolean = () => true,
+	/** Only a small cancellation may pass; anything else gets 429. */
+	saturated = false,
 ): Promise<void> => {
 	const host_check = check_host(
 		req.headers.host,
@@ -455,7 +599,13 @@ const handle_request = async (
 			reject(res, 400, 'Bad Request: ping must not include a body');
 			return;
 		}
-		forward_to_upstream(config, req, res, Buffer.alloc(0));
+		// Health probes are unauthenticated: they must not hold an idle
+		// connection slot for the keep-alive window. The proxy matches
+		// these routes exactly, so a query string is not forwarded.
+		forward_to_upstream(config, req, res, Buffer.alloc(0), {
+			path: pathname,
+			close: true,
+		});
 		return;
 	}
 
@@ -479,6 +629,16 @@ const handle_request = async (
 		config.max_body_bytes,
 		config.body_read_timeout_ms,
 	);
+	// While saturated a declared or actual body above the small control
+	// bound, or a slow one, cannot be a cancellation: throttle it rather
+	// than blaming its size or speed.
+	if (
+		saturated &&
+		(read.status === 'too_large' || read.status === 'timeout')
+	) {
+		throttle(res, 1);
+		return;
+	}
 	if (read.status === 'too_large') {
 		reject(res, 413, 'Payload Too Large');
 		return;
@@ -540,18 +700,21 @@ export const create_guard_server = (config: GuardConfig): Server => {
 	let inflight = 0;
 	let control_inflight = 0;
 	let health_inflight = 0;
+	let listen_inflight = 0;
 	let window_started = Date.now();
-	const accepted = { rejected: 0, work: 0, control: 0, health: 0 };
-	const throttle = (res: ServerResponse, seconds: number) => {
-		res.setHeader('retry-after', String(Math.max(1, seconds)));
-		reject(res, 429, 'Too Many Requests');
+	const accepted = {
+		rejected: 0,
+		work: 0,
+		control: 0,
+		health: 0,
+		listen: 0,
 	};
 	const take_rate = (
 		lane: keyof typeof accepted,
 		res: ServerResponse,
 	): boolean => {
 		const limit =
-			lane === 'health' || lane === 'control'
+			lane === 'health' || lane === 'control' || lane === 'listen'
 				? Math.min(120, config.rate_limit_requests)
 				: config.rate_limit_requests;
 		if (accepted[lane] >= limit) {
@@ -569,7 +732,20 @@ export const create_guard_server = (config: GuardConfig): Server => {
 		accepted[lane]++;
 		return true;
 	};
-	const server = createServer((req, res) => {
+	// Tool calls can legitimately stream for minutes, so there is no
+	// total request timeout; headers have their own deadline and slow
+	// bodies are bounded by body_read_timeout_ms. The connection check
+	// runs often enough that a timed-out peer goes close to its deadline.
+	const server_options = {
+		headersTimeout: config.headers_timeout_ms,
+		keepAliveTimeout: config.keep_alive_timeout_ms,
+		requestTimeout: 0,
+		connectionsCheckingInterval: Math.min(
+			1_000,
+			Math.max(50, Math.floor(config.headers_timeout_ms / 4)),
+		),
+	};
+	const server = createServer(server_options, (req, res) => {
 		const now = Date.now();
 		if (now - window_started >= config.rate_limit_window_ms) {
 			window_started = now;
@@ -600,6 +776,7 @@ export const create_guard_server = (config: GuardConfig): Server => {
 			has_api_key(config, req);
 		let request_config = normalized;
 		let admit_body = (_body: Buffer) => true;
+		let saturated = false;
 		if (health) {
 			if (!take_rate('health', res)) return;
 			if (health_inflight >= 4) {
@@ -610,6 +787,26 @@ export const create_guard_server = (config: GuardConfig): Server => {
 			res.once('close', () => health_inflight--);
 		} else if (!authenticated) {
 			if (!take_rate('rejected', res)) return;
+		} else if (req.headers['mcp-method'] === listen_method) {
+			// A listen stream stays open for as long as the client wants
+			// notifications; it must not hold one of the work slots.
+			if (listen_inflight >= config.max_listen_streams) {
+				throttle(res, 1);
+				return;
+			}
+			listen_inflight++;
+			res.once('close', () => listen_inflight--);
+			admit_body = (body) => {
+				if (body_method(body) !== listen_method) {
+					reject(
+						res,
+						400,
+						'Bad Request: Mcp-Method header does not match the request',
+					);
+					return false;
+				}
+				return take_rate('listen', res);
+			};
 		} else {
 			const reserved_control =
 				inflight >= config.max_inflight_requests ||
@@ -619,6 +816,7 @@ export const create_guard_server = (config: GuardConfig): Server => {
 					throttle(res, 1);
 					return;
 				}
+				saturated = true;
 				control_inflight++;
 				res.once('close', () => control_inflight--);
 				request_config = {
@@ -642,7 +840,13 @@ export const create_guard_server = (config: GuardConfig): Server => {
 				return take_rate('work', res);
 			};
 		}
-		handle_request(request_config, req, res, admit_body).catch(() => {
+		handle_request(
+			request_config,
+			req,
+			res,
+			admit_body,
+			saturated,
+		).catch(() => {
 			if (res.headersSent) {
 				res.destroy();
 				return;
@@ -650,15 +854,28 @@ export const create_guard_server = (config: GuardConfig): Server => {
 			reject(res, 500, 'Internal guard error');
 		});
 	});
-	// Tool calls can legitimately stream for minutes; the global
-	// request timeout is disabled and slow senders are bounded by
-	// body_read_timeout_ms instead.
-	server.requestTimeout = 0;
 	server.maxConnections = config.max_connections;
-	server.on('clientError', (_error, socket) => {
+	server.on('clientError', (error: NodeJS.ErrnoException, socket) => {
+		// end() alone only half-closes: a peer that never closes its side
+		// would keep the connection slot forever. Answer only when no
+		// response has started on this socket, then destroy it.
+		const current = (
+			socket as { _httpMessage?: { headersSent?: boolean } | null }
+		)._httpMessage;
+		if (!socket.writable || current?.headersSent) {
+			socket.destroy();
+			return;
+		}
+		const status =
+			error.code === 'ERR_HTTP_REQUEST_TIMEOUT'
+				? '408 Request Timeout'
+				: '400 Bad Request';
 		socket.end(
-			'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n',
+			`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+			() => socket.destroy(),
 		);
+		// The flush callback never runs for a peer that stops reading.
+		setTimeout(() => socket.destroy(), 1_000).unref();
 	});
 	return server;
 };

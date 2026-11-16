@@ -205,4 +205,198 @@ describe('reciprocal rank fusion', () => {
 			source_provider: 'a',
 		});
 	});
+
+	it('merges spellings of one page and reports its canonical address', () => {
+		const fused = fuse_results(
+			[
+				{
+					provider: 'a',
+					results: [
+						hit('a', 'https://e.test/s?q=a%20b&utm_source=x'),
+					],
+				},
+				{
+					provider: 'b',
+					results: [hit('b', 'http://www.e.test/s/?q=a%20b')],
+				},
+				{
+					provider: 'c',
+					results: [hit('c', 'https://E.test/s?q=a%20b#top')],
+				},
+			],
+			{ limit: 5 },
+		);
+		expect(fused.candidates).toBe(1);
+		expect(fused.results).toHaveLength(1);
+		expect(fused.results[0]).toMatchObject({
+			url: 'https://e.test/s?q=a%20b&utm_source=x',
+			canonical_url: 'https://e.test/s?q=a%20b',
+			source_providers: ['a', 'b', 'c'],
+			ranks: { a: 1, b: 1, c: 1 },
+			score: rrf(1, 1, 1),
+		});
+	});
+
+	it('does not let a repeat inside one list advance that list', () => {
+		const fused = fuse_results(
+			[
+				{
+					provider: 'a',
+					results: [
+						hit('a', 'https://e.test/1'),
+						hit('a', 'https://e.test/1#section'),
+						hit('a', 'http://www.e.test/1/'),
+						hit('a', 'https://e.test/2'),
+					],
+				},
+			],
+			{ limit: 10 },
+		);
+		expect(fused.duplicates_removed).toBe(2);
+		expect(
+			fused.results.map(({ url, ranks, score }) => ({
+				url,
+				ranks,
+				score,
+			})),
+		).toEqual([
+			{ url: 'https://e.test/1', ranks: { a: 1 }, score: rrf(1) },
+			{ url: 'https://e.test/2', ranks: { a: 2 }, score: rrf(2) },
+		]);
+	});
+
+	it('replaces placeholder titles and snippets with the first real text in provider order', () => {
+		const url = 'https://e.test/a';
+		const fused = fuse_results(
+			[
+				{
+					provider: 'exa',
+					results: [
+						hit('exa', url, {
+							title: 'Untitled result',
+							snippet: 'No content available',
+						}),
+						hit('exa', 'https://e.test/b', {
+							title: 'https://e.test/b',
+							snippet: '',
+						}),
+						hit('exa', 'https://e.test/c', {
+							title: 'Exa C',
+							snippet: 'exa c text',
+						}),
+					],
+				},
+				{
+					provider: 'context',
+					results: [
+						hit('context', 'https://e.test/b/', {
+							title: 'http://www.e.test/b',
+							snippet: 'No content available',
+						}),
+					],
+				},
+				{
+					provider: 'brave',
+					results: [
+						hit('brave', `${url}?utm_source=br`, {
+							title: 'Brave A',
+							snippet: 'Brave A snippet',
+						}),
+						hit('brave', 'https://e.test/b', {
+							title: 'Brave B',
+							snippet: 'Brave B snippet',
+						}),
+						hit('brave', 'https://e.test/c', {
+							title: 'Brave C',
+							snippet: 'brave c text',
+						}),
+					],
+				},
+			],
+			{ limit: 5 },
+		);
+		const by_url = Object.fromEntries(
+			fused.results.map((item) => [item.canonical_url, item]),
+		);
+		expect(by_url[url]).toMatchObject({
+			title: 'Brave A',
+			snippet: 'Brave A snippet',
+			url,
+			source_provider: 'exa',
+		});
+		expect(by_url['https://e.test/b']).toMatchObject({
+			title: 'Brave B',
+			snippet: 'Brave B snippet',
+		});
+		// Real text from the first provider is kept.
+		expect(by_url['https://e.test/c']).toMatchObject({
+			title: 'Exa C',
+			snippet: 'exa c text',
+		});
+	});
+
+	it('keeps a placeholder only when no provider has real text', () => {
+		const fused = fuse_results(
+			[
+				{
+					provider: 'a',
+					results: [
+						hit('a', 'https://e.test/a', {
+							title: 'https://e.test/a',
+							snippet: '',
+						}),
+					],
+				},
+				{
+					provider: 'b',
+					results: [
+						hit('b', 'https://e.test/a', {
+							title: 'Untitled result',
+							snippet: 'No content available',
+						}),
+					],
+				},
+			],
+			{ limit: 1 },
+		);
+		expect(fused.results[0]).toMatchObject({
+			title: 'https://e.test/a',
+			snippet: '',
+		});
+	});
+
+	it('scores equal rank sets identically so the tie-breakers decide', () => {
+		const filler = (prefix: string, count: number) =>
+			Array.from(
+				{ length: count },
+				(_, index) => `https://e.test/${prefix}${index}`,
+			);
+		const list = (provider: string, urls: string[]) => ({
+			provider,
+			results: urls.map((url) => hit(provider, url)),
+		});
+		const X = 'https://e.test/x';
+		const Y = 'https://e.test/y';
+		// X ranks (1, 7, 2) and Y (2, 1, 7): the same set, whose float
+		// sums differ in the last bit when added in list order.
+		const fused = fuse_results(
+			[
+				list('p1', [X, Y]),
+				list('p2', [Y, ...filler('b', 5), X]),
+				list('p3', [filler('c', 1)[0], X, ...filler('d', 4), Y]),
+			],
+			{ limit: 20 },
+		);
+		const x = fused.results.find((item) => item.url === X)!;
+		const y = fused.results.find((item) => item.url === Y)!;
+		expect(x.ranks).toEqual({ p1: 1, p2: 7, p3: 2 });
+		expect(y.ranks).toEqual({ p1: 2, p2: 1, p3: 7 });
+		expect(x.score).toBe(y.score);
+		// Same providers and best rank, so the first seen comes first.
+		expect(
+			fused.results
+				.map((item) => item.url)
+				.filter((url) => url === X || url === Y),
+		).toEqual([X, Y]);
+	});
 });

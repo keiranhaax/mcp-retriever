@@ -1,8 +1,11 @@
 import {
 	chmodSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readFileSync,
+	readlinkSync,
+	realpathSync,
 	renameSync,
 	statSync,
 	unlinkSync,
@@ -10,7 +13,7 @@ import {
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 /**
  * A private, user-level credentials file written by `mcp-retriever
@@ -36,6 +39,7 @@ export const LOADABLE_SETTINGS = [
 	'FIRECRAWL_AGENT_URL',
 	'SEARXNG_URL',
 	'RETRIEVER_SPEND_CAPS',
+	'RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS',
 	'RETRIEVER_TOOL_GROUPS',
 ] as const;
 
@@ -61,45 +65,169 @@ export const credentials_path = (env: Env = process.env): string => {
 	return join(base, 'mcp-retriever', 'credentials.env');
 };
 
-const unquote = (value: string): string => {
-	const trimmed = value.trim();
-	return trimmed.replace(/^(['"])(.*)\1$/, '$2');
+type Line =
+	| { kind: 'note' }
+	| { kind: 'skipped' }
+	| {
+			kind: 'setting';
+			name: string;
+			value: string;
+			exported: boolean;
+	  };
+
+/**
+ * A quoted value runs to its closing quote and may be followed by a
+ * comment. In an unquoted value, whitespace followed by `#` starts a
+ * comment, as in a shell; a `#` inside a word is kept.
+ */
+const parse_value = (raw: string): string => {
+	const text = raw.trim();
+	const quote = text[0];
+	if (quote === '"' || quote === "'") {
+		const end = text.indexOf(quote, 1);
+		const rest = end > 0 ? text.slice(end + 1).trim() : undefined;
+		if (rest !== undefined && (!rest || rest.startsWith('#')))
+			return text.slice(1, end);
+	}
+	const comment = raw.search(/\s#/);
+	return (comment >= 0 ? raw.slice(0, comment) : raw).trim();
 };
 
-/** Parses `NAME=value` lines; comments, blanks and junk are skipped. */
+const parse_line = (raw: string): Line => {
+	const line = raw.trim();
+	if (!line || line.startsWith('#')) return { kind: 'note' };
+	const match = /^(export\s+)?([^=\s]+)\s*=(.*)$/.exec(line);
+	if (!match || !NAME_PATTERN.test(match[2]))
+		return { kind: 'skipped' };
+	return {
+		kind: 'setting',
+		name: match[2],
+		value: parse_value(match[3]),
+		exported: Boolean(match[1]),
+	};
+};
+
+const split_lines = (text: string) => text.split(/\r?\n/);
+
+/**
+ * Parses `NAME=value` lines, with an optional leading `export`.
+ * Comments, blanks and junk are skipped; an empty value sets nothing.
+ */
 export const parse_credentials = (
 	text: string,
 ): Map<string, string> => {
 	const values = new Map<string, string>();
-	for (const raw of text.split(/\r?\n/)) {
-		const line = raw.trim();
-		if (!line || line.startsWith('#')) continue;
-		const index = line.indexOf('=');
-		if (index <= 0) continue;
-		const name = line.slice(0, index).trim();
-		if (!NAME_PATTERN.test(name)) continue;
-		const value = unquote(line.slice(index + 1));
-		if (value) values.set(name, value);
+	for (const raw of split_lines(text)) {
+		const line = parse_line(raw);
+		if (line.kind === 'setting' && line.value)
+			values.set(line.name, line.value);
 	}
 	return values;
 };
 
-export const serialize_credentials = (
-	values: ReadonlyMap<string, string>,
-): string => {
-	const lines = [...HEADER, ''];
+/** 1-based numbers of the lines that are neither notes nor settings. */
+export const skipped_lines = (text: string): number[] =>
+	split_lines(text).flatMap((raw, index) =>
+		parse_line(raw).kind === 'skipped' ? [index + 1] : [],
+	);
+
+/**
+ * `NAME=value` as written: the value is quoted when reading it bare
+ * would change it (outer spaces, a ` #`, a leading quote).
+ */
+const setting_line = (name: string, value: string): string => {
+	if (parse_value(value) === value) return `${name}=${value}`;
+	if (!value.includes('"')) return `${name}="${value}"`;
+	if (!value.includes("'")) return `${name}='${value}'`;
+	throw new Error(
+		`${name} cannot be written so it reads back intact`,
+	);
+};
+
+const check_values = (values: ReadonlyMap<string, string>) => {
 	for (const [name, value] of values) {
 		if (!NAME_PATTERN.test(name))
 			throw new Error(`Invalid setting name: ${name}`);
 		if (/[\r\n]/.test(value))
 			throw new Error(`${name} must be a single line`);
-		lines.push(`${name}=${value}`);
+		setting_line(name, value);
 	}
+};
+
+export const serialize_credentials = (
+	values: ReadonlyMap<string, string>,
+): string => {
+	check_values(values);
+	const lines = [...HEADER, ''];
+	for (const [name, value] of values)
+		lines.push(setting_line(name, value));
 	return `${lines.join('\n')}\n`;
+};
+
+/**
+ * Rewrites `existing` to hold exactly `values`. Comments, blank and
+ * unparsed lines stay where they are, and so does a setting whose
+ * value did not change. A changed setting is rewritten in place
+ * (still exported if it was), later duplicates of it are dropped so
+ * they cannot shadow it, a removed one is dropped, and new names go
+ * at the end. An empty assignment sets nothing and is kept.
+ */
+export const update_credentials = (
+	existing: string | undefined,
+	values: ReadonlyMap<string, string>,
+): string => {
+	if (!existing?.trim()) return serialize_credentials(values);
+	check_values(values);
+	const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+	const lines = split_lines(existing);
+	if (lines.at(-1) === '') lines.pop();
+	const written = new Set<string>();
+	const output: string[] = [];
+	for (const raw of lines) {
+		const line = parse_line(raw);
+		if (line.kind !== 'setting') {
+			output.push(raw);
+			continue;
+		}
+		const value = values.get(line.name);
+		if (value === undefined) {
+			if (!line.value) output.push(raw);
+			continue;
+		}
+		if (written.has(line.name)) continue;
+		written.add(line.name);
+		output.push(
+			line.value === value
+				? raw
+				: `${line.exported ? 'export ' : ''}${setting_line(line.name, value)}`,
+		);
+	}
+	for (const [name, value] of values)
+		if (!written.has(name)) output.push(setting_line(name, value));
+	return `${output.join(eol)}${eol}`;
 };
 
 export const too_open = (mode: number): boolean =>
 	(mode & 0o077) !== 0;
+
+/**
+ * The file a rewrite of `path` replaces. A symlink (a dotfiles
+ * checkout, say) is written through to its target, so the atomic
+ * rename never turns the link into a regular file.
+ */
+export const write_target = (path: string): string => {
+	try {
+		if (!lstatSync(path).isSymbolicLink()) return path;
+	} catch {
+		return path;
+	}
+	try {
+		return realpathSync(path);
+	} catch {
+		// A dangling link: create the file it points at.
+		return resolve(dirname(path), readlinkSync(path));
+	}
+};
 
 export const read_credentials = (
 	path: string,
@@ -108,27 +236,36 @@ export const read_credentials = (
 	return parse_credentials(readFileSync(path, 'utf8'));
 };
 
-/** Atomic private write: 0700 directory, 0600 file, rename into place. */
+/**
+ * Atomic private write: 0700 directory, 0600 file, rename into
+ * place. Hand edits survive (see `update_credentials`), and a
+ * symlink is written through to its target.
+ */
 export const write_credentials = (
 	path: string,
 	values: ReadonlyMap<string, string>,
 ): void => {
-	const directory = dirname(path);
+	const target = write_target(path);
+	const directory = dirname(target);
 	if (!existsSync(directory)) {
 		mkdirSync(directory, { recursive: true, mode: 0o700 });
 		chmodSync(directory, 0o700);
 	}
+	const text = update_credentials(
+		existsSync(target) ? readFileSync(target, 'utf8') : undefined,
+		values,
+	);
 	const temporary = join(
 		directory,
 		`.credentials.${randomBytes(6).toString('hex')}.tmp`,
 	);
 	try {
-		writeFileSync(temporary, serialize_credentials(values), {
+		writeFileSync(temporary, text, {
 			mode: 0o600,
 			flag: 'wx',
 		});
-		renameSync(temporary, path);
-		chmodSync(path, 0o600);
+		renameSync(temporary, target);
+		chmodSync(target, 0o600);
 	} catch (error) {
 		try {
 			unlinkSync(temporary);
@@ -139,10 +276,23 @@ export const write_credentials = (
 	}
 };
 
+/**
+ * Whether the environment's value of `name` wins over the file. An
+ * empty key is no key, so the file may supply it. An empty
+ * RETRIEVER_* control is a deliberate setting (an empty tool group
+ * list fails closed) and always stands.
+ */
+export const env_wins = (name: string, env: Env): boolean =>
+	name.startsWith('RETRIEVER_')
+		? env[name] !== undefined
+		: Boolean(env[name]);
+
 export interface LoadReport {
 	path: string;
 	loaded: LoadableSetting[];
 	skipped_by_env: LoadableSetting[];
+	/** Line numbers that are not `NAME=value`; present when any. */
+	skipped_lines?: number[];
 	refused?: 'permissions' | 'unreadable';
 }
 
@@ -165,7 +315,7 @@ export const load_credentials_file = (
 	};
 	// A broken file must not stop the server: providers configured
 	// through the environment still work without it.
-	let values: Map<string, string>;
+	let text: string;
 	try {
 		if (
 			process.platform !== 'win32' &&
@@ -177,22 +327,25 @@ export const load_credentials_file = (
 			report.refused = 'permissions';
 			return report;
 		}
-		values = read_credentials(path);
+		text = readFileSync(path, 'utf8');
 	} catch {
 		log(`Ignoring ${path}: it could not be read`);
 		report.refused = 'unreadable';
 		return report;
 	}
+	const values = parse_credentials(text);
+	// Line numbers only: a skipped line may be a pasted key.
+	const skipped = skipped_lines(text);
+	if (skipped.length) {
+		report.skipped_lines = skipped;
+		log(
+			`Ignoring line(s) ${skipped.join(', ')} of ${path}: not NAME=value`,
+		);
+	}
 	for (const name of LOADABLE_SETTINGS) {
 		const value = values.get(name);
 		if (!value) continue;
-		// An empty key is no key, so the file may supply it. An empty
-		// RETRIEVER_* control is a deliberate setting (an empty tool
-		// group list fails closed) and always stands.
-		const set_in_env = name.startsWith('RETRIEVER_')
-			? env[name] !== undefined
-			: Boolean(env[name]);
-		if (set_in_env) {
+		if (env_wins(name, env)) {
 			report.skipped_by_env.push(name);
 			continue;
 		}

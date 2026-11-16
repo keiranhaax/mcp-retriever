@@ -117,3 +117,36 @@ describe('You response contract', () => {
 		);
 	});
 });
+
+describe('You result count', () => {
+	const hit = (prefix: string, index: number) => ({
+		title: `${prefix}${index}`,
+		url: `https://example.com/${prefix}${index}`,
+	});
+	const answer = () =>
+		fetch_mock.mockResolvedValue(
+			Response.json({
+				results: {
+					web: Array.from({ length: 20 }, (_, i) => hit('w', i)),
+					news: Array.from({ length: 20 }, (_, i) => hit('n', i)),
+				},
+			}),
+		);
+
+	it.each([
+		[100, 20],
+		[undefined, 20],
+		[30, 20],
+		[10, 10],
+	])(
+		'returns at most min(%s, 20) results in total',
+		async (limit, max) => {
+			answer();
+			const results = await new YouSearchProvider().search({
+				query: 'q',
+				limit,
+			});
+			expect(results).toHaveLength(max);
+		},
+	);
+});
