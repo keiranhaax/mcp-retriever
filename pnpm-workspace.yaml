@@ -9,21 +9,35 @@ overrides:
   # mcp-proxy -> pipenet pins axios 1.19.0, which carries 12 advisories
   # (7 high, 5 moderate). 1.20.0 is the smallest patched release in major 1.
   'axios@>=1.0.0 <1.20.0': 1.20.0
+  # axios 1.20.0 resolves follow-redirects 1.16.0, which can leak
+  # credential headers on cross-origin redirects (GHSA-8r9p-f939-6h3c,
+  # GHSA-q3jh-wrc6-jgq8, GHSA-mrwp-f3q8-3g9p). 1.16.2 fixes all three.
+  'follow-redirects@<1.16.2': 1.16.2
   'js-yaml@<3.15.2': 3.15.2
   'js-yaml@>=4.0.0 <4.3.2': 4.3.2
-  # vite-plus 0.2.x pins the whole vitest family at 4.1.10; the mocker
-  # advisory (GHSA path traversal via redirect mock) is fixed in 4.1.11
-  # and the packages require matching versions, so move them together.
-  'vitest@4.1.10': 4.1.11
-  '@vitest/browser@4.1.10': 4.1.11
-  '@vitest/browser-preview@4.1.10': 4.1.11
-  '@vitest/expect@4.1.10': 4.1.11
-  '@vitest/mocker@4.1.10': 4.1.11
-  '@vitest/pretty-format@4.1.10': 4.1.11
-  '@vitest/runner@4.1.10': 4.1.11
-  '@vitest/snapshot@4.1.10': 4.1.11
-  '@vitest/spy@4.1.10': 4.1.11
-  '@vitest/utils@4.1.10': 4.1.11
+  # mcp-proxy 6.7.3 accepts ^2.0.0 of the MCP SDK and resolved 2.0.0,
+  # which carries six advisories: request size and validation memory,
+  # cross-client message delivery, bearer audience, and client OAuth and
+  # redirect handling. 2.3.0 fixes all six; 2.3.1 is its only patch
+  # release and adds no behaviour change to these packages.
+  '@modelcontextprotocol/client@>=2.0.0 <2.3.0': 2.3.1
+  '@modelcontextprotocol/server@>=2.0.0 <2.3.0': 2.3.1
+  'source-map-js@<1.2.2': 1.2.2
+  # vite-plus 0.2.x pins the whole vitest family at 4.1.10. The mocker
+  # advisories are fixed in 4.1.11 (GHSA-82fw-gwwq-j7x9, redirect-mock
+  # path traversal) and 4.1.12 (GHSA-qxg6-89mg-rqv8, unauthenticated
+  # mock registration), and the packages require matching versions, so
+  # move them together.
+  'vitest@4.1.10': 4.1.12
+  '@vitest/browser@4.1.10': 4.1.12
+  '@vitest/browser-preview@4.1.10': 4.1.12
+  '@vitest/expect@4.1.10': 4.1.12
+  '@vitest/mocker@4.1.10': 4.1.12
+  '@vitest/pretty-format@4.1.10': 4.1.12
+  '@vitest/runner@4.1.10': 4.1.12
+  '@vitest/snapshot@4.1.10': 4.1.12
+  '@vitest/spy@4.1.10': 4.1.12
+  '@vitest/utils@4.1.10': 4.1.12
   'nanoid@>=3.0.0 <3.3.18': 3.3.18
   'picomatch@<2.3.2': 2.3.2
   'postcss@<8.5.23': 8.5.23

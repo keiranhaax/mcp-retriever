@@ -82,7 +82,7 @@
 		"@changesets/cli": "^2.31.0",
 		"@types/node": "^25.9.4",
 		"vite-plus": "^0.2.0",
-		"vitest": "^4.1.11"
+		"vitest": "^4.1.12"
 	},
 	"bundleDependencies": [
 		"@tmcp/adapter-valibot",

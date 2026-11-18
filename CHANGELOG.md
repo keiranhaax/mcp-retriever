@@ -17,6 +17,13 @@
   since Node 26 does not bundle Corepack. Its build stage installs CA
   certificates, without which Vite+ aborted and the image did not
   build. `engines.node` stays `>=22.0.0`.
+- Move the MCP SDK under the bundled `mcp-proxy` 6.7.3 from 2.0.0 to
+  2.3.1 (`@modelcontextprotocol/client`, `server` and `core`) to clear
+  six advisories in its HTTP server transport and client OAuth
+  handling, and `follow-redirects` from 1.16.0 to 1.16.2, which fixes
+  credential-header leaks on cross-origin redirects. Both ship in the
+  npm package through `bundleDependencies`. Development tooling moves
+  to `vitest` 4.1.12 and `source-map-js` 1.2.2.
 
 ## 0.0.24
 
