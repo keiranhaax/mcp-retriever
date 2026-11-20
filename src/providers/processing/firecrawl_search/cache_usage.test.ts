@@ -96,6 +96,7 @@ describe('Firecrawl search cache use', () => {
 
 	it.each([
 		{ maxAge: 0 },
+		{ maxAge: 1000 },
 		{ zeroDataRetention: true },
 		{ storeInCache: false },
 	])(

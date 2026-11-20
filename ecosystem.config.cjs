@@ -20,6 +20,11 @@ module.exports = {
 			max_restarts: 10,
 			restart_delay: 2000,
 			kill_timeout: 10000,
+			// PM2 compares this with the memory of the process it started:
+			// the guard (start-server.sh execs node), not the proxy and the
+			// stdio server beneath it. The guard's GUARD_MAX_TREE_RSS_MB
+			// watchdog (1024 MiB by default in start-server.sh) covers the
+			// whole tree.
 			max_memory_restart: '512M',
 			error_file: '/home/ubuntu/.pm2/logs/mcp-retriever-error.log',
 			out_file: '/home/ubuntu/.pm2/logs/mcp-retriever-out.log',

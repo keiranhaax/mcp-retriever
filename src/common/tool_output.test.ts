@@ -1,6 +1,11 @@
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
-import { error_metadata_schema, tool_error } from './tool_output.js';
+import {
+	error_metadata_schema,
+	output_schema,
+	tool_error,
+	tool_success,
+} from './tool_output.js';
 import { ErrorType, ProviderError } from './types.js';
 
 describe('tool_error', () => {
@@ -37,4 +42,28 @@ describe('tool_error', () => {
 			).toBe(true);
 		},
 	);
+});
+
+describe('output_schema', () => {
+	const page = {
+		url: 'https://example.test/a',
+		content: 'Page text',
+	};
+	it('accepts a processing result whose raw_contents replace content', () => {
+		const envelope = tool_success({
+			raw_contents: [page],
+			metadata: {},
+			source_provider: 'fixture',
+		});
+		expect(
+			v.safeParse(output_schema, envelope.structuredContent).success,
+		).toBe(true);
+	});
+
+	it('still rejects a processing result without its metadata', () => {
+		const envelope = tool_success({ raw_contents: [page] });
+		expect(
+			v.safeParse(output_schema, envelope.structuredContent).success,
+		).toBe(false);
+	});
 });

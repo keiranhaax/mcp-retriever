@@ -24,14 +24,25 @@ const bounded_integer = (max: number) =>
 	v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(max));
 const timeout_schema = v.optional(bounded_integer(60000), 60000);
 const provider_name = 'context_dev';
-const tool_names = [
-	'context_web_extract',
-	'context_brand_intel',
-	'context_styleguide',
-	'context_classify',
-	'context_transaction_identify',
-	'context_news',
-];
+
+// Bounds no working call exceeds: a URL as long as web_extract takes,
+// a DNS name, and free text well above what the API accepts.
+const bounded_text = (max: number) =>
+	v.pipe(v.string(), v.maxLength(max));
+const url_schema = bounded_text(4096);
+const domain_schema = bounded_text(253);
+const domain_list_schema = v.pipe(
+	v.array(domain_schema),
+	v.maxLength(50),
+);
+const max_age_schema = v.optional(
+	v.pipe(
+		v.number(),
+		v.integer(),
+		v.minValue(0),
+		v.maxValue(Number.MAX_SAFE_INTEGER),
+	),
+);
 
 let enabled = false;
 
@@ -85,6 +96,8 @@ const register_context_web_extract = (
 			annotations: read_only,
 			category: 'processing',
 			provider: provider_name,
+			// A crawl or a search costs more than one page.
+			cost_class: (input) => input.mode,
 			schema: v.object({
 				mode: v.picklist([
 					'markdown',
@@ -96,15 +109,15 @@ const register_context_web_extract = (
 					'map',
 					'web_search',
 				]),
-				url: v.optional(v.string()),
-				domain: v.optional(v.string()),
-				query: v.optional(v.string()),
+				url: v.optional(url_schema),
+				domain: v.optional(domain_schema),
+				query: v.optional(bounded_text(1000)),
 				limit: v.optional(bounded_integer(100), 10),
 				timeoutMS: timeout_schema,
-				maxAgeMs: v.optional(v.number()),
+				maxAgeMs: max_age_schema,
 				scrape_markdown: v.optional(v.boolean()),
-				includeDomains: v.optional(v.array(v.string())),
-				excludeDomains: v.optional(v.array(v.string())),
+				includeDomains: v.optional(domain_list_schema),
+				excludeDomains: v.optional(domain_list_schema),
 				freshness: v.optional(
 					v.picklist([
 						'last_24_hours',
@@ -273,6 +286,11 @@ const register_context_web_extract = (
 						'query is required (1-500 characters)',
 						'context_web_extract',
 					);
+				for (const entry of [
+					...(includeDomains ?? []),
+					...(excludeDomains ?? []),
+				])
+					validate_processing_domain(entry, 'context_web_extract');
 				// Highlights read each page with the markdown settings,
 				// so main_content_only applies even without markdown.
 				const markdown_options =
@@ -330,9 +348,9 @@ const register_context_brand_intel = (
 					'stock_ticker',
 					'simplified_domain',
 				]),
-				value: v.string(),
+				value: bounded_text(500),
 				timeoutMS: timeout_schema,
-				maxAgeMs: v.optional(v.number()),
+				maxAgeMs: max_age_schema,
 			}),
 		},
 		async ({ lookup_type, value, timeoutMS, maxAgeMs }) => {
@@ -379,11 +397,11 @@ const register_context_styleguide = (
 			category: 'processing',
 			provider: provider_name,
 			schema: v.object({
-				domain: v.optional(v.string()),
-				directUrl: v.optional(v.string()),
+				domain: v.optional(domain_schema),
+				directUrl: v.optional(url_schema),
 				include_fonts: v.optional(v.boolean()),
 				timeoutMS: timeout_schema,
-				maxAgeMs: v.optional(v.number()),
+				maxAgeMs: max_age_schema,
 			}),
 		},
 		async ({
@@ -451,8 +469,8 @@ const register_context_classify = (
 			provider: provider_name,
 			schema: v.object({
 				taxonomy: v.picklist(['naics', 'sic', 'eic']),
-				domain: v.optional(v.string()),
-				name: v.optional(v.string()),
+				domain: v.optional(domain_schema),
+				name: v.optional(bounded_text(500)),
 				sic_version: v.optional(
 					v.picklist(['original_sic', 'latest_sec']),
 				),
@@ -536,9 +554,9 @@ const register_context_transaction_identify = (
 			category: 'processing',
 			provider: provider_name,
 			schema: v.object({
-				transaction_info: v.string(),
-				country_gl: v.optional(v.string()),
-				mcc: v.optional(v.string()),
+				transaction_info: bounded_text(1000),
+				country_gl: v.optional(bounded_text(64)),
+				mcc: v.optional(bounded_text(64)),
 				timeoutMS: timeout_schema,
 			}),
 		},
@@ -629,8 +647,8 @@ const register_context_news = (server: McpServer<GenericSchema>) => {
 						v.maxLength(3),
 					),
 				),
-				date_from: v.optional(v.string()),
-				date_to: v.optional(v.string()),
+				date_from: v.optional(bounded_text(64)),
+				date_to: v.optional(bounded_text(64)),
 				sort: v.optional(v.picklist(['relevance', 'newest'])),
 				limit: v.optional(bounded_integer(100), 10),
 				cursor: v.optional(
@@ -682,6 +700,8 @@ const register_context_news = (server: McpServer<GenericSchema>) => {
 				);
 			if (domain?.trim())
 				validate_processing_domain(domain.trim(), 'context_news');
+			for (const entry of source_domain ?? [])
+				validate_processing_domain(entry, 'context_news');
 			if (isin?.trim() && !news_isin.test(isin.trim()))
 				throw new ProviderError(
 					ErrorType.INVALID_INPUT,

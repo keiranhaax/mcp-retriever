@@ -42,8 +42,8 @@
 	},
 	{
 		"name": "web_search",
-		"title": "Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, and You.com as a fast fallback.",
-		"description": "Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, and You.com as a fast fallback.",
+		"title": "Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, Context.dev for results with highlights, and You.com as a fast fallback.",
+		"description": "Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, Context.dev for results with highlights, and You.com as a fast fallback.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -62,7 +62,7 @@
 					"type": "integer",
 					"minimum": 1,
 					"maximum": 100,
-					"description": "Maximum results. Tavily max 20; Brave/You cap at 20; Exa and Context.dev max 100. Defaults are provider-specific."
+					"description": "Maximum results. Tavily max 20 (more is rejected); Brave and You return at most 20, SearXNG at most 50; Exa and Context.dev max 100. Defaults are provider-specific."
 				},
 				"include_domains": {
 					"type": "array",
@@ -185,7 +185,7 @@
 					"type": "integer",
 					"minimum": 1,
 					"maximum": 50,
-					"description": "Maximum number of results (default: 10)"
+					"description": "Maximum sources. Default: every source the provider returns; exa_deep_research asks for 10. tavily_research and brave_answers count the answer as one result."
 				},
 				"output_schema": {
 					"type": "object",
@@ -231,8 +231,8 @@
 	},
 	{
 		"name": "web_extract",
-		"title": "Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts.",
-		"description": "Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts.",
+		"title": "Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts; Context.dev returns highlights or markdown.",
+		"description": "Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts; Context.dev returns highlights or markdown.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {

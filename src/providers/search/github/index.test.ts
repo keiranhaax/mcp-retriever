@@ -192,4 +192,94 @@ describe('GitHubSearchProvider response validation', () => {
 			expect(mock).toHaveBeenCalledTimes(1);
 		},
 	);
+
+	it('accepts null optional text fields', async () => {
+		repos_mock.mockResolvedValue({
+			data: {
+				items: [
+					{
+						full_name: 'a/b',
+						html_url: 'https://github.com/a/b',
+						description: null,
+						stargazers_count: 1,
+						forks_count: 0,
+						pushed_at: null,
+						language: null,
+						score: 1,
+					},
+				],
+			},
+		});
+		code_mock.mockResolvedValue({
+			data: {
+				items: [
+					{
+						name: 'index.ts',
+						path: 'src/index.ts',
+						html_url:
+							'https://github.com/acme/repo/blob/main/src/index.ts',
+						repository: {
+							full_name: 'acme/repo',
+							html_url: 'https://github.com/acme/repo',
+						},
+						text_matches: [{ fragment: null }],
+					},
+				],
+			},
+		});
+		const provider = new GitHubSearchProvider();
+		await expect(
+			provider.search_repositories({ query: 'repo' }),
+		).resolves.toMatchObject([
+			{
+				title: 'a/b',
+				snippet: expect.stringContaining('No description available.'),
+				metadata: { last_push: null, language: null },
+			},
+		]);
+		await expect(
+			provider.search_code({ query: 'code' }),
+		).resolves.toMatchObject([
+			{ snippet: 'No snippet available for src/index.ts' },
+		]);
+	});
+
+	it('keeps the valid items when one item is malformed', async () => {
+		repos_mock.mockResolvedValue({
+			data: {
+				items: [
+					{ full_name: 'broken', stargazers_count: 'many' },
+					{
+						full_name: 'c/d',
+						html_url: 'https://github.com/c/d',
+						description: 'ok',
+						stargazers_count: 1,
+						forks_count: 0,
+						pushed_at: '2024-01-01T00:00:00Z',
+						language: 'TS',
+						score: 1,
+					},
+				],
+			},
+		});
+		const results =
+			await new GitHubSearchProvider().search_repositories({
+				query: 'repo',
+			});
+		expect(results).toHaveLength(1);
+		expect(results[0]).toMatchObject({ title: 'c/d' });
+	});
+
+	it('still rejects a page whose every item is malformed', async () => {
+		users_mock.mockResolvedValue({
+			data: { items: [{ login: 1 }, { html_url: null }] },
+		});
+		await expect(
+			new GitHubSearchProvider().search_users({ query: 'user' }),
+		).rejects.toMatchObject({
+			type: 'PROVIDER_ERROR',
+			message: 'Malformed github response',
+		});
+		expect(users_mock).toHaveBeenCalledTimes(1);
+	});
 });

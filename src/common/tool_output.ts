@@ -69,9 +69,8 @@ const processing_entries = {
 	metadata: metadata_schema,
 	source_provider: v.string(),
 };
-const processing_schema = v.looseObject(processing_entries);
-// Presentation removes content only when raw_contents reconstructs it.
-const canonical_processing_schema = v.looseObject({
+// Every mode removes content only when raw_contents reconstructs it.
+const processing_schema = v.looseObject({
 	...processing_entries,
 	content: v.optional(v.string()),
 });
@@ -120,7 +119,7 @@ const presentation_result_schema = v.looseObject({
 	}),
 	warnings: v.optional(v.array(v.string())),
 	result: v.optional(
-		v.union([search_results_schema, canonical_processing_schema]),
+		v.union([search_results_schema, processing_schema]),
 	),
 	...v.partial(v.object(stored_entries)).entries,
 	read_hint: v.optional(v.string()),

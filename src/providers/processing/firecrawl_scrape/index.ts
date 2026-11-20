@@ -62,24 +62,26 @@ export interface FirecrawlScrapeOptions {
 	removeBase64Images?: boolean;
 }
 
+// Optional strings and arrays accept null: Firecrawl sends null for a
+// format it did not produce, and that alone must not fail a page.
 const firecrawl_scrape_response_schema = v.object({
 	success: v.boolean(),
 	data: v.optional(
 		v.looseObject({
-			markdown: v.optional(v.string()),
-			summary: v.optional(v.string()),
-			html: v.optional(v.string()),
-			rawHtml: v.optional(v.string()),
-			screenshot: v.optional(v.string()),
+			markdown: v.nullish(v.string()),
+			summary: v.nullish(v.string()),
+			html: v.nullish(v.string()),
+			rawHtml: v.nullish(v.string()),
+			screenshot: v.nullish(v.string()),
 			answer: v.nullish(v.string()),
 			highlights: v.nullish(v.string()),
-			links: v.optional(v.array(v.string())),
+			links: v.nullish(v.array(v.string())),
 			metadata: v.optional(v.unknown()),
 			llm_extraction: v.optional(v.unknown()),
 			warning: v.optional(v.unknown()),
 		}),
 	),
-	error: v.optional(v.string()),
+	error: v.nullish(v.string()),
 });
 
 const normalize_options = (
@@ -321,6 +323,15 @@ const local_causes = new Set([
 	'provider_cooldown',
 ]);
 
+/** A response that broke the provider contract: bad JSON or shape. */
+const is_malformed = (error: unknown) => {
+	const details = error_details(error);
+	return (
+		details.cause === 'invalid_json' ||
+		typeof details.issue_count === 'number'
+	);
+};
+
 const is_local_limit = (error: unknown) => {
 	if (!(error instanceof ProviderError)) return false;
 	const cause = error_details(error).cause;
@@ -341,7 +352,9 @@ const stop_warning = (
 			? 'by a provider rate limit'
 			: is_local_limit(error)
 				? 'by a local limit'
-				: 'because the provider refused further requests'
+				: is_malformed(error)
+					? 'because a provider response failed validation'
+					: 'because the provider refused further requests'
 	}: ${unread} of ${total} URLs were not read. Retry the URLs listed in metadata.failed with kind rate_limited or stopped.`;
 
 const failure_kind = (error: unknown): ScrapeFailureKind => {
@@ -364,6 +377,8 @@ interface ScrapeOutcome {
 	item: ProcessedUrlResult;
 	/** Carries this URL's reported credits or its cache-replay flag. */
 	usage?: object;
+	/** Firecrawl reported the page itself with HTTP 404 or 410. */
+	gone?: true;
 	error?: unknown;
 	kind?: ScrapeFailureKind;
 	/** Every later URL would fail the same way; dispatching stops. */
@@ -407,11 +422,18 @@ const all_failed_error = (
 		return outcomes[0].error;
 	if (outcomes.every((outcome) => outcome.kind === 'timeout'))
 		return new DOMException('Operation timed out', 'TimeoutError');
+	const gone_urls = outcomes
+		.filter((outcome) => outcome.gone)
+		.map((outcome) => outcome.item.url);
 	return new ProviderError(
 		ErrorType.PROVIDER_ERROR,
 		'Failed to extract content from all URLs',
 		provider_name,
-		{ retryable: false, cause: 'no_content' },
+		{
+			retryable: false,
+			cause: 'no_content',
+			...(gone_urls.length ? { gone_urls } : {}),
+		},
 	);
 };
 
@@ -463,6 +485,7 @@ export class FirecrawlScrapeProvider implements ProcessingProvider {
 					single_url: string,
 				): Promise<ScrapeOutcome> => {
 					let usage: object | undefined;
+					let gone = false;
 					try {
 						const data = await make_firecrawl_request(
 							this.name,
@@ -501,6 +524,11 @@ export class FirecrawlScrapeProvider implements ProcessingProvider {
 						}
 
 						const document = sanitize_firecrawl_document(data.data);
+						// Firecrawl reads a missing page like any other and
+						// reports its status; a 404/410 is listed as gone,
+						// with or without text, so the opt-in archive
+						// fallback can replace it.
+						gone = is_gone_status(document.metadata?.statusCode);
 						usage = {};
 						if (get_response_metadata(data)?.cached === true) {
 							// The credits were charged when the cache was filled.
@@ -522,7 +550,11 @@ export class FirecrawlScrapeProvider implements ProcessingProvider {
 								ErrorType.PROVIDER_ERROR,
 								'No content extracted from URL',
 								this.name,
-								{ retryable: false, cause: 'no_content' },
+								{
+									retryable: false,
+									cause: 'no_content',
+									...(gone ? { gone_urls: [single_url] } : {}),
+								},
 							);
 						}
 
@@ -541,6 +573,7 @@ export class FirecrawlScrapeProvider implements ProcessingProvider {
 								success: true,
 							},
 							usage,
+							...(gone ? { gone: true as const } : {}),
 						};
 					} catch (error) {
 						throw_if_aborted(get_request_signal());
@@ -565,12 +598,15 @@ export class FirecrawlScrapeProvider implements ProcessingProvider {
 								),
 								stops: true,
 							};
-						return failed_outcome(
-							single_url,
-							failure_kind(error),
-							error,
-							usage,
-						);
+						return {
+							...failed_outcome(
+								single_url,
+								failure_kind(error),
+								error,
+								usage,
+							),
+							...(gone ? { gone: true as const } : {}),
+						};
 					}
 				};
 
@@ -639,18 +675,10 @@ export class FirecrawlScrapeProvider implements ProcessingProvider {
 					urls,
 					extract_depth,
 				);
-				// Firecrawl reads a missing page like any other and reports
-				// its status; a 404/410 body is listed as gone so the opt-in
-				// archive fallback can replace it.
-				const gone_urls = results
-					.filter(
-						(item) =>
-							item.success &&
-							is_gone_status(
-								item.metadata?.document?.metadata?.statusCode,
-							),
-					)
-					.map((item) => item.url);
+				// A gone page is listed whether its body was read or not.
+				const gone_urls = outcomes
+					.filter((outcome) => outcome.gone)
+					.map((outcome) => outcome.item.url);
 				const unread = failed.filter(
 					(entry) =>
 						entry.kind === 'rate_limited' || entry.kind === 'stopped',

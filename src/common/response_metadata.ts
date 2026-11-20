@@ -14,6 +14,16 @@ const response_metadata = new WeakMap<
 	ProviderResponseMetadata
 >();
 
+// Results assembled from parts of which some were replays, failed or
+// reported no usage. Their usage is a real charge but covers only part
+// of the work, so it must not price later calls. Kept apart from the
+// metadata, which clients see.
+const partial_usage = new WeakSet<object>();
+
+/** Its usage covers only some of the parts it was built from. */
+export const usage_is_partial = (result: object): boolean =>
+	partial_usage.has(result);
+
 const is_record = (
 	value: unknown,
 ): value is Record<string, unknown> =>
@@ -124,12 +134,15 @@ export const copy_response_metadata = (
 ): void => {
 	const metadata = response_metadata.get(from);
 	if (metadata) response_metadata.set(to, { ...metadata });
+	if (partial_usage.has(from)) partial_usage.add(to);
 };
 
 /**
  * Metadata for a result assembled from several provider calls: usage
  * is the sum of the real (uncached) calls, the first request id is
- * kept, and the whole is cached only when every part was.
+ * kept, and the whole is cached only when every part was. Unless every
+ * part was a real call that reported usage, the usage is marked
+ * partial (see usage_is_partial).
  */
 export const merge_response_metadata = (
 	target: object,
@@ -140,6 +153,16 @@ export const merge_response_metadata = (
 		.filter((item): item is ProviderResponseMetadata =>
 			Boolean(item),
 		);
+	const replayed =
+		found.length === parts.length &&
+		found.every((item) => item.cached);
+	const partial =
+		!replayed &&
+		(found.length < parts.length ||
+			found.some((item) => item.cached || !item.usage) ||
+			parts.some((part) => partial_usage.has(part)));
+	if (partial) partial_usage.add(target);
+	else partial_usage.delete(target);
 	if (!found.length) return;
 	const merged: ProviderResponseMetadata = {};
 	let credits: number | undefined;
@@ -154,11 +177,7 @@ export const merge_response_metadata = (
 	}
 	if (credits !== undefined) merged.usage = { credits };
 	else if (usd !== undefined) merged.usage = { usd };
-	if (
-		found.length === parts.length &&
-		found.every((item) => item.cached)
-	)
-		merged.cached = true;
+	if (replayed) merged.cached = true;
 	response_metadata.set(target, merged);
 };
 

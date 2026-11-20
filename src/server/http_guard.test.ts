@@ -306,7 +306,9 @@ describe('guard server integration', () => {
 				allowed_hosts: ['limit.test'],
 				api_key: 'guard-test-key',
 				rate_limit_requests: 1,
-				rate_limit_window_ms: 100,
+				// The window opens when the server is created; leave room
+				// for both requests on a loaded host.
+				rate_limit_window_ms: 500,
 				upstream_port: (upstream.address() as AddressInfo).port,
 			}),
 		);
@@ -324,7 +326,7 @@ describe('guard server integration', () => {
 			const throttled = await send(options);
 			expect(throttled.status).toBe(429);
 			expect(throttled.headers['retry-after']).toBe('1');
-			await new Promise((resolve) => setTimeout(resolve, 120));
+			await new Promise((resolve) => setTimeout(resolve, 550));
 			expect((await send(options)).status).toBe(200);
 		} finally {
 			limited.closeAllConnections();

@@ -115,10 +115,12 @@ stdio server, and signals propagate down the chain.
   refused before any body is read.
 - Listen streams: a modern `subscriptions/listen` request (by its
   `Mcp-Method` header) holds one of `GUARD_MAX_LISTEN_STREAMS` (4)
-  slots for as long as the stream is open, never a work slot. A listen
-  header on any other method is refused with 400. The server's tool
-  and resource lists are fixed at startup, so it does not advertise
-  `listChanged` for either.
+  slots for as long as the stream is open, never a work slot. The
+  guard spends the listen rate before it reads the body and reads that
+  body under the control bounds (8 KiB, within 1 s): a larger body
+  gets 413, a slower one 408. A listen header on any other method is
+  refused with 400. The server's tool and resource lists are fixed at
+  startup, so it does not advertise `listChanged` for either.
 - `#2589` guard: a modern envelope without `MCP-Protocol-Version` gets
   400 with JSON-RPC `-32020`; legacy no-envelope requests pass.
 - The candidate authenticates `X-API-Key` in constant time in the
@@ -126,6 +128,10 @@ stdio server, and signals propagate down the chain.
   launcher passes `MCP_API_KEY` to the proxy as `MCP_PROXY_API_KEY` in
   its environment, not on the command line. The existing Caddy
   Bearer-to-key translation is unchanged. Do not log either header.
+  Neither `MCP_API_KEY` nor any `GUARD_*` setting reaches the proxy or
+  the stdio server, and the stdio server removes `MCP_PROXY_API_KEY`
+  (and `MCP_API_KEY`, should it be present) from its environment
+  before any server code loads.
 
 ## Ingress paths
 
@@ -157,6 +163,15 @@ from older source reports its own version even after `package.json`
 changes; `-dirty` marks a build from modified tracked files, and the
 commit is `unknown` without Git (for example in the Docker build).
 
+The launcher takes the GitHub token (`GH_TOKEN`, else `GITHUB_TOKEN`,
+else `GITHUB_API_KEY`) from `/home/ubuntu/copilot-api/.env`, or from
+the file `RETRIEVER_GITHUB_ENV_FILE` names, and no other variable from
+that file. It reads the file once, at start; a rotated token takes
+effect at the next restart. That token wins over a `GITHUB_API_KEY` in
+`.env`. Set `RETRIEVER_GITHUB_ENV_FILE` in the PM2 environment, not in
+`.env`, which is read later. A named file that does not exist stops
+the launcher; the default file is optional.
+
 Before spawning the proxy, the guard fails with
 `guard: upstream port 127.0.0.1:8002 is already in use; ...` when
 something already listens there, typically an orphaned proxy. It then
@@ -184,10 +199,15 @@ drift). The stdio server would otherwise fill unset provider settings
 from the per-user file that `mcp-retriever setup` writes
 (`~/.config/mcp-retriever/credentials.env`), which could enable a
 provider the allowlist left out. Set it to a path only when this
-deployment should read that file.
+deployment should read that file. Like `start-server.sh`, the Docker
+launcher passes `BRAVE_SEARCH_API_KEY` as `BRAVE_API_KEY` when
+`BRAVE_API_KEY` is unset. `docker-compose.yml` keeps the result store
+and the spend ledger in the named volume `retriever-results` at
+`/var/lib/mcp-retriever/results`, and sets `RETRIEVER_RESULT_DIR` to
+that path over any `.env` value.
 
-Candidate controls, all positive integers and passed through the
-launcher allowlist:
+Candidate controls, positive integers unless noted, and passed through
+the launcher allowlist:
 
 - `GUARD_MAX_BODY_BYTES`: 4194304.
 - `GUARD_BODY_READ_TIMEOUT_MS`: 30000.
@@ -196,6 +216,14 @@ launcher allowlist:
 - `GUARD_MAX_LISTEN_STREAMS`: 4.
 - `GUARD_RATE_LIMIT_REQUESTS`: 600.
 - `GUARD_RATE_LIMIT_WINDOW_MS`: 60000.
+- `GUARD_MAX_TREE_RSS_MB`: 1024 from `start-server.sh`; `0` (or unset,
+  when the guard is started by hand) turns it off, and a value that is
+  not a whole number up to 1048576 stops the guard at start. On Linux
+  the guard sums the resident memory of itself, the proxy and the
+  stdio server from `/proc` every 30 s once the proxy is ready. After
+  two consecutive samples above the limit it logs one line, shuts the
+  tree down and exits 1, so PM2 restarts it. PM2's
+  `max_memory_restart` (512M) sees only the guard.
 
 A Brave key pool rotates the key the server receives (`BRAVE_API_KEY`)
 by one position per start: the first of `BRAVE_API_KEYS`,
@@ -243,12 +271,13 @@ git diff --check
 The smoke script starts and tears down its own loopback-only guard,
 proxy, and stdio server using random unused ports, a temporary home
 and result store, fixture credentials, and blocked provider fetches.
-It checks ping, authentication, Host/Origin/routes, both protocol
-eras, 14 tools with all fixture providers enabled, modern discovery,
-resource-template reads, lossless UTF-8 pagination, envelope/header
-mismatch rejection, batch rejection, and invalid-budget rejection. No
-provider job is created. Real configured deployments may expose fewer
-tools; fixture discovery is not a live-provider entitlement test.
+It checks ping, readiness, authentication, Host/Origin/routes, both
+protocol eras, 20 tools with all fixture providers enabled, modern
+discovery, resource-template reads, lossless UTF-8 pagination,
+envelope/header mismatch rejection, batch rejection, and
+invalid-budget rejection. No provider job is created. Real configured
+deployments may expose fewer tools; fixture discovery is not a
+live-provider entitlement test.
 
 The Docker launcher/Compose tests do not require a daemon. Image build
 and real MCPO runtime checks are separate gates and remain unverified
@@ -259,11 +288,16 @@ this check pass:
 docker build --check .
 ```
 
-Read-only production health probes (not deployment authorization):
+Read-only production health probes (not deployment authorization).
+Probe `/ready`: it is the only route that reaches the stdio server,
+and answers 200 with `{"status":"ready"}` when the proxy's ping to the
+server succeeds, otherwise 503 with `{"status":"unavailable"}`.
+`/ping` gets `pong` from the proxy alone, so it shows the guard and
+the proxy are up, not the server.
 
 ```bash
-curl --max-time 10 -fsS http://100.84.79.102:8000/ping
-curl --max-time 10 -fsS https://mcp.keiranh.cloud/retriever/ping
+curl --max-time 10 -fsS http://100.84.79.102:8000/ready
+curl --max-time 10 -fsS https://mcp.keiranh.cloud/retriever/ready
 ```
 
 Before and after isolated checks, compare the exact PM2 process PID,

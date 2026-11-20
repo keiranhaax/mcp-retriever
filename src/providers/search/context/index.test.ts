@@ -6,6 +6,7 @@ import {
 	it,
 	vi,
 } from 'vitest';
+import { reset_http_cache } from '../../../common/http_cache.js';
 import { config } from '../../../config/env.js';
 import { ContextSearchProvider } from './index.js';
 
@@ -301,5 +302,42 @@ describe('ContextSearchProvider', () => {
 			type: 'PROVIDER_ERROR',
 			provider: 'context',
 		});
+	});
+});
+
+describe('ContextSearchProvider cache', () => {
+	beforeEach(() => {
+		fetch_mock.mockReset();
+		vi.stubGlobal('fetch', fetch_mock);
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+		reset_http_cache();
+		config.search.context_dev.api_key = 'context-test-key';
+	});
+
+	afterEach(() => {
+		Object.assign(config.search.context_dev, previous);
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+		reset_http_cache();
+	});
+
+	it('does not replay a partial result list, but replays a complete one', async () => {
+		fetch_mock
+			.mockResolvedValueOnce(
+				Response.json({ results: [hit()], partial: true }),
+			)
+			.mockImplementation(async () =>
+				Response.json({
+					results: [hit(), hit({ url: 'https://example.com/b' })],
+				}),
+			);
+		const provider = new ContextSearchProvider();
+		const search = () => provider.search({ query: 'pricing' });
+		expect(await search()).toHaveLength(1);
+		expect(await search()).toHaveLength(2);
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+		expect(await search()).toHaveLength(2);
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
 	});
 });

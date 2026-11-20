@@ -6,7 +6,11 @@ import {
 	it,
 	vi,
 } from 'vitest';
-import { http_json, safe_endpoint } from './http.js';
+import {
+	http_json,
+	rate_limit_reset_details,
+	safe_endpoint,
+} from './http.js';
 import {
 	commit_cached_response,
 	reset_http_cache,
@@ -23,6 +27,12 @@ import {
 	public_error_metadata,
 } from './errors.js';
 import { is_retryable_error } from './retry.js';
+import {
+	cooldown_settings,
+	get_provider_cooldown,
+	note_provider_failure,
+	reset_provider_cooldowns,
+} from '../server/provider_cooldown.js';
 
 const fetch_mock = vi.fn();
 
@@ -815,4 +825,177 @@ describe('http_json', () => {
 			message: 'API key does not have access to this endpoint',
 		});
 	});
+});
+
+describe('rate_limit_reset_details', () => {
+	const now = Date.UTC(2026, 10, 20, 12, 0, 0);
+	const now_s = now / 1000;
+
+	it.each([
+		['1', null, now + 1000],
+		['1', '0', now + 1000],
+		['0', null, now],
+		['86400', null, now + 86_400_000],
+		[String(now_s + 120), null, (now_s + 120) * 1000],
+		[String(now_s), null, now],
+		// One value per window: the spent windows decide, and the
+		// largest of their resets binds.
+		['1, 1419704', '0, 500', now + 1000],
+		['1, 3600', '0, 0', now + 3_600_000],
+		['60,30', '0,0', now + 60_000],
+		// No window spent: the next reset is the smallest.
+		['1, 3600', '5, 500', now + 1000],
+		['2592000,30', '7,9', now + 30_000],
+	])('reads %s with remaining %s', (value, remaining, expected) => {
+		expect(
+			rate_limit_reset_details(
+				value,
+				remaining,
+				now,
+			).reset_time?.getTime(),
+		).toBe(expected);
+	});
+
+	it.each([
+		// A spent monthly window resets too far ahead to read: no reset
+		// time, so the default cooldown applies, not a 1 s one.
+		['1, 1419704', '1, 0'],
+		['1, 1419704', '0, 0'],
+		// Several windows that cannot be paired with their remaining
+		// counts: nobody can tell which one is spent.
+		['1, 3600', null],
+		['1, 3600', '0'],
+		['1, 3600', '0, 0, 0'],
+		['1, 3600', 'x, 0'],
+		['1, 3600', '0,'],
+	])('ignores %s with remaining %s', (value, remaining) => {
+		expect(rate_limit_reset_details(value, remaining, now)).toEqual(
+			{},
+		);
+	});
+
+	it.each([
+		null,
+		'',
+		'soon',
+		'1.5',
+		'-1',
+		'1,',
+		'1, x',
+		// Too long to be a wait, too small to be an epoch.
+		'500000',
+		// An epoch in the past or more than a day ahead.
+		String(now_s - 100),
+		String(now_s + 2 * 86_400),
+		// Milliseconds since the epoch.
+		String(now),
+		'9'.repeat(40),
+	])('ignores %s', (value) => {
+		expect(rate_limit_reset_details(value, null, now)).toEqual({});
+	});
+});
+
+describe('http_json rate-limit reset headers', () => {
+	beforeEach(() => {
+		vi.stubGlobal('fetch', fetch_mock);
+		fetch_mock.mockReset();
+	});
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	const reset_time_of = async (
+		status: number,
+		headers: Record<string, string>,
+	) => {
+		fetch_mock.mockResolvedValueOnce(
+			new Response('{}', { status, headers }),
+		);
+		const error = await http_json(
+			'test_provider',
+			'https://api.example.com',
+		).catch((failure: unknown) => failure);
+		return (error as { details?: { reset_time?: Date } }).details
+			?.reset_time;
+	};
+
+	it('reads X-RateLimit-Reset from a 429 without Retry-After', async () => {
+		const before = Date.now();
+		const reset_time = await reset_time_of(429, {
+			'x-ratelimit-reset': '1, 1419704',
+			'x-ratelimit-remaining': '0, 1000',
+		});
+		expect(reset_time).toBeInstanceOf(Date);
+		expect(reset_time!.getTime()).toBeGreaterThanOrEqual(
+			before + 1000,
+		);
+		expect(reset_time!.getTime()).toBeLessThanOrEqual(
+			Date.now() + 1000,
+		);
+	});
+
+	it('prefers Retry-After over X-RateLimit-Reset', async () => {
+		const before = Date.now();
+		const reset_time = await reset_time_of(429, {
+			'retry-after': '5',
+			'x-ratelimit-reset': '1',
+		});
+		expect(reset_time!.getTime()).toBeGreaterThanOrEqual(
+			before + 5000,
+		);
+	});
+
+	it('ignores X-RateLimit-Reset on a response that is not a 429', async () => {
+		expect(
+			await reset_time_of(503, { 'x-ratelimit-reset': '1' }),
+		).toBeUndefined();
+	});
+
+	// Brave sends one value per window: per second, then per month.
+	it.each([
+		['the monthly window', '1, 0', undefined],
+		['the per-second window', '0, 900', 1000],
+	])(
+		'cools a Brave 429 for spent %s by the window that binds',
+		async (_window, remaining, reset_ms) => {
+			reset_provider_cooldowns();
+			try {
+				fetch_mock.mockResolvedValueOnce(
+					new Response('{}', {
+						status: 429,
+						headers: {
+							'x-ratelimit-limit': '1, 15000',
+							'x-ratelimit-remaining': remaining,
+							'x-ratelimit-reset': '1, 1419704',
+						},
+					}),
+				);
+				const error = await http_json(
+					'brave',
+					'https://api.search.brave.com/res/v1/web/search',
+				).catch((failure: unknown) => failure);
+				const now = Date.now();
+				note_provider_failure('search', 'brave', error, now);
+				const window_ms =
+					get_provider_cooldown(
+						'search',
+						'brave',
+						now,
+					)!.until.getTime() - now;
+				const reset_time = (
+					error as { details?: { reset_time?: Date } }
+				).details?.reset_time;
+				if (reset_ms === undefined) {
+					expect(reset_time).toBeUndefined();
+					expect(window_ms).toBe(cooldown_settings().default_ms);
+				} else {
+					expect(reset_time).toBeInstanceOf(Date);
+					expect(window_ms).toBeGreaterThan(reset_ms - 100);
+					expect(window_ms).toBeLessThanOrEqual(reset_ms);
+				}
+			} finally {
+				reset_provider_cooldowns();
+			}
+		},
+	);
 });

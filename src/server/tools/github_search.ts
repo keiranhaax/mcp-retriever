@@ -39,7 +39,13 @@ export const register_github_search = (
 			category: 'search',
 			provider: 'github',
 			schema: v.object({
-				query: v.pipe(v.string(), v.description('Search query')),
+				query: v.pipe(
+					v.string(),
+					v.minLength(1),
+					// GitHub allows 256 characters of text plus qualifiers.
+					v.maxLength(4096),
+					v.description('Search query'),
+				),
 				search_type: v.optional(
 					v.pipe(
 						v.picklist(['code', 'repositories', 'users']),

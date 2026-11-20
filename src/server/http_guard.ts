@@ -697,6 +697,13 @@ export const create_guard_server = (config: GuardConfig): Server => {
 			host.toLowerCase(),
 		),
 	};
+	// Cancellations on a saturated work lane and listen requests are
+	// small fixed messages: read them under a small cap and deadline.
+	const control_config: GuardConfig = {
+		...normalized,
+		max_body_bytes: Math.min(config.max_body_bytes, 8192),
+		body_read_timeout_ms: Math.min(config.body_read_timeout_ms, 1000),
+	};
 	let inflight = 0;
 	let control_inflight = 0;
 	let health_inflight = 0;
@@ -789,23 +796,24 @@ export const create_guard_server = (config: GuardConfig): Server => {
 			if (!take_rate('rejected', res)) return;
 		} else if (req.headers['mcp-method'] === listen_method) {
 			// A listen stream stays open for as long as the client wants
-			// notifications; it must not hold one of the work slots.
+			// notifications; it must not hold one of the work slots. The
+			// lane spends its rate before any body is read.
 			if (listen_inflight >= config.max_listen_streams) {
 				throttle(res, 1);
 				return;
 			}
+			if (!take_rate('listen', res)) return;
 			listen_inflight++;
 			res.once('close', () => listen_inflight--);
+			request_config = control_config;
 			admit_body = (body) => {
-				if (body_method(body) !== listen_method) {
-					reject(
-						res,
-						400,
-						'Bad Request: Mcp-Method header does not match the request',
-					);
-					return false;
-				}
-				return take_rate('listen', res);
+				if (body_method(body) === listen_method) return true;
+				reject(
+					res,
+					400,
+					'Bad Request: Mcp-Method header does not match the request',
+				);
+				return false;
 			};
 		} else {
 			const reserved_control =
@@ -819,14 +827,7 @@ export const create_guard_server = (config: GuardConfig): Server => {
 				saturated = true;
 				control_inflight++;
 				res.once('close', () => control_inflight--);
-				request_config = {
-					...normalized,
-					max_body_bytes: Math.min(config.max_body_bytes, 8192),
-					body_read_timeout_ms: Math.min(
-						config.body_read_timeout_ms,
-						1000,
-					),
-				};
+				request_config = control_config;
 			} else {
 				inflight++;
 				res.once('close', () => inflight--);

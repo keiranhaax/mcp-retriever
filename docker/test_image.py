@@ -35,6 +35,14 @@ class ImageTests(unittest.TestCase):
         self.assertIn("mcpo==0.0.20", pins)
         self.assertIn("mcp[cli]==1.29.1", pins)
 
+    def test_image_prepares_the_result_volume_for_the_node_user(self):
+        # A new named volume copies the owner and mode of the image's
+        # directory; without it the node user cannot write the store.
+        dockerfile = (ROOT / "Dockerfile").read_text()
+        line = "RUN install -d -o node -g node -m 0700 /var/lib/mcp-retriever/results"
+        self.assertIn(line, dockerfile)
+        self.assertLess(dockerfile.index(line), dockerfile.index("USER node"))
+
 
 if __name__ == "__main__":
     unittest.main()

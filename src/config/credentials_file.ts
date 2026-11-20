@@ -77,17 +77,21 @@ type Line =
 
 /**
  * A quoted value runs to its closing quote and may be followed by a
- * comment. In an unquoted value, whitespace followed by `#` starts a
- * comment, as in a shell; a `#` inside a word is kept.
+ * comment; without that closing quote, or with anything else after
+ * it, the value is unreadable (undefined) and the line is skipped.
+ * In an unquoted value, whitespace followed by `#` starts a comment,
+ * as in a shell; a `#` inside a word is kept.
  */
-const parse_value = (raw: string): string => {
+const parse_value = (raw: string): string | undefined => {
 	const text = raw.trim();
 	const quote = text[0];
 	if (quote === '"' || quote === "'") {
 		const end = text.indexOf(quote, 1);
-		const rest = end > 0 ? text.slice(end + 1).trim() : undefined;
-		if (rest !== undefined && (!rest || rest.startsWith('#')))
-			return text.slice(1, end);
+		if (end < 0) return undefined;
+		const rest = text.slice(end + 1).trim();
+		return !rest || rest.startsWith('#')
+			? text.slice(1, end)
+			: undefined;
 	}
 	const comment = raw.search(/\s#/);
 	return (comment >= 0 ? raw.slice(0, comment) : raw).trim();
@@ -97,12 +101,13 @@ const parse_line = (raw: string): Line => {
 	const line = raw.trim();
 	if (!line || line.startsWith('#')) return { kind: 'note' };
 	const match = /^(export\s+)?([^=\s]+)\s*=(.*)$/.exec(line);
-	if (!match || !NAME_PATTERN.test(match[2]))
+	const value = match ? parse_value(match[3]) : undefined;
+	if (!match || !NAME_PATTERN.test(match[2]) || value === undefined)
 		return { kind: 'skipped' };
 	return {
 		kind: 'setting',
 		name: match[2],
-		value: parse_value(match[3]),
+		value,
 		exported: Boolean(match[1]),
 	};
 };
@@ -133,7 +138,7 @@ export const skipped_lines = (text: string): number[] =>
 
 /**
  * `NAME=value` as written: the value is quoted when reading it bare
- * would change it (outer spaces, a ` #`, a leading quote).
+ * would change or reject it (outer spaces, a ` #`, a leading quote).
  */
 const setting_line = (name: string, value: string): string => {
 	if (parse_value(value) === value) return `${name}=${value}`;
@@ -296,6 +301,28 @@ export interface LoadReport {
 	refused?: 'permissions' | 'unreadable';
 }
 
+/** A file group or others can read is refused, except on Windows. */
+const refused_for_mode = (path: string): boolean =>
+	process.platform !== 'win32' && too_open(statSync(path).mode);
+
+/**
+ * Why the server will not load the credentials file, judged as
+ * `load_credentials_file` judges it: RETRIEVER_CREDENTIALS_FILE=none
+ * switches it off, and a file group or others can read is refused.
+ * The CLI reports this beside what the file holds.
+ */
+export const credentials_refusal = (
+	env: Env = process.env,
+): 'disabled' | 'permissions' | undefined => {
+	if (env.RETRIEVER_CREDENTIALS_FILE === 'none') return 'disabled';
+	try {
+		if (refused_for_mode(credentials_path(env))) return 'permissions';
+	} catch {
+		// A file that is missing holds nothing to refuse.
+	}
+	return undefined;
+};
+
 /**
  * Fills unset loadable settings in `env` from the credentials file.
  * Set RETRIEVER_CREDENTIALS_FILE=none to disable. Never logs values.
@@ -317,10 +344,7 @@ export const load_credentials_file = (
 	// through the environment still work without it.
 	let text: string;
 	try {
-		if (
-			process.platform !== 'win32' &&
-			too_open(statSync(path).mode)
-		) {
+		if (refused_for_mode(path)) {
 			log(
 				`Ignoring ${path}: readable by other users. Run: chmod 600 "${path}"`,
 			);

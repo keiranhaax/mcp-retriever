@@ -296,7 +296,7 @@ it('compares bundled, per-source and batch primitives on the same offline eviden
 	});
 	const batch_requests = fetch_mock.mock.calls.length;
 	expect(parsed(bundle).sources.map((s: any) => s.content)).toEqual(
-		single_reads.map((r) => parsed(r).content),
+		single_reads.map((r) => parsed(r).raw_contents[0].content),
 	);
 	expect(parsed(bundle).sources.map((s: any) => s.content)).toEqual(
 		parsed(batch_read).raw_contents.map((r: any) => r.content),

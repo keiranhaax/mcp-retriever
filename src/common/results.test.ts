@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { read_result_chunk } from './result_store.js';
 import {
 	aggregate_url_results,
+	canonical_result,
 	handle_large_result,
 } from './results.js';
 import { ErrorType } from './types.js';
@@ -38,7 +39,9 @@ describe('handle_large_result', () => {
 				result_id: string;
 				sections: Array<{ title: string; line: number }>;
 			};
-			expect(raw_reads).toBe(1);
+			// One read for the duplicate check and one for the JSON; the
+			// readable view, which would read it again, is skipped.
+			expect(raw_reads).toBe(2);
 			expect(
 				statSync(join(result_dir, `${pointer.result_id}.omr`)).size,
 			).toBeLessThan(10000);
@@ -148,14 +151,27 @@ describe('handle_large_result', () => {
 			offset = chunk.next_offset;
 			byte_offset = chunk.next_byte_offset ?? 0;
 		}
-		expect(stored.includes(original.content)).toBe(true);
 		const marker = '\nFULL RESULT JSON\n';
 		expect(stored).toContain(marker);
+		// The readable view shows the pages; the distinct content stays
+		// in the canonical JSON.
+		const readable = stored.slice(0, stored.lastIndexOf(marker));
+		expect(readable).toContain('URL: https://example.com\n');
+		expect(readable).toContain('raw-only');
 		expect(
 			JSON.parse(
 				stored.slice(stored.lastIndexOf(marker) + marker.length),
 			),
 		).toEqual(original);
+		// Without raw_contents the multiline content is the readable view.
+		const { raw_contents: _raw_contents, ...content_only } = original;
+		const content_pointer = handle_large_result(
+			content_only,
+			'fixture',
+		) as { result_id: string };
+		expect(
+			read_result_chunk(content_pointer.result_id, 1, 500).content,
+		).toContain('# Rich title\nAuthor: marker-author\nbody line\n');
 	});
 
 	it('bounds inline outlines and header metadata in UTF-8 bytes', () => {
@@ -360,5 +376,168 @@ describe('aggregate_url_results', () => {
 				details: { retryable: false },
 			}),
 		);
+	});
+});
+
+describe('legacy output without the duplicate aggregate', () => {
+	const urls = ['https://example.com/a', 'https://example.com/b'];
+	const line = 'Lorem ipsum dolor sit amet.\n';
+	const page = (index: number, chars: number) =>
+		`Page ${index} marker.\n${line.repeat(Math.ceil(chars / line.length))}`.slice(
+			0,
+			chars,
+		);
+	const pages = (chars: number, count = urls.length) =>
+		aggregate_url_results(
+			urls.slice(0, count).map((url, index) => ({
+				url,
+				content: page(index, chars),
+				success: true,
+			})),
+			'fixture',
+			urls.slice(0, count),
+			'basic',
+		);
+	const read_all = (result_id: string) => {
+		let offset = 1;
+		let byte_offset = 0;
+		let stored = '';
+		for (let step = 0; step < 1000; step++) {
+			const chunk = read_result_chunk(
+				result_id,
+				offset,
+				500,
+				byte_offset,
+			);
+			stored += chunk.content;
+			if (chunk.next_offset === undefined) break;
+			if (chunk.next_byte_offset === undefined) stored += '\n';
+			offset = chunk.next_offset;
+			byte_offset = chunk.next_byte_offset ?? 0;
+		}
+		return stored;
+	};
+	const marker = '\nFULL RESULT JSON\n';
+	const section_titles = [
+		'URL: https://example.test/1',
+		'URL: https://example.test/2',
+		'URL: https://example.test/3',
+		'METADATA',
+		'FULL RESULT JSON',
+	];
+	const stored_pages = (
+		aggregate: (
+			raw_contents: Array<{ url: string; content: string }>,
+		) => string,
+	) => {
+		const raw_contents = [1, 2, 3].map((n) => ({
+			url: `https://example.test/${n}`,
+			content: `PAGE-${n}\n${'line of text\n'.repeat(200)}`,
+		}));
+		const pointer = handle_large_result(
+			{
+				content: aggregate(raw_contents),
+				raw_contents,
+				metadata: { word_count: 1, urls_processed: 3 },
+				source_provider: 'fixture',
+			},
+			'web_read',
+			{ force_storage: true },
+		) as {
+			result_id: string;
+			sections: Array<{ title: string; line: number }>;
+		};
+		const stored = read_all(pointer.result_id);
+		return {
+			titles: pointer.sections.map((section) => section.title),
+			readable: stored.slice(0, stored.lastIndexOf(marker)),
+			json: JSON.parse(
+				stored.slice(stored.lastIndexOf(marker) + marker.length),
+			),
+		};
+	};
+
+	it('drops content that raw_contents rebuilds exactly', () => {
+		const result = pages(4000);
+		const original = JSON.stringify(result);
+		const inline = handle_large_result(result, 'web_extract');
+		expect(inline).not.toHaveProperty('content');
+		expect(inline).toEqual({
+			raw_contents: result.raw_contents,
+			metadata: result.metadata,
+			source_provider: 'fixture',
+		});
+		const text = JSON.stringify(inline, null, 2);
+		expect(text.split('Page 0 marker.').length - 1).toBe(1);
+		expect(text.split('Page 1 marker.').length - 1).toBe(1);
+		// The caller's object is not changed.
+		expect(JSON.stringify(result)).toBe(original);
+	});
+
+	it('keeps a content field that raw_contents does not rebuild', () => {
+		const result = {
+			content: 'Distinct summary',
+			raw_contents: [{ url: urls[0], content: 'Page text' }],
+			metadata: {},
+			source_provider: 'fixture',
+		};
+		expect(handle_large_result(result, 'fixture')).toBe(result);
+		expect(canonical_result(result)).toBe(result);
+	});
+
+	it('keeps a page inline when only its duplicate went over the limit', () => {
+		// About 53 KB of escaped text once, twice that with the duplicate.
+		const result = pages(50000, 1);
+		const inline = handle_large_result(result, 'web_extract');
+		expect(inline).not.toHaveProperty('result_id');
+		expect(inline).not.toHaveProperty('content');
+	});
+
+	it('writes one URL section per page of a stored multi-URL result', () => {
+		const pointer = stored_pages((raw_contents) =>
+			raw_contents.map((item) => item.content).join('\n\n'),
+		);
+		expect(pointer.titles).toEqual(section_titles);
+		for (const n of [1, 2, 3])
+			expect(pointer.readable.split(`PAGE-${n}\n`).length - 1).toBe(
+				1,
+			);
+	});
+
+	it('keeps a reformatted aggregate out of the readable view', () => {
+		// Like Exa contents: every page again, under its own heading.
+		const formatted = (
+			raw_contents: Array<{ url: string; content: string }>,
+		) =>
+			raw_contents
+				.map((item) => `## ${item.url}\n\n${item.content}\n\n---\n\n`)
+				.join('');
+		const pointer = stored_pages(formatted);
+		expect(pointer.titles).toEqual(section_titles);
+		for (const n of [1, 2, 3])
+			expect(pointer.readable.split(`PAGE-${n}\n`).length - 1).toBe(
+				1,
+			);
+		expect(pointer.json.content).toBe(
+			formatted(pointer.json.raw_contents),
+		);
+	});
+
+	it('stores the complete canonical JSON when the text block is too large', () => {
+		const result = pages(90000, 1);
+		const pointer = handle_large_result(result, 'web_extract') as {
+			result_id: string;
+		};
+		expect(pointer.result_id).toEqual(expect.any(String));
+		const stored = read_all(pointer.result_id);
+		const json = JSON.parse(
+			stored.slice(stored.lastIndexOf(marker) + marker.length),
+		);
+		expect(json).toEqual(canonical_result(result));
+		expect(
+			json.raw_contents
+				.map((item: { content: string }) => item.content)
+				.join('\n\n'),
+		).toBe(result.content);
 	});
 });

@@ -6,6 +6,7 @@ import {
 	it,
 	vi,
 } from 'vitest';
+import { reset_http_cache } from '../../../common/http_cache.js';
 import { run_with_request_context } from '../../../common/request_context.js';
 import { config } from '../../../config/env.js';
 import { ContextHighlightsProvider } from './index.js';
@@ -461,6 +462,100 @@ describe('ContextHighlightsProvider highlights', () => {
 	});
 
 	it.each([
+		[400, { error: 'bad url' }],
+		[403, { message: 'Target site blocks scraping' }],
+		[404, { message: 'Page not found' }],
+		[422, { message: 'Unsupported content type' }],
+	])(
+		'fails only the URL an HTTP %s refused and keeps the other pages',
+		async (status, body) => {
+			const third = 'https://example.com/c';
+			fetch_mock.mockImplementation(async (_target, init) => {
+				const { url } = JSON.parse(init.body);
+				return url === second
+					? new Response(JSON.stringify(body), { status })
+					: new Response(JSON.stringify(page({ url })), {
+							status: 200,
+						});
+			});
+			const result =
+				await new ContextHighlightsProvider().process_content(
+					[first, second, third],
+					'basic',
+					{ query: 'refused' },
+				);
+
+			expect(fetch_mock).toHaveBeenCalledTimes(3);
+			expect(result.metadata.failed_urls).toEqual([second]);
+			expect(result.metadata.failures).toEqual([{ url: second }]);
+			expect(result.raw_contents?.map((item) => item.url)).toEqual([
+				first,
+				third,
+			]);
+		},
+	);
+
+	it('keeps the HTTP 400 when it refused every URL', async () => {
+		fetch_mock.mockImplementation(
+			async () =>
+				new Response(JSON.stringify({ error: 'bad url' }), {
+					status: 400,
+				}),
+		);
+		await expect(
+			new ContextHighlightsProvider().process_content(
+				[first, second],
+				'basic',
+				{ query: 'refused' },
+			),
+		).rejects.toMatchObject({
+			message: 'Provider rejected the request (HTTP 400)',
+			details: { status: 400 },
+		});
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		[401, {}, { message: 'Invalid API key' }],
+		[
+			402,
+			{},
+			{ message: 'Provider credits exhausted or payment required' },
+		],
+		[429, {}, { type: 'RATE_LIMIT' }],
+		[
+			403,
+			{ message: 'Upgrade your subscription to use this endpoint' },
+			{ type: 'ENTITLEMENT_REQUIRED' },
+		],
+	])(
+		'stops the batch on HTTP %s for any URL',
+		async (status, body, expected) => {
+			const urls = Array.from(
+				{ length: 9 },
+				(_, index) => `https://example.com/${index}`,
+			);
+			fetch_mock.mockImplementation(async (_target, init) => {
+				const { url } = JSON.parse(init.body);
+				return url === urls[0]
+					? new Response(JSON.stringify(body), { status })
+					: new Response(JSON.stringify(page({ url })), {
+							status: 200,
+						});
+			});
+			await expect(
+				new ContextHighlightsProvider().process_content(
+					urls,
+					'basic',
+					{ query: 'stop' },
+				),
+			).rejects.toMatchObject(expected);
+			// In-flight reads finish; no new one starts after the refusal.
+			expect(fetch_mock.mock.calls.length).toBeLessThan(urls.length);
+		},
+	);
+
+	it.each([
 		[401, 'Invalid API key'],
 		[402, 'Provider credits exhausted or payment required'],
 	])(
@@ -648,4 +743,81 @@ describe('ContextHighlightsProvider markdown', () => {
 		).rejects.toMatchObject({ type: 'INVALID_INPUT' });
 		expect(fetch_mock).not.toHaveBeenCalled();
 	});
+});
+
+describe('ContextHighlightsProvider cache', () => {
+	beforeEach(() => {
+		fetch_mock.mockReset();
+		vi.stubGlobal('fetch', fetch_mock);
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+		reset_http_cache();
+		config.processing.context_highlights.api_key = 'context-test-key';
+	});
+
+	afterEach(() => {
+		Object.assign(config.processing.context_highlights, previous);
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+		reset_http_cache();
+	});
+
+	const answer_then = (failed: unknown, good: unknown) =>
+		fetch_mock
+			.mockImplementationOnce(
+				async () => new Response(JSON.stringify(failed)),
+			)
+			.mockImplementation(
+				async () => new Response(JSON.stringify(good)),
+			);
+
+	it.each([
+		[
+			'a failed highlights output',
+			'highlights',
+			page({
+				highlights: {
+					requested: true,
+					success: false,
+					error_code: 'FETCH_FAILED',
+				},
+			}),
+			page(),
+		],
+		[
+			'highlights that are not a list',
+			'highlights',
+			page({
+				highlights: { requested: true, success: true, data: 'x' },
+			}),
+			page(),
+		],
+		[
+			'empty markdown',
+			'markdown',
+			page({
+				markdown: { requested: true, success: true, data: '' },
+			}),
+			page({
+				markdown: { requested: true, success: true, data: '# Page' },
+			}),
+		],
+	] as const)(
+		'does not replay %s from the cache',
+		async (_label, mode, failed, good) => {
+			answer_then(failed, good);
+			const provider = new ContextHighlightsProvider(mode);
+			const read = () =>
+				provider.process_content(first, 'basic', {
+					query: 'pricing',
+				});
+			await expect(read()).rejects.toBeInstanceOf(Error);
+			const second = await read();
+			expect(second.raw_contents).toHaveLength(1);
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+			// The complete page is cached and replayed.
+			await read();
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+		},
+	);
 });

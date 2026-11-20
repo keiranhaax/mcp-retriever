@@ -42,6 +42,8 @@ export const register_brave_media_search = (
 			schema: v.object({
 				query: v.pipe(
 					v.string(),
+					// Brave takes at most 400 characters once trimmed.
+					v.maxLength(1000),
 					v.description('Media search query'),
 				),
 				type: v.pipe(
@@ -55,7 +57,7 @@ export const register_brave_media_search = (
 						v.minValue(1),
 						v.maxValue(200),
 						v.description(
-							'Number of results (images 1-200; videos 1-50)',
+							'Number of results (images 1-200, default 20; videos 1-50)',
 						),
 					),
 				),
@@ -69,16 +71,33 @@ export const register_brave_media_search = (
 					),
 				),
 				country: v.optional(
-					v.pipe(v.string(), v.description('2-letter country code')),
+					v.pipe(
+						v.string(),
+						v.maxLength(3),
+						v.description('2-letter country code'),
+					),
 				),
 				search_lang: v.optional(
-					v.pipe(v.string(), v.description('Search language code')),
+					v.pipe(
+						v.string(),
+						v.maxLength(16),
+						v.description('Search language code'),
+					),
 				),
+				// Images take off or strict; the handler checks per type.
 				safesearch: v.optional(
-					v.pipe(v.string(), v.description('SafeSearch level')),
+					v.pipe(
+						v.picklist(['off', 'moderate', 'strict']),
+						v.description('SafeSearch level'),
+					),
 				),
 				freshness: v.optional(
-					v.pipe(v.string(), v.description('Freshness filter')),
+					v.pipe(
+						v.string(),
+						// pd, pw, pm, py or YYYY-MM-DDtoYYYY-MM-DD.
+						v.maxLength(22),
+						v.description('Freshness filter'),
+					),
 				),
 			}),
 		},

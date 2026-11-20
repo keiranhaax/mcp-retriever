@@ -521,4 +521,13 @@ describe('TavilySearchProvider', () => {
 		).rejects.toMatchObject({ type: 'INVALID_INPUT' });
 		expect(fetch_mock).not.toHaveBeenCalled();
 	});
+
+	it.each(['site:example.com', '-site:spam.test', 'loc:de'])(
+		'sends a query of nothing but lifted operators as written: %s',
+		async (query) => {
+			answer([]);
+			await new TavilySearchProvider().search({ query });
+			expect(body().query).toBe(query);
+		},
+	);
 });

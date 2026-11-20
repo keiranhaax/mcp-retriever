@@ -79,6 +79,12 @@ still running 3 seconds (or three times the first answer's time, if
 longer) after the first answer, available results are returned with
 per-provider status.
 
+In `web_search`, `include_domains` and `exclude_domains` reach the
+provider as bare hosts. A path is enforced on the results, and an
+excluded path never excludes its whole host. For Exa, Context.dev and
+You.com, top-level `site:` and `-site:` operators move into those
+lists; Brave, Tavily and SearXNG read them from the query.
+
 ## Documentation
 
 - [Configuration](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/configuration.md):

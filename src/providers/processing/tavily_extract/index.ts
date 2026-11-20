@@ -112,6 +112,8 @@ export class TavilyExtractProvider implements ProcessingProvider {
 				timeout_ms: config.processing.tavily_extract.timeout,
 				schema: tavily_extract_response_schema,
 				operation: 'extract content',
+				// A batch with failed URLs is returned but not replayed.
+				cache_if: (_result, data) => data.failed_results.length === 0,
 			},
 			(data) => {
 				// Pages Tavily reports gone (404/410 or equivalent text) are

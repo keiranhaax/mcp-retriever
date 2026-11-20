@@ -22,6 +22,8 @@ import {
 import { reset_http_cache } from '../../common/http_cache.js';
 import { job_metadata } from '../../common/job_state.js';
 import {
+	mark_response_cached,
+	merge_response_metadata,
 	set_response_job,
 	set_response_metadata,
 } from '../../common/response_metadata.js';
@@ -293,6 +295,160 @@ describe('spend reservations', () => {
 			});
 			expect(fetch_mock).not.toHaveBeenCalled();
 		});
+	});
+});
+
+describe('estimate keys', () => {
+	it('keeps an estimate per cost class, so a dear mode does not price a cheap one', async () => {
+		vi.stubEnv('RETRIEVER_SPEND_CAPS', 'firecrawl:daily:credits=100');
+		const extract = (cost_class: string) => ({
+			category: 'processing' as const,
+			provider: 'firecrawl',
+			tool: 'web_extract',
+			cost_class,
+		});
+		const priced =
+			(credits: number, gate?: Promise<void>) => async () => {
+				await gate;
+				const result = { content: 'page' };
+				set_response_metadata(
+					result,
+					{ creditsUsed: credits },
+					'firecrawl',
+				);
+				return result;
+			};
+		await run_provider_call(extract('scrape'), priced(1));
+		await run_provider_call(extract('crawl'), priced(60));
+		// 61 recorded. A scrape in flight holds 1 credit, not the 60 a
+		// crawl cost, so a second scrape still fits under 100.
+		let open!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		const first = run_provider_call(
+			extract('scrape'),
+			priced(1, gate),
+		);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		await expect(
+			run_provider_call(extract('scrape'), priced(1)),
+		).resolves.toMatchObject({ result: { content: 'page' } });
+		open();
+		await first;
+		expect(read_ledger().providers.firecrawl.day.credits).toBe(63);
+	});
+});
+
+describe('estimates from assembled results', () => {
+	// A 10-URL batch as Firecrawl scrape assembles it: one part per URL,
+	// credits summed over the real scrapes; a failed scrape reports
+	// nothing.
+	type Part = 'real' | 'cached' | 'failed';
+	const batch = (parts: Part[]) => {
+		const result = { content: 'pages' };
+		merge_response_metadata(
+			result,
+			parts.map((kind) => {
+				const part = {};
+				if (kind === 'failed') return part;
+				set_response_metadata(part, { creditsUsed: 1 }, 'firecrawl');
+				if (kind === 'cached') mark_response_cached(part);
+				return part;
+			}),
+		);
+		return result;
+	};
+	const of = (kind: Part, count: number) =>
+		Array.from({ length: count }, () => kind);
+	const scrape = (run: () => Promise<object>) =>
+		run_provider_call(
+			{
+				category: 'processing',
+				provider: 'firecrawl',
+				tool: 'web_extract',
+				cost_class: 'scrape',
+				units: 10,
+			},
+			run,
+		);
+	const credits = () =>
+		read_ledger()?.providers.firecrawl?.day.credits ?? 0;
+	const room = (credits_left: number) =>
+		vi.stubEnv(
+			'RETRIEVER_SPEND_CAPS',
+			`firecrawl:daily:credits=${credits() + credits_left}`,
+		);
+	// How many 10-URL scrapes start at once. The held calls return a
+	// fully replayed batch, which teaches nothing, so measuring leaves
+	// the estimate as it was.
+	const admitted_at_once = async (attempts: number) => {
+		let admitted = 0;
+		let open!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		const calls = Array.from({ length: attempts }, () =>
+			scrape(async () => {
+				admitted++;
+				await gate;
+				return batch(of('cached', 10));
+			}).catch((error: unknown) => error),
+		);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const seen = admitted;
+		open();
+		await Promise.all(calls);
+		return seen;
+	};
+
+	it.each([
+		['nine replayed pages', [...of('real', 1), ...of('cached', 9)]],
+		['nine failed pages', [...of('real', 1), ...of('failed', 9)]],
+	] as const)(
+		'records but does not learn from batches with %s',
+		async (_, parts) => {
+			room(100_000);
+			// One uncached 10-URL scrape: 10 credits, 1 per URL.
+			await scrape(async () => batch(of('real', 10)));
+			room(20);
+			expect(await admitted_at_once(40)).toBe(2);
+			room(100_000);
+			const before = credits();
+			for (let call = 0; call < 16; call++)
+				await scrape(async () => batch([...parts]));
+			// Their spend counts exactly as before: one real page each.
+			expect(credits()).toBe(before + 16);
+			// At 0.1 credit per URL 20 scrapes would start; the estimate
+			// is still 1 per URL, so 2 fit in 20 credits.
+			room(20);
+			expect(await admitted_at_once(40)).toBe(2);
+		},
+	);
+
+	it('still learns from a batch whose every page was a real, priced call', async () => {
+		room(100_000);
+		await scrape(async () => batch(of('real', 10)));
+		for (let call = 0; call < 16; call++)
+			await scrape(async () => {
+				// Half a credit per page.
+				const result = { content: 'pages' };
+				merge_response_metadata(
+					result,
+					Array.from({ length: 10 }, () => {
+						const part = {};
+						set_response_metadata(
+							part,
+							{ creditsUsed: 0.5 },
+							'firecrawl',
+						);
+						return part;
+					}),
+				);
+				return result;
+			});
+		room(20);
+		expect(await admitted_at_once(40)).toBe(4);
 	});
 });
 

@@ -118,3 +118,90 @@ it.each(['web_extract', 'web_read'])(
 		expect(credits()).toBe(41);
 	},
 );
+
+it('reserves a Firecrawl search per hit it may return', async () => {
+	vi.stubEnv('RETRIEVER_SPEND_CAPS', 'firecrawl:daily:credits=100');
+	config.processing.firecrawl_search.api_key = 'spend-fixture-key';
+	// One credit per hit.
+	fetch_mock.mockImplementation(
+		async (_target: string, init: RequestInit) => {
+			const { limit } = JSON.parse(init.body as string);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			return Response.json({
+				success: true,
+				creditsUsed: limit,
+				data: {
+					web: Array.from({ length: limit }, (_, i) => ({
+						url: `https://example.test/hit/${i}`,
+						title: `Hit ${i}`,
+						description: 'snippet',
+					})),
+				},
+			});
+		},
+	);
+	const find = (limit?: number) =>
+		call('web_extract', {
+			provider: 'firecrawl',
+			mode: 'search',
+			query: 'pricing',
+			...(limit ? { firecrawl_search_options: { limit } } : {}),
+		});
+	// A basic search asks for 5 hits by default.
+	expect((await find()).result.isError).not.toBe(true);
+	expect(credits()).toBe(5);
+	const responses = await Promise.all([find(50), find(50), find(50)]);
+	// Each 50-hit search holds 50 credits: two fit beside the 5, the
+	// third sees 5 + 50 + 50 reach the cap of 100.
+	expect(
+		responses.filter((response) => response.result.isError !== true),
+	).toHaveLength(2);
+	expect(
+		responses.find((response) => response.result.isError === true)
+			?.result.structuredContent.error,
+	).toMatchObject({ kind: 'spend_cap' });
+	expect(credits()).toBe(105);
+});
+
+it('keeps a dear Firecrawl search from pricing a later scrape', async () => {
+	vi.stubEnv('RETRIEVER_SPEND_CAPS', 'firecrawl:daily:credits=500');
+	config.processing.firecrawl_search.api_key = 'spend-fixture-key';
+	const scrape = fetch_mock.getMockImplementation()!;
+	fetch_mock.mockImplementation(
+		async (target: string, init: RequestInit) =>
+			String(target).endsWith('/search')
+				? Response.json({
+						success: true,
+						creditsUsed: 50,
+						data: {
+							web: [{ url: 'https://example.test/s', title: 'S' }],
+						},
+					})
+				: scrape(target, init),
+	);
+	expect(
+		(
+			await call('web_extract', {
+				provider: 'firecrawl',
+				mode: 'search',
+				query: 'pricing',
+			})
+		).result.isError,
+	).not.toBe(true);
+	expect(credits()).toBe(50);
+	// Two 10-URL scrapes at once: at 50 credits a unit they would hold
+	// 500 each and the second would be refused while the cap has room.
+	const responses = await Promise.all([
+		call('web_extract', {
+			provider: 'firecrawl',
+			url: batch('a', 10),
+		}),
+		call('web_extract', {
+			provider: 'firecrawl',
+			url: batch('b', 10),
+		}),
+	]);
+	for (const response of responses)
+		expect(response.result.isError).not.toBe(true);
+	expect(credits()).toBe(70);
+});

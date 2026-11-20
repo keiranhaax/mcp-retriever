@@ -19,6 +19,7 @@ beforeEach(() => {
 afterEach(() => {
 	config.ai_response.brave_answers.api_key = previous_key;
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 });
 describe('Brave Answers response contract', () => {
 	it.each([
@@ -67,5 +68,20 @@ describe('Brave Answers response contract', () => {
 		expect(
 			JSON.parse(fetch_mock.mock.calls[0][1].body),
 		).toMatchObject({ stream: false });
+	});
+
+	it('does not retry a paid answer after a transient failure', async () => {
+		vi.spyOn(Math, 'random').mockReturnValue(0);
+		fetch_mock.mockImplementation(
+			async () => new Response('bad gateway', { status: 502 }),
+		);
+		await expect(
+			new BraveAnswersProvider().search({ query: 'question' }),
+		).rejects.toMatchObject({
+			type: 'PROVIDER_ERROR',
+			provider: 'brave_answers',
+			details: { status: 502 },
+		});
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
 	});
 });

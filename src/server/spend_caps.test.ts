@@ -372,8 +372,11 @@ describe('ledger', () => {
 		writeFileSync(ledger(), '{not json');
 		record_spend('exa', { usd: 0.5 }, { now: noon });
 		expect(read_ledger().providers.exa.day.usd).toBe(0.5);
+		// The damaged file is kept aside and named; nothing was readable.
 		expect(console.warn).toHaveBeenCalledWith(
-			'Spend ledger parse failed (malformed)',
+			expect.stringMatching(
+				/^Spend ledger parse failed \(malformed\); moved it to spend-ledger\.json\.malformed-\d{8}T\d{9}Z; nothing in it could be read$/,
+			),
 		);
 		// Foreign shapes are not trusted; counted fields are re-validated.
 		writeFileSync(
@@ -704,6 +707,36 @@ describe('reservations', () => {
 		second.release();
 		const after = await reserve_spend('firecrawl');
 		after.release();
+	});
+
+	it('estimates from the recent calls of a kind, not the dearest since the restart', async () => {
+		vi.stubEnv('RETRIEVER_SPEND_CAPS', 'exa:daily:usd=1');
+		record_spend('exa', { usd: 0.6 });
+		note_spend_estimate('search', { usd: 0.5 });
+		// A second call refused or admitted beside one held call shows
+		// what the held call reserved: 0.6 + 0.5 reaches the cap,
+		// 0.6 + 0.01 does not.
+		const beside_one = async () => {
+			const held = await reserve_spend('exa', { key: 'search' });
+			try {
+				(await reserve_spend('exa', { key: 'search' })).release();
+				return 'admitted';
+			} catch {
+				return 'refused';
+			} finally {
+				held.release();
+			}
+		};
+		expect(await beside_one()).toBe('refused');
+		for (let call = 1; call <= 15; call++)
+			note_spend_estimate('search', { usd: 0.01 });
+		// The dear call is still among the last 16.
+		expect(await beside_one()).toBe('refused');
+		note_spend_estimate('search', { usd: 0.01 });
+		expect(await beside_one()).toBe('admitted');
+		// Another dear call raises it again at once.
+		note_spend_estimate('search', { usd: 0.5 });
+		expect(await beside_one()).toBe('refused');
 	});
 
 	it('keeps a zero cap blocking a bound in another unit', async () => {

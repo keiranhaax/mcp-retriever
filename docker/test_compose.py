@@ -49,6 +49,17 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(service["ports"][0]["published"], "8000")
         self.assertEqual(service["ports"][0]["target"], 8000)
 
+    def test_compose_keeps_results_and_the_spend_ledger_in_a_named_volume(self):
+        # A host path from a shared .env must not move the store off the volume.
+        result = self.compose_config("MCP_API_KEY=fixture-proxy-token\nRETRIEVER_RESULT_DIR=/host/results\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads(result.stdout)
+        service = config["services"]["mcp-retriever"]
+        self.assertEqual(service["environment"]["RETRIEVER_RESULT_DIR"], "/var/lib/mcp-retriever/results")
+        mounts = [(mount["type"], mount["source"], mount["target"]) for mount in service["volumes"]]
+        self.assertEqual(mounts, [("volume", "retriever-results", "/var/lib/mcp-retriever/results")])
+        self.assertIn("retriever-results", config["volumes"])
+
     def test_compose_port_override_stays_in_sync(self):
         result = self.compose_config("MCP_API_KEY=fixture-proxy-token\nPORT=8123\nMCPO_BIND_HOST=127.0.0.2\n")
         self.assertEqual(result.returncode, 0, result.stderr)

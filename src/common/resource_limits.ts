@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
 import { provider_family } from './provider_family.js';
 import { throw_if_aborted } from './request_context.js';
@@ -94,12 +95,35 @@ const release = (state: ProviderLoad) => {
 	} else state.active--;
 };
 
+/**
+ * Status reads and cancels of accepted jobs are short requests that a
+ * batch of paid requests must not starve: a cancel that waits out its
+ * timer never stops the job, and failed polls end a wait. Inside
+ * `with_job_control_lane` a request takes a slot from a small pool of
+ * its own per family, never from the shared one, so it neither waits
+ * behind nor competes with paid work.
+ */
+export const JOB_CONTROL_CONCURRENCY = 2;
+const job_control = new AsyncLocalStorage<true>();
+
+export const with_job_control_lane = <T>(
+	fn: () => Promise<T>,
+): Promise<T> => job_control.run(true, fn);
+
 export const with_provider_slot = async <T>(
 	provider: string,
 	signal: AbortSignal | undefined,
 	fn: () => Promise<T>,
 ): Promise<T> => {
-	const state = await acquire(provider_family(provider), signal);
+	const family = provider_family(provider);
+	const state =
+		job_control.getStore() === true
+			? await acquire(
+					`${family}:control`,
+					signal,
+					JOB_CONTROL_CONCURRENCY,
+				)
+			: await acquire(family, signal);
 	const started = performance.now();
 	try {
 		throw_if_aborted(signal);

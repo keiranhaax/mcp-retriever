@@ -335,13 +335,10 @@ it('rejects an invalid context_mode at the schema', () => {
 	).toBe(false);
 });
 
-it('ignores context_answers parameters for other providers', async () => {
+it('rejects context_answers parameters for other providers', async () => {
 	const old_key = config.ai_response.exa_answer.api_key;
 	try {
 		config.ai_response.exa_answer.api_key = 'exa-fixture-key';
-		fetch_mock.mockResolvedValueOnce(
-			new Response(JSON.stringify({ answer: 'Exa answer' })),
-		);
 		const tool = registered();
 		const response = await tool.handler(
 			v.parse(tool.definition.schema, {
@@ -351,10 +348,11 @@ it('ignores context_answers parameters for other providers', async () => {
 				json_format: { name: 'Example Co' },
 			}),
 		);
-		expect(response.isError).toBeUndefined();
-		expect(JSON.parse(fetch_mock.mock.calls[0][1].body)).toEqual({
-			query: 'plain question',
-		});
+		expect(response.isError).toBe(true);
+		expect(response.content[0].text).toContain(
+			'context_mode is only used with provider context_answers, not exa_answer',
+		);
+		expect(fetch_mock).not.toHaveBeenCalled();
 	} finally {
 		config.ai_response.exa_answer.api_key = old_key;
 	}
@@ -405,3 +403,109 @@ it.each([
 		}
 	},
 );
+
+const all_ai_providers = [
+	'exa_answer',
+	'exa_deep_research',
+	'linkup',
+	'context_answers',
+	'brave_answers',
+	'tavily_research',
+] as const;
+const scoped_options = [
+	['output_schema', { type: 'text' }, 'exa_deep_research'],
+	['exa_deep_search_type', 'deep', 'exa_deep_research'],
+	['system_prompt', 'Answer briefly', 'exa_deep_research'],
+	['context_mode', 'ultra', 'context_answers'],
+	['json_format', { summary: 'string' }, 'context_answers'],
+] as const;
+const with_all_keys = async (run: () => Promise<void>) => {
+	const saved = all_ai_providers.map(
+		(name) => [name, config.ai_response[name].api_key] as const,
+	);
+	try {
+		for (const name of all_ai_providers)
+			config.ai_response[name].api_key = 'fixture-valid-key';
+		await run();
+	} finally {
+		for (const [name, key] of saved)
+			config.ai_response[name].api_key = key;
+	}
+};
+
+it.each(scoped_options)(
+	'rejects %s for every provider that does not use it',
+	async (name, value, owner) =>
+		with_all_keys(async () => {
+			const tool = registered();
+			for (const provider of all_ai_providers) {
+				if (provider === owner) continue;
+				const result = await tool.handler(
+					v.parse(tool.definition.schema, {
+						provider,
+						query: 'q',
+						[name]: value,
+					}),
+				);
+				expect(result.isError).toBe(true);
+				expect(result._meta.retriever.error).toMatchObject({
+					kind: 'bad_input',
+				});
+				expect(result.content[0].text).toContain(
+					`${name} is only used with provider ${owner}, not ${provider}`,
+				);
+			}
+			expect(fetch_mock).not.toHaveBeenCalled();
+		}),
+);
+
+it.each(scoped_options)(
+	'rejects %s with action=status',
+	async (name, value) =>
+		with_all_keys(async () => {
+			const tool = registered();
+			const result = await tool.handler(
+				v.parse(tool.definition.schema, {
+					provider: 'tavily_research',
+					action: 'status',
+					request_id: 'job-1',
+					[name]: value,
+				}),
+			);
+			expect(result.isError).toBe(true);
+			expect(result.content[0].text).toContain(
+				`${name} is not used with action=status for provider tavily_research`,
+			);
+			expect(fetch_mock).not.toHaveBeenCalled();
+		}),
+);
+
+it('forwards the Exa deep research options to exa_deep_research', async () =>
+	with_all_keys(async () => {
+		fetch_mock.mockResolvedValueOnce(
+			new Response(
+				JSON.stringify({
+					output: { content: 'Report' },
+					results: [],
+				}),
+			),
+		);
+		const tool = registered();
+		const result = await tool.handler(
+			v.parse(tool.definition.schema, {
+				provider: 'exa_deep_research',
+				query: 'q',
+				output_schema: { type: 'text' },
+				exa_deep_search_type: 'deep',
+				system_prompt: 'Answer briefly',
+			}),
+		);
+		expect(result.isError).toBeUndefined();
+		expect(
+			JSON.parse(fetch_mock.mock.calls[0][1].body),
+		).toMatchObject({
+			type: 'deep',
+			outputSchema: { type: 'text' },
+			systemPrompt: 'Answer briefly',
+		});
+	}));

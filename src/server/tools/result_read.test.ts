@@ -51,9 +51,16 @@ describe('result_read tool', () => {
 		const { server, tools } = create_mock_server();
 		register_result_read(server as any);
 		const content = '0123456789abcdef'.repeat((9 * 1024 * 1024) / 16);
+		// raw_contents does not rebuild content exactly, so all three
+		// copies stay canonical and storage needs compression.
 		const original = {
 			content,
-			raw_contents: [{ url: 'https://example.com', content }],
+			raw_contents: [
+				{
+					url: 'https://example.com',
+					content: content.toUpperCase(),
+				},
+			],
 			raw_response: {
 				data: {
 					markdown: content,

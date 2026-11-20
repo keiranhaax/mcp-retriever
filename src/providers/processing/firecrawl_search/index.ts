@@ -55,21 +55,23 @@ export interface FirecrawlSearchOptions {
 	};
 }
 
+// Optional strings and arrays accept null, which Firecrawl sends for a
+// field it has no value for; that alone must not fail a search.
 const firecrawl_web_result_schema = v.looseObject({
 	url: v.string(),
-	title: v.optional(v.string()),
-	markdown: v.optional(v.string()),
-	html: v.optional(v.string()),
-	rawHtml: v.optional(v.string()),
-	description: v.optional(v.string()),
-	category: v.optional(v.string()),
+	title: v.nullish(v.string()),
+	markdown: v.nullish(v.string()),
+	html: v.nullish(v.string()),
+	rawHtml: v.nullish(v.string()),
+	description: v.nullish(v.string()),
+	category: v.nullish(v.string()),
 	metadata: v.optional(v.record(v.string(), v.unknown())),
 });
 
 const firecrawl_image_result_schema = v.object({
 	url: v.string(),
-	title: v.optional(v.string()),
-	imageUrl: v.optional(v.string()),
+	title: v.nullish(v.string()),
+	imageUrl: v.nullish(v.string()),
 	imageWidth: v.optional(v.number()),
 	imageHeight: v.optional(v.number()),
 	position: v.optional(v.number()),
@@ -77,33 +79,33 @@ const firecrawl_image_result_schema = v.object({
 
 const firecrawl_news_result_schema = v.looseObject({
 	url: v.string(),
-	title: v.optional(v.string()),
-	snippet: v.optional(v.string()),
-	date: v.optional(v.string()),
-	imageUrl: v.optional(v.string()),
+	title: v.nullish(v.string()),
+	snippet: v.nullish(v.string()),
+	date: v.nullish(v.string()),
+	imageUrl: v.nullish(v.string()),
 	position: v.optional(v.number()),
-	markdown: v.optional(v.string()),
-	html: v.optional(v.string()),
-	rawHtml: v.optional(v.string()),
+	markdown: v.nullish(v.string()),
+	html: v.nullish(v.string()),
+	rawHtml: v.nullish(v.string()),
 	metadata: v.optional(v.record(v.string(), v.unknown())),
 });
 
 // Paper records from the Research Index (`categories: ['research']`).
 const firecrawl_research_result_schema = v.looseObject({
-	paperId: v.optional(v.string()),
-	primaryId: v.optional(v.string()),
+	paperId: v.nullish(v.string()),
+	primaryId: v.nullish(v.string()),
 	ids: v.optional(v.unknown()),
 	title: v.nullish(v.string()),
 	abstract: v.nullish(v.string()),
 	score: v.nullish(v.number()),
-	url: v.optional(v.string()),
+	url: v.nullish(v.string()),
 });
 
 const firecrawl_search_data_schema = v.object({
-	web: v.optional(v.array(firecrawl_web_result_schema)),
-	images: v.optional(v.array(firecrawl_image_result_schema)),
-	news: v.optional(v.array(firecrawl_news_result_schema)),
-	research: v.optional(v.array(firecrawl_research_result_schema)),
+	web: v.nullish(v.array(firecrawl_web_result_schema)),
+	images: v.nullish(v.array(firecrawl_image_result_schema)),
+	news: v.nullish(v.array(firecrawl_news_result_schema)),
+	research: v.nullish(v.array(firecrawl_research_result_schema)),
 });
 
 const firecrawl_search_response_schema = v.object({
@@ -112,10 +114,10 @@ const firecrawl_search_response_schema = v.object({
 		v.union([firecrawl_search_data_schema, v.array(v.unknown())]),
 	),
 	warning: v.optional(v.nullable(v.string())),
-	warnings: v.optional(v.array(v.unknown())),
-	id: v.optional(v.string()),
+	warnings: v.nullish(v.array(v.unknown())),
+	id: v.nullish(v.string()),
 	creditsUsed: v.optional(v.number()),
-	error: v.optional(v.string()),
+	error: v.nullish(v.string()),
 });
 
 // Hits across every result group. The check in the provider and the
@@ -165,7 +167,7 @@ const warning_text = (warning: unknown): string => {
 	}
 };
 
-const provider_warnings = (warnings: unknown[] | undefined) =>
+const provider_warnings = (warnings: unknown[] | null | undefined) =>
 	(warnings ?? [])
 		.map(warning_text)
 		.filter((text) => text.length > 0)
@@ -262,7 +264,9 @@ const news_content = (result: FirecrawlNewsResult) =>
 // to metadata and any additional representations so results are not
 // stored twice per hit.
 const without_scraped_body = <
-	T extends Partial<Record<(typeof scraped_fields)[number], string>>,
+	T extends Partial<
+		Record<(typeof scraped_fields)[number], string | null>
+	>,
 >(
 	result: T,
 ): Omit<T, (typeof scraped_fields)[number]> => {
@@ -474,7 +478,7 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 						urls_processed: total_results,
 						successful_extractions: total_results,
 						extract_depth,
-						search_id: data.id,
+						search_id: data.id ?? undefined,
 						...(replayed ? {} : { creditsUsed: data.creditsUsed }),
 						warning: data.warning,
 						...(warnings.length > 0 && {

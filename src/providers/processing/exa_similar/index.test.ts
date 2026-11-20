@@ -7,11 +7,17 @@ import {
 	vi,
 } from 'vitest';
 import { config } from '../../../config/env.js';
+import { reset_http_cache } from '../../../common/http_cache.js';
 import { get_response_metadata } from '../../../common/response_metadata.js';
 import { ExaSimilarProvider } from './index.js';
 
 const fetch_mock = vi.fn();
 const previous_api_key = config.processing.exa_similar.api_key;
+const similar = {
+	id: 'doc-1',
+	url: 'https://example.org/similar',
+	text: 'Similar page',
+};
 
 describe('ExaSimilarProvider', () => {
 	beforeEach(() => {
@@ -61,7 +67,7 @@ describe('ExaSimilarProvider', () => {
 				JSON.stringify({
 					requestId: 'req-usage',
 					costDollars: { total: 0 },
-					results: [],
+					results: [similar],
 				}),
 			),
 		);
@@ -77,7 +83,7 @@ describe('ExaSimilarProvider', () => {
 	it('applies the configured abort timeout to similar-page requests', async () => {
 		fetch_mock.mockResolvedValue(
 			new Response(
-				JSON.stringify({ requestId: 'req-1', results: [] }),
+				JSON.stringify({ requestId: 'req-1', results: [similar] }),
 				{
 					status: 200,
 					headers: { 'Content-Type': 'application/json' },
@@ -115,6 +121,46 @@ describe('ExaSimilarProvider', () => {
 			source_provider: 'exa_similar',
 			metadata: { requestId: undefined },
 		});
+	});
+
+	it('reports zero similar pages as no_results and does not cache it', async () => {
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+		reset_http_cache();
+		try {
+			fetch_mock
+				.mockResolvedValueOnce(
+					Response.json({
+						requestId: 'req-empty',
+						costDollars: { total: 0.005 },
+						results: [],
+					}),
+				)
+				.mockImplementation(async () =>
+					Response.json({ results: [similar] }),
+				);
+			const provider = new ExaSimilarProvider();
+			const error = await provider
+				.process_content('https://example.com')
+				.catch((failure: unknown) => failure);
+			expect(error).toMatchObject({
+				type: 'PROVIDER_ERROR',
+				provider: 'exa_similar',
+				details: { retryable: false, cause: 'no_results' },
+			});
+			// The paid call still reports what it cost.
+			expect(get_response_metadata(error as object)).toEqual({
+				request_id: 'req-empty',
+				usage: { usd: 0.005 },
+			});
+			const second = await provider.process_content(
+				'https://example.com',
+			);
+			expect(second.raw_contents).toHaveLength(1);
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.unstubAllEnvs();
+			reset_http_cache();
+		}
 	});
 
 	it('rejects a malformed results envelope as a provider error', async () => {

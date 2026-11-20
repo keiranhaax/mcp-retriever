@@ -405,6 +405,53 @@ it('keeps a site restriction for SearXNG, which has no native domain filter', as
 	}
 });
 
+it('sends explicit domains as bare hosts and keeps an excluded path local', async () => {
+	respond({
+		'api.tavily.com': () =>
+			Response.json(
+				tavily_body([
+					'https://docs.test/api/a',
+					'https://docs.test/api/private/b',
+				]),
+			),
+		'api.exa.ai': () =>
+			Response.json(
+				exa_body([
+					'https://docs.test/blog/c',
+					'https://docs.test/api/a',
+				]),
+			),
+	});
+	const response = await call({
+		query: 'needle',
+		providers: ['tavily', 'exa'],
+		include_domains: ['https://Docs.test/api/'],
+		exclude_domains: ['docs.test/api/private', 'http://spam.test'],
+	});
+	const requests = fetch_mock.mock.calls.map(
+		([target, init]: any) => ({
+			host: host(target),
+			body: JSON.parse(init.body),
+		}),
+	);
+	expect(
+		requests.find((r) => r.host === 'api.exa.ai')!.body,
+	).toMatchObject({
+		includeDomains: ['docs.test'],
+		excludeDomains: ['spam.test'],
+	});
+	expect(
+		requests.find((r) => r.host === 'api.tavily.com')!.body,
+	).toMatchObject({
+		include_domains: ['docs.test'],
+		exclude_domains: ['spam.test'],
+	});
+	const data = response.result.structuredContent.data;
+	expect(data.results.map((item: any) => item.url)).toEqual([
+		'https://docs.test/api/a',
+	]);
+});
+
 it('enforces explicit include_domains on the merged list', async () => {
 	respond({
 		'api.tavily.com': () =>

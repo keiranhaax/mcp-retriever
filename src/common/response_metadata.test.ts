@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+	copy_response_metadata,
 	get_response_metadata,
 	mark_response_cached,
+	merge_response_metadata,
 	set_response_metadata,
 	reported_usage_unit,
 	request_metadata,
 	set_response_job,
+	usage_is_partial,
 } from './response_metadata.js';
 
 describe('request-level response metadata', () => {
@@ -271,5 +274,85 @@ describe('provider-reported usage', () => {
 			'searxng',
 		])
 			expect(reported_usage_unit(provider)).toBeUndefined();
+	});
+});
+
+describe('assembled results', () => {
+	type Part = 'real' | 'cached' | 'failed' | 'unpriced';
+	const part = (kind: Part) => {
+		const value = {};
+		if (kind === 'failed') return value;
+		set_response_metadata(
+			value,
+			kind === 'unpriced'
+				? { request_id: 'req-unpriced' }
+				: { creditsUsed: 2 },
+			'firecrawl',
+		);
+		if (kind === 'cached') mark_response_cached(value);
+		return value;
+	};
+	const merged = (kinds: Part[]) => {
+		const result = {};
+		merge_response_metadata(result, kinds.map(part));
+		return result;
+	};
+
+	it.each([
+		['every part was real and priced', ['real', 'real'], false, 4],
+		['a part was replayed', ['real', 'cached'], true, 2],
+		[
+			'a part failed and reported nothing',
+			['real', 'failed'],
+			true,
+			2,
+		],
+		['a part reported no usage', ['real', 'unpriced'], true, 2],
+		[
+			'no part reported anything',
+			['failed', 'failed'],
+			true,
+			undefined,
+		],
+		[
+			'every part was replayed',
+			['cached', 'cached'],
+			false,
+			undefined,
+		],
+	] as const)(
+		'when %s, sums the real usage and says whether it is partial',
+		(_, kinds, partial, credits) => {
+			const result = merged([...kinds]);
+			expect(usage_is_partial(result)).toBe(partial);
+			expect(get_response_metadata(result)?.usage).toEqual(
+				credits === undefined ? undefined : { credits },
+			);
+		},
+	);
+
+	it('keeps the mark internal, out of the metadata clients see', () => {
+		const result = merged(['real', 'cached']);
+		expect(get_response_metadata(result)).toEqual({
+			usage: { credits: 2 },
+		});
+		expect(
+			request_metadata(result, 'firecrawl', 'scrape', 5),
+		).not.toHaveProperty('partial');
+	});
+
+	it('carries the mark through nesting and copies, and clears it on a whole merge', () => {
+		const outer = {};
+		merge_response_metadata(outer, [
+			merged(['real', 'failed']),
+			part('real'),
+		]);
+		expect(usage_is_partial(outer)).toBe(true);
+		const copy = {};
+		copy_response_metadata(outer, copy);
+		expect(usage_is_partial(copy)).toBe(true);
+		merge_response_metadata(outer, [part('real'), part('real')]);
+		expect(usage_is_partial(outer)).toBe(false);
+		expect(usage_is_partial({})).toBe(false);
 	});
 });

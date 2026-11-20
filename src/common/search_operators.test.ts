@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	apply_search_operators,
 	build_query_with_operators,
+	domain_plan,
 	filter_by_domains,
 	matches_domain_filter,
 	parse_domain_filter,
@@ -396,5 +397,63 @@ describe('domain filters', () => {
 			'https://b.test/1',
 		]);
 		expect(filter_by_domains(results, [], [])).toBe(results);
+	});
+});
+
+describe('domain_plan', () => {
+	it('lifts top-level site filters into bare hosts', () => {
+		expect(
+			domain_plan(
+				'needle site:docs.test/api -site:spam.test -site:docs.test/old',
+				['https://Example.com/a/'],
+				['blocked.test/path', 'other.test'],
+			),
+		).toEqual({
+			query: 'needle',
+			include_domains: ['example.com', 'docs.test'],
+			exclude_domains: ['other.test', 'spam.test'],
+			include: [
+				{ host: 'example.com', path: '/a' },
+				{ host: 'docs.test', path: '/api' },
+			],
+			exclude: [
+				{ host: 'blocked.test', path: '/path' },
+				{ host: 'other.test', path: '' },
+				{ host: 'spam.test', path: '' },
+				{ host: 'docs.test', path: '/old' },
+			],
+		});
+	});
+
+	it('leaves the query alone without lift', () => {
+		expect(
+			domain_plan('needle site:docs.test', ['docs.test/api'], [], {
+				lift: false,
+			}),
+		).toEqual({
+			query: 'needle site:docs.test',
+			include_domains: ['docs.test'],
+			exclude_domains: [],
+			include: [{ host: 'docs.test', path: '/api' }],
+			exclude: [],
+		});
+	});
+
+	it('passes unreadable values on and skips an unreadable include check', () => {
+		expect(
+			domain_plan('needle', ['docs.test', 'docs.test:8443'], ['x:1']),
+		).toEqual({
+			query: 'needle',
+			include_domains: ['docs.test', 'docs.test:8443'],
+			exclude_domains: ['x:1'],
+			include: [],
+			exclude: [],
+		});
+	});
+
+	it('sends a query of nothing but filters as written', () => {
+		expect(domain_plan('site:docs.test').query).toBe(
+			'site:docs.test',
+		);
 	});
 });

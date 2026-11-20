@@ -201,3 +201,81 @@ describe('GitHub actual SDK requests', () => {
 		},
 	);
 });
+
+describe('GitHub secondary rate limits', () => {
+	const forbidden = (
+		message: string,
+		headers: Record<string, string> = {},
+	) =>
+		fetch_mock.mockImplementation(
+			async () =>
+				new Response(JSON.stringify({ message }), {
+					status: 403,
+					headers: { 'content-type': 'application/json', ...headers },
+				}),
+		);
+
+	it.each([
+		'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.',
+		'You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.',
+	])(
+		'reads a 403 without headers as a rate limit: %s',
+		async (message) => {
+			forbidden(message);
+			const before = Date.now();
+			const error = await new GitHubSearchProvider()
+				.search_code({ query: 'test' })
+				.catch((failure) => failure);
+			expect(error).toMatchObject({
+				type: 'RATE_LIMIT',
+				details: { status: 403, reset_time: expect.any(Date) },
+			});
+			const wait = error.details.reset_time.getTime() - before;
+			expect(wait).toBeGreaterThanOrEqual(60_000);
+			expect(wait).toBeLessThan(61_000);
+			expect(fetch_mock).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it('waits a minute, not for the primary window, while quota remains', async () => {
+		const epoch = Math.floor(Date.now() / 1000) + 3000;
+		forbidden('You have exceeded a secondary rate limit.', {
+			'x-ratelimit-remaining': '4000',
+			'x-ratelimit-reset': String(epoch),
+		});
+		const before = Date.now();
+		const error = await new GitHubSearchProvider()
+			.search_code({ query: 'test' })
+			.catch((failure) => failure);
+		expect(error.type).toBe('RATE_LIMIT');
+		expect(error.details.reset_time.getTime() - before).toBeLessThan(
+			61_000,
+		);
+	});
+
+	it('keeps Retry-After for a secondary limit', async () => {
+		forbidden('You have exceeded a secondary rate limit.', {
+			'retry-after': '120',
+		});
+		const before = Date.now();
+		const error = await new GitHubSearchProvider()
+			.search_code({ query: 'test' })
+			.catch((failure) => failure);
+		expect(error.type).toBe('RATE_LIMIT');
+		expect(
+			error.details.reset_time.getTime() - before,
+		).toBeGreaterThanOrEqual(120_000);
+	});
+
+	it('keeps a 403 without that text an entitlement error', async () => {
+		forbidden('Resource not accessible by personal access token');
+		const error = await new GitHubSearchProvider()
+			.search_code({ query: 'test' })
+			.catch((failure) => failure);
+		expect(error).toMatchObject({
+			type: 'ENTITLEMENT_REQUIRED',
+			details: { status: 403 },
+		});
+		expect(error.details.reset_time).toBeUndefined();
+	});
+});

@@ -1,7 +1,7 @@
 import * as v from 'valibot';
-import { handle_large_result } from './results.js';
+import { canonical_result, handle_large_result } from './results.js';
 import { store_result } from './result_store.js';
-import { select_passages } from './passages.js';
+import { prepare_passages } from './passages.js';
 import {
 	get_response_metadata,
 	usage_source,
@@ -42,26 +42,7 @@ export interface PresentationOptions {
 	measure_bytes?: (value: unknown) => number;
 }
 
-// Remove only the exact, reconstructible concatenation. All other fields
-// remain canonical, including provider metadata and meaningful URL queries.
-export const canonical_result = (result: unknown): unknown => {
-	if (!result || typeof result !== 'object' || Array.isArray(result))
-		return result;
-	const value = result as Record<string, unknown>;
-	if (
-		Array.isArray(value.raw_contents) &&
-		value.raw_contents.length &&
-		value.raw_contents.every(
-			(item) => item && typeof item.content === 'string',
-		) &&
-		value.content ===
-			value.raw_contents.map((item) => item.content).join('\n\n')
-	) {
-		const { content: _content, ...rest } = value;
-		return rest;
-	}
-	return result;
-};
+export { canonical_result };
 export const tool_result_bytes = (value: unknown): number =>
 	Buffer.byteLength(
 		JSON.stringify({
@@ -189,10 +170,10 @@ export const present_result = (
 	validate_presentation(options);
 	const measure_bytes = options.measure_bytes ?? tool_result_bytes;
 	if (!options.response_mode || options.response_mode === 'legacy') {
+		// Decided on the text block the model reads; structuredContent
+		// repeats it for clients that parse it and is not counted.
 		try {
-			return handle_large_result(result, options.operation, {
-				force_storage: measure_bytes(result) > 80000,
-			});
+			return handle_large_result(result, options.operation);
 		} catch (error) {
 			throw new LegacyRetentionError(error);
 		}
@@ -307,6 +288,14 @@ export const present_result = (
 				}
 			>,
 		};
+		// The budget-independent selection work runs once per source;
+		// every budget step below reuses it.
+		const prepared: Array<ReturnType<typeof prepare_passages>> = [];
+		const select = (index: number, allowance: number) =>
+			(prepared[index] ??= prepare_passages(
+				sources[index].text,
+				options.query,
+			))(allowance);
 		// Bound work independently of upstream result-count promises. Prefer a
 		// smaller source-ordered subset with useful evidence over many empty
 		// source identities. Geometric reduction avoids serializing every suffix.
@@ -319,12 +308,8 @@ export const present_result = (
 			for (;;) {
 				compact.sources = sources
 					.slice(0, count)
-					.map(({ text, ...source }) => {
-						const selected = select_passages(
-							text,
-							options.query,
-							allowance,
-						);
+					.map(({ text: _text, ...source }, index) => {
+						const selected = select(index, allowance);
 						return {
 							...source,
 							selection_method: selected.method,

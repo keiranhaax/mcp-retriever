@@ -170,6 +170,21 @@ const default_modes: Record<WebExtractProvider, WebExtractMode> = {
 	context: 'highlights',
 };
 
+const resolve_mode = (input: {
+	provider: string;
+	mode?: WebExtractMode;
+}): WebExtractMode =>
+	input.mode || default_modes[input.provider as WebExtractProvider];
+
+// A Firecrawl search bills per hit, up to its limit; the defaults are
+// the ones the search provider sends.
+const search_hits = (input: {
+	extract_depth?: 'basic' | 'advanced';
+	firecrawl_search_options?: { limit?: number };
+}) =>
+	input.firecrawl_search_options?.limit ??
+	(input.extract_depth === 'advanced' ? 10 : 5);
+
 // Provider:mode pairs that read the given pages, so a Wayback snapshot
 // of a gone page can be read the same way.
 const archive_fallback_modes = new Set([
@@ -410,8 +425,21 @@ export const register_web_extract = (
 			},
 			category: 'processing',
 			provider: (input) => input.provider,
-			// A list costs per page: the estimate is kept per URL.
-			units: (input) => distinct_urls(input.url),
+			// Modes cost differently, and advanced extraction more than
+			// basic (an advanced Firecrawl search scrapes every hit), so
+			// each mode and depth keeps its own estimate.
+			cost_class: (input) => {
+				const mode = resolve_mode(input);
+				return input.extract_depth === 'advanced'
+					? `${mode}:advanced`
+					: mode;
+			},
+			// A list costs per page and a search per hit it may scrape:
+			// the estimate is kept per URL or per hit.
+			units: (input) =>
+				resolve_mode(input) === 'search'
+					? search_hits(input)
+					: distinct_urls(input.url),
 			schema: v.object({
 				...presentation_schema.entries,
 				chunks_per_source: v.optional(
@@ -547,8 +575,7 @@ export const register_web_extract = (
 					{ retryable: false },
 				);
 			}
-			const resolved_mode =
-				mode || default_modes[provider as WebExtractProvider];
+			const resolved_mode = resolve_mode({ provider, mode });
 
 			// Validate mode for provider
 			const allowed = valid_modes[provider as WebExtractProvider];
@@ -645,17 +672,22 @@ export const register_web_extract = (
 								? screenshot
 									? { screenshot: true }
 									: undefined
-								: provider === 'context'
-									? { query }
-									: provider === 'tavily'
-										? {
-												query,
-												...(chunks_per_source !== undefined
-													? { chunks_per_source }
-													: {}),
-												...(format !== undefined ? { format } : {}),
-											}
-										: undefined;
+								: provider === 'firecrawl' &&
+									  resolved_mode === 'extract'
+									? query
+										? { query }
+										: undefined
+									: provider === 'context'
+										? { query }
+										: provider === 'tavily'
+											? {
+													query,
+													...(chunks_per_source !== undefined
+														? { chunks_per_source }
+														: {}),
+													...(format !== undefined ? { format } : {}),
+												}
+											: undefined;
 
 			if (
 				archive_fallback !== undefined &&

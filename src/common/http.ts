@@ -122,6 +122,62 @@ export const retry_after_details = (
 		: {};
 };
 
+// Longest wait read as seconds until reset, and how far ahead an
+// absolute reset may lie. Values between the two are ambiguous.
+const MAX_RESET_SECONDS = 86_400;
+
+const integer_list = (value: string | null): number[] | undefined => {
+	if (!value) return undefined;
+	const parts = value.split(',').map((part) => part.trim());
+	return parts.every((part) => /^\d{1,15}$/.test(part))
+		? parts.map(Number)
+		: undefined;
+};
+
+/**
+ * X-RateLimit-Reset has no standard meaning: some providers send
+ * seconds until reset, others an epoch time. Brave sends one value per
+ * window (per second, then per month) in both X-RateLimit-Reset and
+ * X-RateLimit-Remaining: the binding reset is the largest among the
+ * windows with nothing remaining, or the smallest when none is spent.
+ * Several windows that cannot be paired with their remaining counts
+ * say nothing about which one binds. Read the result only when it can
+ * mean one thing; anything else gives no reset time.
+ */
+export const rate_limit_reset_details = (
+	value: string | null,
+	remaining_value: string | null,
+	now = Date.now(),
+): { reset_time?: Date } => {
+	const resets = integer_list(value);
+	if (!resets) return {};
+	let seconds = resets[0];
+	if (resets.length > 1) {
+		const remaining = integer_list(remaining_value);
+		if (remaining?.length !== resets.length) return {};
+		const spent = resets.filter((_, index) => remaining[index] === 0);
+		seconds = spent.length ? Math.max(...spent) : Math.min(...resets);
+	}
+	if (seconds <= MAX_RESET_SECONDS)
+		return { reset_time: new Date(now + seconds * 1000) };
+	const now_s = Math.floor(now / 1000);
+	return seconds >= now_s && seconds <= now_s + MAX_RESET_SECONDS
+		? { reset_time: new Date(seconds * 1000) }
+		: {};
+};
+
+const reset_details = (res: Response) => {
+	const retry_after = res.headers.get('Retry-After');
+	// Only a 429 says the quota is spent: other responses can carry the
+	// headers of a quota that still has room.
+	return retry_after === null && res.status === 429
+		? rate_limit_reset_details(
+				res.headers.get('X-RateLimit-Reset'),
+				res.headers.get('X-RateLimit-Remaining'),
+			)
+		: retry_after_details(retry_after);
+};
+
 export const http_json = async <T = any>(
 	provider: string,
 	url: string,
@@ -256,7 +312,7 @@ export const http_json = async <T = any>(
 			status: res.status,
 			url: safe_endpoint(url),
 			method: (options.method || 'GET').toUpperCase(),
-			...retry_after_details(res.headers.get('Retry-After')),
+			...reset_details(res),
 		};
 
 		switch (res.status) {

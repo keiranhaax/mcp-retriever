@@ -163,6 +163,8 @@ export const retry_with_backoff = async <T>(
 					timeout_ms,
 				);
 	timer?.unref?.();
+	const deadline =
+		timeout_ms === undefined ? undefined : Date.now() + timeout_ms;
 	const caller_signal = combine_request_signal(
 		typeof options_or_max_retries === 'number'
 			? undefined
@@ -205,6 +207,10 @@ export const retry_with_backoff = async <T>(
 						: 0;
 				const wait = Math.max(retry_after, Math.random() * ceiling);
 				if (wait > wait_remaining) throw error;
+				// A wait the total budget cannot cover would only end in
+				// that budget expiring: report the provider error now.
+				if (deadline !== undefined && wait >= deadline - Date.now())
+					throw error;
 				wait_remaining -= wait;
 				try {
 					await delay(wait, signal);

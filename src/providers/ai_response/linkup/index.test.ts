@@ -83,4 +83,19 @@ describe('LinkupProvider response validation', () => {
 		});
 		expect(fetch_mock).toHaveBeenCalledTimes(1);
 	});
+
+	it('does not retry a paid answer after a transient failure', async () => {
+		vi.spyOn(Math, 'random').mockReturnValue(0);
+		fetch_mock.mockImplementation(
+			async () => new Response('bad gateway', { status: 502 }),
+		);
+		await expect(
+			new LinkupProvider().search({ query: 'question' }),
+		).rejects.toMatchObject({
+			type: 'PROVIDER_ERROR',
+			provider: 'linkup',
+			details: { status: 502 },
+		});
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
+	});
 });

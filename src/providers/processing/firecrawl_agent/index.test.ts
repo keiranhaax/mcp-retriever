@@ -182,14 +182,27 @@ describe('FirecrawlAgentProvider', () => {
 
 	it.each([
 		{
-			label: 'malformed status',
+			label: 'unknown status',
 			body: { status: 'invalid' },
 			type: 'PROVIDER_ERROR',
+		},
+		{
+			label: 'malformed body',
+			body: { status: 7 },
+			type: 'PROVIDER_ERROR',
+			transient: true,
 		},
 		{
 			label: 'invalid JSON',
 			raw: 'private-provider-echo',
 			type: 'PROVIDER_ERROR',
+			transient: true,
+		},
+		{
+			label: 'upstream error',
+			status: 500,
+			type: 'PROVIDER_ERROR',
+			transient: true,
 		},
 		{ label: 'authentication', status: 401, type: 'API_ERROR' },
 		{
@@ -226,28 +239,35 @@ describe('FirecrawlAgentProvider', () => {
 				.mockResolvedValueOnce(
 					json_response({ success: true, id: job_id }),
 				)
-				.mockResolvedValueOnce(
-					new Response(
-						fixture.raw ??
-							JSON.stringify({
-								...fixture.body,
-								private: 'private-provider-echo',
-							}),
-						{ status: fixture.status ?? 200 },
-					),
+				.mockImplementation(
+					async () =>
+						new Response(
+							fixture.raw ??
+								JSON.stringify({
+									...fixture.body,
+									private: 'private-provider-echo',
+								}),
+							{ status: fixture.status ?? 200 },
+						),
 				);
 			const promise = new FirecrawlAgentProvider()
 				.run_agent('private-prompt')
 				.catch((error: unknown) => error);
-			await vi.advanceTimersByTimeAsync(3000);
+			await vi.advanceTimersByTimeAsync(3 * 3000);
 			const error = await promise;
+			// A transient failure is polled through up to three times in
+			// a row, like crawl and extract; anything else ends the wait.
+			const polls = Array.from(
+				{ length: fixture.transient ? 3 : 1 },
+				() => 'GET',
+			);
 			if (fixture.body?.status === 'cancelled') {
 				expect(error).toMatchObject({
 					metadata: { job_id, status: 'cancelled' },
 				});
 				expect(
 					fetch_mock.mock.calls.map(([, options]) => options.method),
-				).toEqual(['POST', 'GET']);
+				).toEqual(['POST', ...polls]);
 				return;
 			}
 			expect(error).toBeInstanceOf(Error);
@@ -259,10 +279,63 @@ describe('FirecrawlAgentProvider', () => {
 				},
 			});
 			expect(JSON.stringify(error)).toContain('action=\\"cancel\\"');
+			expect(error).toMatchObject({
+				details: { job_id, retryable: false },
+			});
 			expect(JSON.stringify(error)).not.toContain('private-');
 			expect(
 				fetch_mock.mock.calls.map(([, options]) => options.method),
-			).toEqual(['POST', 'GET']);
+			).toEqual(['POST', ...polls]);
+		},
+	);
+
+	it('polls through transient status failures to the result', async () => {
+		const job_id = '12345678-1234-4123-8123-123456789abd';
+		fetch_mock
+			.mockResolvedValueOnce(
+				json_response({ success: true, id: job_id }),
+			)
+			.mockResolvedValueOnce(new Response('{}', { status: 500 }))
+			.mockResolvedValueOnce(new Response('not json'))
+			.mockResolvedValueOnce(
+				json_response({ status: 'completed', data: 'Found it' }),
+			);
+		const promise = new FirecrawlAgentProvider()
+			.run_agent('find something')
+			.catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(3 * 3000);
+		expect(await promise).toMatchObject({
+			content: 'Found it',
+			metadata: { job_id },
+		});
+		expect(fetch_mock).toHaveBeenCalledTimes(4);
+	});
+
+	it.each(['status', 'cancel'] as const)(
+		'gives a %s read a short timer of its own, not the job budget',
+		async (action) => {
+			const job_id = '12345678-1234-4123-8123-123456789abe';
+			fetch_mock.mockImplementation(
+				(_url: string, init: RequestInit) =>
+					new Promise((_resolve, reject) =>
+						init.signal?.addEventListener('abort', () =>
+							reject(init.signal?.reason),
+						),
+					),
+			);
+			let settled = false;
+			const promise = new FirecrawlAgentProvider()
+				.manage_job(action, job_id)
+				.catch((error: unknown) => error)
+				.finally(() => {
+					settled = true;
+				});
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(settled).toBe(true);
+			expect(await promise).toMatchObject({
+				details: { cause: 'timeout', job_id },
+			});
+			expect(fetch_mock).toHaveBeenCalledTimes(1);
 		},
 	);
 

@@ -120,6 +120,8 @@ export class ContextSearchProvider implements SearchProvider {
 				timeout_ms: config.search.context_dev.timeout,
 				schema: context_search_response_schema,
 				operation: 'fetch search results',
+				// A partial result list is returned but not replayed.
+				cache_if: (_results, data) => data.partial !== true,
 			},
 			(data) =>
 				(data.results ?? []).flatMap((result): SearchResult[] => {

@@ -21,6 +21,11 @@ if (argv.length > 0) {
 		}),
 	);
 } else {
+	// The proxy hands this process its whole environment, its own key
+	// included. Neither edge key is a server setting: drop both before
+	// any server code can read them or pass them on.
+	delete process.env.MCP_PROXY_API_KEY;
+	delete process.env.MCP_API_KEY;
 	// Fill unset provider settings before any config module reads env.
 	load_credentials_file();
 	const { StdioTransport } = await import('@tmcp/transport-stdio');

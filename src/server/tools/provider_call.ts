@@ -1,6 +1,9 @@
 import { get_job_failure } from '../../common/job_state.js';
 import { get_request_signal } from '../../common/request_context.js';
-import { get_response_metadata } from '../../common/response_metadata.js';
+import {
+	get_response_metadata,
+	usage_is_partial,
+} from '../../common/response_metadata.js';
 import {
 	mark_provider_error,
 	mark_provider_success,
@@ -49,6 +52,8 @@ export interface ProviderCall<T> {
 	 * The cost estimate is kept per unit and scaled by this.
 	 */
 	units?: number;
+	/** How the call is priced, such as its mode; part of the key. */
+	cost_class?: string;
 	/**
 	 * Failures the caller caused itself, such as its own cut-off,
 	 * deadline or request budget. They are released and rethrown
@@ -100,8 +105,12 @@ export const run_provider_call = async <T>(
 	const started = call.started ?? performance.now();
 	const elapsed = () => Math.round(performance.now() - started);
 	// One tool can call one provider in two categories (search and
-	// read), and their costs must not share an estimate.
-	const key = `${call.category}:${call.tool}:${call.provider}`;
+	// read), or in modes that cost differently, and their costs must not
+	// share an estimate.
+	const kind = call.cost_class
+		? `${call.provider}:${call.cost_class}`
+		: call.provider;
+	const key = `${call.category}:${call.tool}:${kind}`;
 	const mark = { tool: call.tool };
 	let lease: SpendLease | undefined;
 	try {
@@ -153,9 +162,18 @@ export const run_provider_call = async <T>(
 			throw error;
 		}
 		const elapsed_ms = elapsed();
-		const outcome = reported_outcome(
-			call.reported_by ? call.reported_by(result) : result,
-		);
+		const reported = call.reported_by
+			? call.reported_by(result)
+			: result;
+		const outcome = reported_outcome(reported);
+		// A result built from replayed, failed or unpriced parts spent
+		// what it reports, but that covers only some of its units: it is
+		// recorded, and like a full replay it teaches the estimate
+		// nothing.
+		const partial =
+			typeof reported === 'object' &&
+			reported !== null &&
+			usage_is_partial(reported);
 		hold_job(outcome);
 		mark_provider_success(call.category, call.provider, {
 			...mark,
@@ -164,10 +182,15 @@ export const run_provider_call = async <T>(
 		});
 		// A job still running has not reported what it costs; teaching
 		// its kind an estimate of 0 would end the probe early.
-		if (!outcome.cached && (!outcome.job_id || outcome.job_terminal))
+		if (
+			!outcome.cached &&
+			!partial &&
+			(!outcome.job_id || outcome.job_terminal)
+		)
 			observed = outcome.usage;
 		if (
 			!lease &&
+			!partial &&
 			outcome.job_id &&
 			outcome.job_terminal &&
 			outcome.usage

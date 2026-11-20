@@ -216,7 +216,7 @@ export const score_run = (manifest, run, options = {}) => {
 	);
 	const providers = [
 		...new Set((run.records ?? []).map((record) => record.provider)),
-	].sort();
+	].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 	const seen = new Set();
 	const rows = [];
 	for (const record of run.records ?? []) {

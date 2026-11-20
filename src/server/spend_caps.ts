@@ -29,10 +29,10 @@ import { ErrorType, ProviderError } from '../common/types.js';
  * a typed error; nothing is rerouted.
  *
  * Calls in flight count against a cap while it applies: each paid call
- * reserves the largest per-call usage seen for its tool and provider,
- * and a call with a known bound (a Firecrawl agent's max_credits)
- * reserves that bound. A started job keeps its bound reserved in the
- * ledger until it reports usage.
+ * reserves the largest per-unit usage among the recent calls of its
+ * kind (tool, provider and cost class), and a call with a known bound
+ * (a Firecrawl agent's max_credits) reserves that bound. A started job
+ * keeps its bound reserved in the ledger until it reports usage.
  */
 
 export type SpendUnit = 'usd' | 'credits';
@@ -259,6 +259,9 @@ const ledger_path = () => join(ensure_result_dir(), LEDGER_FILE);
 // Last state this process wrote or read; the fallback when the file
 // cannot be read, so caps keep applying within the process regardless.
 let memory: Ledger | undefined;
+// The last write failed, so memory holds spend the file lacks.
+let unsaved = false;
+let last_write: { ok: boolean; at: Date; error?: string } | undefined;
 const warned = new Set<string>();
 const warn_once = (what: string, error: unknown) => {
 	const code = (error as NodeJS.ErrnoException)?.code ?? 'unknown';
@@ -359,33 +362,154 @@ const parse_ledger = (text: string): Ledger | undefined => {
 	return ledger;
 };
 
+// A write cut short (a crash before the data reached the disk) leaves
+// a prefix of the JSON. Cut it after the last complete member and close
+// what is still open, so the entries before the damage still count.
+// Anything this cannot repair is left to parse_ledger to refuse.
+const close_cut_json = (text: string): string | undefined => {
+	const open: string[] = [];
+	let cut: string | undefined;
+	let in_string = false;
+	let escaped = false;
+	for (let index = 0; index < text.length; index++) {
+		const char = text[index];
+		if (in_string) {
+			if (escaped) escaped = false;
+			else if (char === '\\') escaped = true;
+			else if (char === '"') in_string = false;
+		} else if (char === '"') in_string = true;
+		else if (char === '{') open.push('}');
+		else if (char === '[') open.push(']');
+		else if (char === '}' || char === ']') open.pop();
+		else if (char === ',')
+			cut = text.slice(0, index) + [...open].reverse().join('');
+	}
+	return cut;
+};
+
+// The larger figure of two copies of one period; a later period
+// replaces an earlier one.
+const larger_totals = (
+	ours: PeriodTotals,
+	theirs: PeriodTotals,
+): PeriodTotals =>
+	ours.period === theirs.period
+		? {
+				period: ours.period,
+				usd: Math.max(ours.usd, theirs.usd),
+				credits: Math.max(ours.credits, theirs.credits),
+			}
+		: ours.period > theirs.period
+			? ours
+			: theirs;
+
+/**
+ * This process's copy after a failed write, combined with the file:
+ * the larger figure per provider and period, so neither this process's
+ * unsaved spend nor another process's updates are lost. A job this
+ * process knows keeps its own reservation state, with the larger
+ * high-water marks.
+ */
+const combine = (ours: Ledger, theirs: Ledger): Ledger => {
+	const ledger = empty_ledger();
+	for (const provider of new Set([
+		...Object.keys(theirs.providers),
+		...Object.keys(ours.providers),
+	])) {
+		const mine = ours.providers[provider];
+		const other = theirs.providers[provider];
+		ledger.providers[provider] =
+			mine && other
+				? {
+						day: larger_totals(mine.day, other.day),
+						month: larger_totals(mine.month, other.month),
+					}
+				: (mine ?? other)!;
+	}
+	const job_key = (job: JobRecord) => `${job.provider}:${job.id}`;
+	const jobs = new Map(theirs.jobs.map((job) => [job_key(job), job]));
+	for (const job of ours.jobs) {
+		const other = jobs.get(job_key(job));
+		jobs.delete(job_key(job));
+		jobs.set(job_key(job), {
+			...job,
+			usd: Math.max(job.usd, other?.usd ?? 0),
+			credits: Math.max(job.credits, other?.credits ?? 0),
+		});
+	}
+	ledger.jobs = [...jobs.values()];
+	trim_jobs(ledger.jobs);
+	return ledger;
+};
+
+// Keep a malformed ledger beside the new one for the operator to
+// inspect; returns the kept file's name. A rename that fails here fails
+// for the write as well (both need the directory), except when another
+// process moved the file first, so nothing overwrites it unkept.
+const keep_malformed = (path: string): string | undefined => {
+	const stamp = new Date().toISOString().replace(/[-:.]/g, '');
+	const kept = `${LEDGER_FILE}.malformed-${stamp}`;
+	try {
+		renameSync(path, join(ensure_result_dir(), kept));
+		return kept;
+	} catch (error) {
+		warn_once('move', error);
+		return undefined;
+	}
+};
+
+const recover = (path: string, text: string): Ledger => {
+	const closed = close_cut_json(text);
+	const salvaged =
+		closed === undefined ? undefined : parse_ledger(closed);
+	const kept = keep_malformed(path);
+	if (kept)
+		console.warn(
+			salvaged
+				? `Spend ledger parse failed (malformed); moved it to ${kept} and kept the totals before the damage`
+				: `Spend ledger parse failed (malformed); moved it to ${kept}; nothing in it could be read`,
+		);
+	// Left in place, every read meets it again: say so once.
+	else warn_once('parse', { code: 'malformed' });
+	const recovered = combine(
+		memory ?? empty_ledger(),
+		salvaged ?? empty_ledger(),
+	);
+	if (kept) save(recovered);
+	else {
+		memory = recovered;
+		unsaved = true;
+	}
+	return recovered;
+};
+
 const load = (): Ledger => {
+	let path: string;
 	let text: string;
 	try {
 		// The path is inside the try: a result directory that cannot be
 		// created is a read failure, not a reason to fail the call.
-		text = readFileSync(ledger_path(), 'utf8');
+		path = ledger_path();
+		text = readFileSync(path, 'utf8');
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
 			warn_once('read', error);
 		return memory ?? empty_ledger();
 	}
 	const parsed = parse_ledger(text);
-	if (!parsed) {
-		warn_once('parse', { code: 'malformed' });
-		return memory ?? empty_ledger();
-	}
-	memory = parsed;
-	return parsed;
+	if (!parsed) return recover(path, text);
+	memory = unsaved && memory ? combine(memory, parsed) : parsed;
+	return memory;
 };
 
 // Write to a sibling temp file and rename so readers never see a torn
 // ledger. All ledger work is synchronous, so concurrent tool calls in
 // this process serialize naturally; a second process sharing the
 // directory re-reads before each update, which keeps lost updates to
-// the rename window. A failed write keeps the in-process copy, so caps
-// still apply to this process; it never turns a finished paid call
-// into an error.
+// the rename window. After a failed write the in-process copy stays
+// authoritative: later reads combine it with the file instead of
+// replacing it, so caps still apply to this process. It never turns a
+// finished paid call into an error.
 const save = (ledger: Ledger) => {
 	memory = ledger;
 	let temp: string | undefined;
@@ -394,7 +518,17 @@ const save = (ledger: Ledger) => {
 		temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
 		writeFileSync(temp, JSON.stringify(ledger), { mode: 0o600 });
 		renameSync(temp, path);
+		unsaved = false;
+		last_write = { ok: true, at: new Date() };
 	} catch (error) {
+		unsaved = true;
+		last_write = {
+			ok: false,
+			at: new Date(),
+			error: String(
+				(error as NodeJS.ErrnoException)?.code ?? 'unknown',
+			),
+		};
 		warn_once('write', error);
 		if (temp === undefined) return;
 		try {
@@ -613,9 +747,27 @@ interface InFlight {
 }
 
 const in_flight = new Set<InFlight>();
-// Largest per-call usage seen per kind of call (tool and provider).
-const estimates = new Map<string, { usd: number; credits: number }>();
+// The per-unit usage of the last calls of each kind (tool, provider
+// and cost class); the estimate is their largest, so one dear call
+// stops pricing its kind after RECENT_OBSERVATIONS cheaper ones.
+const estimates = new Map<
+	string,
+	Array<{ usd: number; credits: number }>
+>();
 const MAX_ESTIMATES = 256;
+const RECENT_OBSERVATIONS = 16;
+
+const estimate_for = (key: string) => {
+	const observed = estimates.get(key);
+	if (!observed) return undefined;
+	let usd = 0;
+	let credits = 0;
+	for (const entry of observed) {
+		usd = Math.max(usd, entry.usd);
+		credits = Math.max(credits, entry.credits);
+	}
+	return { usd, credits };
+};
 const waiters = new Set<() => void>();
 
 const amount_of = (value: unknown) => (is_amount(value) ? value : 0);
@@ -748,15 +900,14 @@ export const note_spend_estimate = (
 	key: string,
 	usage: SpendUsage | null,
 ): void => {
-	const previous = estimates.get(key);
+	const observed = estimates.get(key) ?? [];
 	estimates.delete(key);
-	estimates.set(key, {
-		usd: Math.max(previous?.usd ?? 0, amount_of(usage?.usd)),
-		credits: Math.max(
-			previous?.credits ?? 0,
-			amount_of(usage?.credits),
-		),
+	observed.push({
+		usd: amount_of(usage?.usd),
+		credits: amount_of(usage?.credits),
 	});
+	if (observed.length > RECENT_OBSERVATIONS) observed.shift();
+	estimates.set(key, observed);
 	if (estimates.size > MAX_ESTIMATES)
 		estimates.delete(estimates.keys().next().value!);
 };
@@ -790,17 +941,17 @@ export interface SpendReservationOptions {
  * Admit a paid call against every cap matching its provider, or throw
  * the typed spend_cap refusal. While a cap the provider can add to
  * applies, the admitted call stays counted until the lease is released.
- * A call reserves the largest per-unit cost seen for its kind times its
- * own units. A call with neither a bound nor an estimate for its kind
- * is a probe: at most one probe per account runs at a time, and other
- * calls of unknown cost wait for it instead of being refused. Calls of
- * known cost are admitted beside it. While calls of one kind cost about
- * the same per unit, recorded spend can exceed a cap by at most one
- * call of unknown cost plus one call of known cost; an option that
- * makes a call dearer per unit than any seen since the restart (a
- * deeper search mode, a larger result limit) can overrun by the
- * difference. Without a matching cap this is one settings read and the
- * call never waits.
+ * A call reserves the largest per-unit cost among the recent calls of
+ * its kind times its own units. A call with neither a bound nor an
+ * estimate for its kind is a probe: at most one probe per account runs
+ * at a time, and other calls of unknown cost wait for it instead of
+ * being refused. Calls of known cost are admitted beside it. While
+ * calls of one kind cost about the same per unit, recorded spend can
+ * exceed a cap by at most one call of unknown cost plus one call of
+ * known cost; an option that makes a call dearer per unit than the
+ * recent ones of its kind (a deeper search, a larger result limit) can
+ * overrun by the difference. Without a matching cap this is one
+ * settings read and the call never waits.
  */
 export const reserve_spend = async (
 	provider: string,
@@ -827,7 +978,7 @@ export const reserve_spend = async (
 		if (hit) throw cap_error(provider, hit);
 		// Usage this provider never reports cannot move these caps.
 		if (!tracked.length) return unreserved;
-		const per_unit = estimates.get(key);
+		const per_unit = estimate_for(key);
 		const estimate =
 			bound ??
 			(per_unit && {
@@ -949,12 +1100,22 @@ export const get_spend_snapshot = (now = new Date()) => {
 		enabled: true as const,
 		caps: caps.map((cap) => ({ ...cap })),
 		accounts: snapshot,
+		// Whether this process's last ledger write reached the disk;
+		// null before its first. After a failure the totals above are
+		// this process's own and the file is behind them.
+		ledger: {
+			last_write_ok: last_write?.ok ?? null,
+			last_write_at: last_write?.at.toISOString() ?? null,
+			last_write_error: last_write?.error ?? null,
+		},
 	};
 };
 
 /** Test support: forget the in-process copy; the file is left alone. */
 export const reset_spend_ledger = () => {
 	memory = undefined;
+	unsaved = false;
+	last_write = undefined;
 	warned.clear();
 	announced = undefined;
 	estimates.clear();

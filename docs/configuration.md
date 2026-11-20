@@ -11,10 +11,12 @@ the affected tools. Keep credentials out of source control.
 URLs to `~/.config/mcp-retriever/credentials.env` (under
 `$XDG_CONFIG_HOME` when that is set), as `NAME=value` lines in a file
 with mode `0600`. A leading `export` is accepted, and in an unquoted
-value a space followed by `#` starts a comment. Rewrites keep your
+value a space followed by `#` starts a comment. A quoted value ends at
+its closing quote, which only a comment may follow. Rewrites keep your
 comments and any lines they cannot parse, and a symlinked file is
-written through to its target. Lines that are not `NAME=value` are
-ignored and reported by line number at startup and in
+written through to its target. Lines that are not `NAME=value`,
+including a value whose quote is never closed or is followed by more
+text, are ignored and reported by line number at startup and in
 `mcp-retriever keys list`. At startup, the server loads provider keys
 and URLs, `RETRIEVER_SPEND_CAPS`,
 `RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS`, and `RETRIEVER_TOOL_GROUPS`
@@ -23,6 +25,9 @@ environment. Nonempty environment values take precedence; an empty
 provider key can be filled from the file. An explicitly empty
 `RETRIEVER_*` control keeps its meaning. On non-Windows systems, a
 file accessible to other users is ignored with a warning.
+`mcp-retriever keys list`, `keys test` and the keys menu say so too,
+with the `chmod 600` command, and still show the masked values the
+file holds.
 
 When setup rewrites a JSON client config it first saves a private
 (`0600`) backup beside it as `.bak`, then `.bak.1`, `.bak.2` and so
@@ -30,12 +35,17 @@ on; an existing backup is never replaced. Keys that were inline in the
 old entry remain in that backup, and setup names them. If an inline
 key differs from the saved one, setup asks which to keep.
 `RETRIEVER_*` controls set inline in a client entry stay there and
-override the credentials file for that client.
+override the credentials file for that client. An existing entry that
+connects by URL or another transport (`url`, `serverUrl`, `httpUrl`,
+or a `type` other than `stdio`) is replaced, not merged; the backup
+keeps it. A `RETRIEVER_CREDENTIALS_FILE` set inline also stays, and
+setup warns when it points that client at another file or at `none`.
 
 `RETRIEVER_CREDENTIALS_FILE` moves the file, and the value `none`
-disables it. The native HTTP launcher sets it to `none` unless `.env`
-names a file, so a deployment's providers come only from its
-environment allowlist.
+disables it. With `none` set, the keys commands still edit the default
+file and say that the server loads nothing from it. The native HTTP
+launcher sets it to `none` unless `.env` names a file, so a
+deployment's providers come only from its environment allowlist.
 
 ## Client example with every provider
 
@@ -90,6 +100,11 @@ Choose only the providers you need.
 | `RETRIEVER_SPEND_CAPS`                  | Optional per-account spending caps; see below                   |
 | `RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS` | Ceiling on one Firecrawl agent job's `max_credits`, 1000        |
 | `RETRIEVER_PROVIDER_COOLDOWN_MS`        | Default provider cooldown, 60000; `0` disables; see below       |
+| `RETRIEVER_HTTP_CACHE_BYTES`            | Response cache size; off unless set, at most 256 MiB; see below |
+| `RETRIEVER_HTTP_CACHE_TTL_MS`           | Cache entry lifetime, default 5 minutes, at most 24 hours       |
+| `RETRIEVER_CALL_LOG`                    | `1` or `true` logs one stderr line per provider call            |
+| `RETRIEVER_STDIO_MAX_FRAME_BYTES`       | Longest stdio request line, default 4 MiB, at most 16 MiB       |
+| `RETRIEVER_STDIO_MAX_OUTPUT_BYTES`      | Unwritten stdio output, default 1 MiB, at most 16 MiB           |
 
 The HTTP deployment (`start-server.sh` and the guard) also reads
 these; see [Deployment](deployment.md) for the rest of the guard
@@ -102,6 +117,19 @@ settings:
   than `RETRIEVER_MAX_INFLIGHT`.
 - `GUARD_MAX_LISTEN_STREAMS`: open `subscriptions/listen` streams,
   default 4, separate from work slots.
+- `GUARD_UPSTREAM_HOST`: address the proxy binds and the guard
+  forwards to, default `127.0.0.1`. The guard reads it, but it is not
+  on the launcher's allowlist, so under `start-server.sh` the proxy
+  always binds `127.0.0.1`. Keep it a loopback address when you start
+  `dist/guard.js` another way.
+- `GUARD_MAX_TREE_RSS_MB`: memory limit in MiB for the guard's
+  process-tree watchdog (Linux). `start-server.sh` defaults it to
+  1024; `0`, or leaving it unset when you start the guard by hand,
+  turns it off. See [Deployment](deployment.md) for what it measures.
+- `RETRIEVER_GITHUB_ENV_FILE`: file the launcher reads the GitHub
+  token from at start (default `/home/ubuntu/copilot-api/.env`). Set
+  it in the launcher's own environment (PM2), not in `.env`, which is
+  read later.
 - `BRAVE_API_KEYS` / `BRAVE_SEARCH_API_KEYS` (comma-separated) or
   `..._FILE` (one key per line): a Brave key pool, rotated one
   position per start into `BRAVE_API_KEY`; state in
@@ -122,14 +150,20 @@ Verified against provider documentation on 2026-10-19:
   `context_answers` provider (`context_mode` `fast` or `ultra`,
   optional `json_format`); `ultra` costs about ten times `fast`.
   Context.dev highlights are also available in the search and read
-  tools.
+  tools. A read that one URL refuses with a 4xx (other than 401, 402
+  or 429, or an entitlement or missing-endpoint answer) returns the
+  other pages and lists that URL in `metadata.failed_urls`.
 - **Exa:** `web_search` `search_type` accepts `lite`, a cheapest
   cache-only type that rejects `additional_queries`, `output_schema`,
   `system_prompt`, and content options other than `text`,
   `highlights`, and `snapshotAsOf`. `instant`, `fast`, and
   `deep-reasoning` are legacy types. Provider warnings and notices are
   returned as bounded `provider_warnings` and `provider_notices`
-  metadata.
+  metadata. `deep-lite`, `deep` and `deep-reasoning` searches get the
+  deep research timeout (70 s) and are never retried automatically.
+  Request-level fields (`requestId`, `costDollars`, `output`,
+  `provider_warnings`, `provider_notices`) are on the first result
+  only.
 - **Firecrawl:** search `categories` are `developer`, `gov`,
   `research`, and `pdf`; `github` is no longer accepted. Paper records
   under `data.research` are parsed ahead of Firecrawl's 2026-11-16
@@ -138,6 +172,14 @@ Verified against provider documentation on 2026-10-19:
 - **Credits:** HTTP 402 from any provider is reported as credits
   exhausted or payment required. It is not retried and the provider
   body is not echoed.
+- **Paid answers:** `exa_answer`, `brave_answers` and `linkup` are not
+  retried automatically, like Exa deep research and Context.dev
+  Answers. `ai_search` refuses `output_schema`, `exa_deep_search_type`
+  and `system_prompt` for any provider but `exa_deep_research`,
+  `context_mode` and `json_format` for any but `context_answers`, and
+  all five with `action=status`.
+- **Brave images:** an image search without `count` asks for 20
+  results; image and thumbnail URLs are in result metadata only.
 
 ## Result store
 
@@ -147,11 +189,15 @@ content bytes per request, including when a single line is longer. Use
 `next_offset` as the next `offset`, and `next_byte_offset` as the next
 `byte_offset` (reset to zero when absent). Line-limited pages omit
 their separator newline; byte-limited pages preserve it. The stored
-`FULL RESULT JSON` section retains every original field; the preceding
-text and bounded section outline are navigation aids. The
-inline/offload threshold is 80,000 UTF-8 bytes including JSON escaping
-in the MCP text payload. Near the storage quota, only the canonical
-JSON view is stored; optional readable copies are omitted.
+`FULL RESULT JSON` section holds the canonical result: every field,
+except a `content` that `raw_contents` rebuilds exactly (their
+contents joined with a blank line). The text before it shows one
+`URL:` section per `raw_contents` page, or `content` when there is no
+`raw_contents`; it and the bounded section outline are navigation
+aids. The inline/offload threshold is 80,000 UTF-8 bytes including
+JSON escaping in the MCP text block; `structuredContent` is not
+counted. Near the storage quota, only the canonical JSON view is
+stored; optional readable copies are omitted.
 
 ## Optional capability groups
 
@@ -185,25 +231,36 @@ no reported usage can reach, which can only block at `0`.
 
 Only provider-reported usage from real requests counts. Exa returns
 USD. Tavily search and extract request usage explicitly and return
-credits. Firecrawl scrape, search and agent return credits; Firecrawl
-crawl, extract, map and actions report none. HTTP cache hits and
-repeated job status reads add nothing. Usage is recorded as soon as
-the provider answers, so a later local failure does not lose it.
+credits. Firecrawl scrape, search, agent, crawl, extract, map and
+actions count the credits a response reports (`creditsUsed`, at the
+top level or under `metadata`); a response without it counts nothing.
+A crawl counts its job total, or the sum of its pages' credits when
+the status has no total. HTTP cache hits and repeated job status reads
+add nothing. Usage is recorded as soon as the provider answers, so a
+later local failure does not lose it.
 
 Calls in flight count against the cap. Each one reserves the largest
-cost per unit seen so far for its kind of call (the tool, the
-provider, and whether it searches or reads) times its own units: the
-distinct URLs of a `web_extract` or `web_read` list, otherwise one. A
-call whose kind has no cost seen yet since the restart is a probe; a
-start that returns a job still running reports no cost, so its kind
-stays a probe. At most one probe runs per account at a time; other
-calls of unknown cost on that account wait for it, up to their own
-deadline or cancellation, while calls of known cost go ahead. While
-calls of one kind cost about the same per unit, recorded spend can
-exceed a cap by at most one call of unknown cost plus one call of
-known cost. An option that makes a call dearer per unit than any seen
-since the restart, such as a deeper search mode, a larger `limit` or
-added contents, can overrun by the difference.
+cost per unit among the last 16 calls of its kind (the tool, the
+provider, whether it searches or reads, the mode and
+`extract_depth: advanced` of `web_extract`, the mode of
+`context_web_extract`, and the Exa `search_type` of `web_search`)
+times its own units: the distinct URLs of a `web_extract` or
+`web_read` list, the hits a Firecrawl `web_extract` search may return
+(`firecrawl_search_options.limit`, default 5, or 10 with
+`extract_depth: advanced`), otherwise one. A call whose kind has no
+cost seen yet since the restart is a probe; a start that returns a job
+still running reports no cost, so its kind stays a probe. A result
+assembled from several calls, such as a URL list where some pages came
+from the cache, failed or reported no usage, counts what it cost but
+teaches the estimate nothing, like a full cache replay. At most one
+probe runs per account at a time; other calls of unknown cost on that
+account wait for it, up to their own deadline or cancellation, while
+calls of known cost go ahead. While calls of one kind cost about the
+same per unit, recorded spend can exceed a cap by at most one call of
+unknown cost plus one call of known cost. An option that makes a call
+dearer per unit than the recent calls of its kind, such as a deeper
+search mode, a larger `limit` or added contents, can overrun by the
+difference.
 
 A Firecrawl agent start reserves its `max_credits` (default 100, at
 most `RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS`) and is refused when it
@@ -219,21 +276,30 @@ cancelled it. Providers that report no usage can only be stopped with
 a cap of `0`.
 
 Running totals persist in `spend-ledger.json` inside the result
-directory (mode `0600`, atomic writes). When a cap is reached, every
-tool that would start paid work on that account returns a `spend_cap`
-error naming the account, cap and `reset_at`; nothing is rerouted, and
-job status or cancel actions stay available. The
-`retriever://providers/status` resource reports `spend_caps` with
-current totals, reservations still held by started jobs
-(`reserved_usd`, `reserved_credits`), caps and reset times per
-account.
+directory (mode `0600`, atomic writes). If a write fails, on a full
+disk for example, the server keeps counting in memory and combines
+that with the file on every read, keeping the larger figure per
+provider and period, until a write succeeds. A ledger that cannot be
+parsed is moved aside as `spend-ledger.json.malformed-<UTC time>`,
+which stderr names: the totals written before the damage are kept, and
+a file with nothing readable starts a new ledger. Kept files are never
+deleted automatically. When a cap is reached, every tool that would
+start paid work on that account returns a `spend_cap` error naming the
+account, cap and `reset_at`; nothing is rerouted, and job status or
+cancel actions stay available. The `retriever://providers/status`
+resource reports `spend_caps` with current totals, reservations still
+held by started jobs (`reserved_usd`, `reserved_credits`), caps and
+reset times per account, and under `ledger` whether this process's
+last ledger write worked (`last_write_ok`, `last_write_at`,
+`last_write_error`).
 
 ## Provider cooldown
 
 When a provider call ends, after its retries, in a rate limit (HTTP
 429, or a provider's own rate-limit signal) or a 5xx, that provider
-enters a short in-memory cooldown. The window is the provider's
-`Retry-After` when present, clamped to 15 minutes, otherwise
+enters a short in-memory cooldown. The window is the provider's reset
+time when it sent one (`Retry-After`, or on a 429 without it an
+unambiguous `X-RateLimit-Reset`), clamped to 15 minutes, otherwise
 `RETRIEVER_PROVIDER_COOLDOWN_MS` (default 60000; `0` disables the
 feature). Authentication, entitlement, validation, local timeouts,
 empty outcomes (`no_content`, `no_results`) and policy refusals never
@@ -245,9 +311,61 @@ provider is one failed source. The `retriever://providers/status`
 resource shows `cooldown_until` per provider while a window is active.
 A rate limit belongs to the credential, so it cools every provider of
 the family (Brave search, news, media, LLM context and answers
-together). A 5xx cools only the category and provider pair that
-provider health tracks, so a failing Tavily extract leaves Tavily
-search usable. A restart clears every cooldown.
+together). When `BRAVE_ANSWERS_API_KEY` is set to a key other than
+`BRAVE_API_KEY`, Brave answers is a credential of its own: its rate
+limits cool only it, and Brave search's do not cool it. Spending caps
+and concurrency still treat Brave as one family. A 5xx cools only the
+category and provider pair that provider health tracks, so a failing
+Tavily extract leaves Tavily search usable. A restart clears every
+cooldown.
+
+## HTTP response cache
+
+`RETRIEVER_HTTP_CACHE_BYTES` turns on an in-memory cache of idempotent
+provider responses. It is off when unset, empty, `0` or not a whole
+number, and a value above 256 MiB is capped there. An identical
+request within `RETRIEVER_HTTP_CACHE_TTL_MS` (default 300000, five
+minutes; at most 24 hours; an invalid value keeps the default) reuses
+the stored body instead of making another paid call. Only calls that
+opt in are cached, never job creation, status or cancellation; the
+Firecrawl rules are under
+[Self-hosted Firecrawl](#self-hosted-firecrawl). Cache keys never
+include credential headers, the cache lives only in the server
+process, and a restart empties it. A cache hit adds nothing to the
+spending caps.
+
+Other providers are cached only when the outcome is complete. A
+Context.dev page that failed or came back empty, a Tavily extract or
+Exa contents batch with a failed URL, and a partial Context.dev answer
+or search are returned once and requested again on the next call; an
+Exa find-similar call with no results is a `no_results` error.
+Context.dev lookups made with GET (scrape markdown, HTML and images,
+sitemap, map, screenshot, brand, styleguide, fonts, classification and
+transaction lookups) are cached too, unless `maxAgeMs` is below
+`RETRIEVER_HTTP_CACHE_TTL_MS`. Its POST calls (crawl, web search,
+news) are never cached.
+
+## Call log
+
+`RETRIEVER_CALL_LOG=1` (or `true`) writes one line to stderr per
+provider call, for example
+`retriever call tool=web_search provider=search/tavily outcome=ok ms=812 credits=1`.
+`outcome` is `ok` or the error kind; `credits=` and `usd=` appear when
+the provider reported usage, and `cached=1` marks a cache hit. The
+line holds names and numbers only, never a query, URL, key or response
+text. Any other value leaves the log off.
+
+## Stdio limits
+
+The patched stdio transport bounds both directions.
+`RETRIEVER_STDIO_MAX_FRAME_BYTES` (default 4194304, 4 MiB) is the
+longest request line it accepts. `RETRIEVER_STDIO_MAX_OUTPUT_BYTES`
+(default 1048576, 1 MiB) bounds output a slow reader has not taken
+yet. A request line or a pending response beyond its limit closes the
+transport, and the server exits instead of buffering without bound.
+Both take a positive integer up to 16777216 (16 MiB); an empty or
+invalid value stops startup with `Invalid <NAME>`. The native and
+Docker launchers pass both through.
 
 ## Error kinds
 
@@ -257,8 +375,15 @@ provider answered but the URL held no extractable content;
 outcomes rather than failures: they are never retryable, show the
 provider's fixed message, and leave provider health and cooldowns
 alone. `rate_limit` errors carry `retry_at` when the provider sent a
-usable `Retry-After`. A damaged stored result read through
-`result_read` is a `storage_failure`.
+usable `Retry-After` or, on a 429 without it, an `X-RateLimit-Reset`
+that can mean only one thing: seconds until reset up to one day or an
+epoch time within the next day. With one value per window, as Brave
+sends, the reset that binds is the largest among the windows whose
+`X-RateLimit-Remaining` is 0, or the smallest when none is; windows
+that cannot be paired give no reset time. A retry whose wait would
+outlast the call's total budget is not attempted; the rate limit is
+reported at once. A damaged stored result read through `result_read`
+is a `storage_failure`.
 
 An HTTP 403 is `entitlement` only when the provider's structured error
 says the key lacks access, or when the response carries no structured
@@ -268,8 +393,15 @@ not retried, and reads `Provider rejected the request (HTTP 403)`. In
 a Firecrawl scrape batch that page is one `blocked` entry and the
 other pages are returned; as the only page of a call it marks the
 provider's health `provider_error` until its next success. GitHub
-search reads every 403 that is not a rate limit as `entitlement`: the
-token lacks the scope or access the search needs.
+search reads a 403 that names a secondary rate limit or abuse
+detection as `rate_limit`, retrying after one minute unless
+`Retry-After`, or `x-ratelimit-reset` with the primary quota spent,
+says otherwise. It reads every other 403 that is not a rate limit as
+`entitlement`: the token lacks the scope or access the search needs.
+
+Reading `retriever://search/{provider}/info` for a provider that is
+not configured, or a provider-info URI that names none, returns a
+JSON-RPC invalid-params error (-32602) with fixed text.
 
 ## GitHub token
 
@@ -290,10 +422,12 @@ final origin; a redirecting alias (for example `http://` to
 `https://`) fails. Results carry the engines that produced them;
 `include_domains` and `exclude_domains` are sent to the instance as
 `site:` and `-site:` terms and applied again locally after retrieval,
-and `limit` truncates the instance's single result page. SearXNG
-reports no usage, so only a spending cap of `0` or the request budget
-bounds it, and its health, cooldown and metrics are keyed
-`search:searxng`.
+and `limit` truncates the instance's single result page. An empty
+answer while the instance reports `unresponsive_engines` is a
+retryable upstream failure ("SearXNG engines did not respond"), not
+`no_results`. SearXNG reports no usage, so only a spending cap of `0`
+or the request budget bounds it, and its health, cooldown and metrics
+are keyed `search:searxng`.
 
 ## Self-hosted Firecrawl
 
@@ -354,29 +488,35 @@ per wave of four concurrent scrapes, at most five minutes; when it
 expires, finished pages are returned and the rest are marked
 `timeout`.
 
-Crawl and extract status polls survive up to two consecutive 5xx,
-network or malformed responses; the third ends the wait. Any error
-after a job was accepted carries its `job_id` and is not retryable,
-because a new call would start a second paid job. A crawl that stops
-waiting before a terminal status is cancelled remotely (best effort).
-Pages a crawl already delivered are returned with `partial: true` and
-a `truncation_reason` of `poll_exhausted`, `poll_failed`, `job_failed`
-or `job_cancelled`. Crawls fetch at most ten result pages, each
-continuation with its own 30-second timeout, and report `truncated`,
-`next`, and the provider's totals when more remain. A continuation
-that fails returns the pages so far with
+Crawl, extract and agent status polls survive up to two consecutive
+5xx, network or malformed responses; the third ends the wait. Any
+error after a job was accepted carries its `job_id` and is not
+retryable, because a new call would start a second paid job. A crawl
+that stops waiting before a terminal status is cancelled remotely
+(best effort). Pages a crawl already delivered are returned with
+`partial: true` and a `truncation_reason` of `poll_exhausted`,
+`poll_failed`, `job_failed` or `job_cancelled`. Crawls fetch at most
+ten result pages, each continuation with its own 30-second timeout,
+and report `truncated`, `next`, and the provider's totals when more
+remain. A continuation that fails returns the pages so far with
 `truncation_reason: "continuation_failed"` and the failed `next`.
 Extraction polls for its whole 60-second budget; when it expires, the
 error keeps the `job_id` and says the job may still finish at the
 provider, which cannot be resumed through this tool.
 
+Status polls and cancels of accepted jobs use two slots of their own
+per provider family, so a running scrape batch cannot hold back a
+cancel or a status read. An agent status or cancel action has a
+30-second timeout.
+
 Scrape, search and map responses may be reused from the local HTTP
-cache, except a scrape, or the hit scrapes of a search, that sets
-`maxAge: 0`, `zeroDataRetention: true` or `storeInCache: false`. A
-response is cached only after it passed validation, so a failed, empty
-or malformed answer is never replayed: an empty scrape, a search with
-no hits or a map with no links reaches Firecrawl again on the next
-call.
+cache, except a scrape, or the hit scrapes of a search, that sets any
+`maxAge`, `zeroDataRetention: true` or `storeInCache: false`. A local
+entry cannot prove how old its page is, so a caller bounding the age
+always reaches Firecrawl. A response is cached only after it passed
+validation, so a failed, empty or malformed answer is never replayed:
+an empty scrape, a search with no hits or a map with no links reaches
+Firecrawl again on the next call.
 
 Extraction URL and Context domain/direct-URL checks reject literal
 private/reserved addresses and local names. They are not an SSRF

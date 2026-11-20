@@ -11,6 +11,8 @@ import {
 	get_available_providers,
 	initialize_web_search,
 } from '../../../server/tools/web_search.js';
+import { public_error_metadata } from '../../../common/errors.js';
+import { is_retryable_error } from '../../../common/retry.js';
 import { SearxngSearchProvider, searxng_base_url } from './index.js';
 
 const fetch_mock = vi.fn();
@@ -258,4 +260,54 @@ describe('SearXNG search', () => {
 			new SearxngSearchProvider().search({ query: 'needle' }),
 		).rejects.toMatchObject({ type: 'PROVIDER_ERROR' });
 	});
+});
+
+describe('SearXNG engine failures', () => {
+	const answer = (results: unknown[], unresponsive: unknown) =>
+		fetch_mock.mockImplementation(async () =>
+			Response.json({
+				query: 'needle',
+				results,
+				unresponsive_engines: unresponsive,
+			}),
+		);
+
+	it('reports no results from failed engines as a retryable provider error', async () => {
+		vi.spyOn(Math, 'random').mockReturnValue(0);
+		answer(
+			[],
+			[
+				['google', 'CAPTCHA'],
+				['duckduckgo', 'timeout'],
+			],
+		);
+		const error = await new SearxngSearchProvider()
+			.search({ query: 'needle' })
+			.catch((failure: unknown) => failure);
+		expect(error).toMatchObject({
+			type: 'PROVIDER_ERROR',
+			provider: 'searxng',
+			message: 'SearXNG engines did not respond',
+			details: { retryable: true, public: true },
+		});
+		expect(is_retryable_error(error)).toBe(true);
+		expect(public_error_metadata(error).kind).not.toBe('no_results');
+	});
+
+	it('keeps results that answered beside failed engines', async () => {
+		answer([item('https://a.example/1')], [['google', 'CAPTCHA']]);
+		await expect(
+			new SearxngSearchProvider().search({ query: 'needle' }),
+		).resolves.toHaveLength(1);
+	});
+
+	it.each([[[]], [undefined]])(
+		'keeps an empty answer with unresponsive_engines %j a plain empty list',
+		async (unresponsive) => {
+			answer([], unresponsive);
+			await expect(
+				new SearxngSearchProvider().search({ query: 'needle' }),
+			).resolves.toEqual([]);
+		},
+	);
 });

@@ -21,6 +21,9 @@ export default defineConfig({
 		setupFiles: ['src/test_setup.ts'],
 	},
 	fmt: {
+		// Local agent settings (.claude/settings.local.json) are not
+		// project files.
+		ignorePatterns: ['.claude/**'],
 		useTabs: true,
 		singleQuote: true,
 		printWidth: 70,

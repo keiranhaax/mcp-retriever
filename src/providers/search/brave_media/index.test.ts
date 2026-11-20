@@ -154,3 +154,55 @@ describe('Brave media parameters', () => {
 		expect(videos.get('country')).toBe('ALL');
 	});
 });
+
+describe('Brave image results', () => {
+	const image_hit = {
+		title: 't',
+		url: 'https://e.com/p',
+		source: 'e.com',
+		confidence: 'high',
+		properties: { url: 'https://e.com/i.jpg', width: 10, height: 10 },
+		thumbnail: {
+			src: 'https://imgs.search.brave.com/' + 'a'.repeat(150),
+		},
+		meta_url: { hostname: 'e.com' },
+	};
+
+	it('asks for 20 images when count is omitted', async () => {
+		fetch_mock.mockImplementation(
+			async () => new Response(JSON.stringify({ results: [] })),
+		);
+		await new BraveMediaSearchProvider().search({
+			query: 'cats',
+			type: 'images',
+		});
+		const url = new URL(fetch_mock.mock.calls[0][0]);
+		expect(url.searchParams.get('count')).toBe('20');
+		fetch_mock.mockClear();
+		await new BraveMediaSearchProvider().search({
+			query: 'cats',
+			type: 'images',
+			count: 150,
+		});
+		expect(
+			new URL(fetch_mock.mock.calls[0][0]).searchParams.get('count'),
+		).toBe('150');
+	});
+
+	it('keeps image and thumbnail URLs in metadata only', async () => {
+		fetch_mock.mockResolvedValue(
+			new Response(JSON.stringify({ results: [image_hit] })),
+		);
+		const [result] = await new BraveMediaSearchProvider().search({
+			query: 'cats',
+			type: 'images',
+		});
+		expect(result.snippet).toBe(
+			'Source: e.com\nDimensions: 10x10\nRelevance: high',
+		);
+		expect(result.metadata).toMatchObject({
+			image_url: image_hit.properties.url,
+			thumbnail_url: image_hit.thumbnail.src,
+		});
+	});
+});

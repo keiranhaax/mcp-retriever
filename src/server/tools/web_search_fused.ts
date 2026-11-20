@@ -18,12 +18,8 @@ import {
 } from '../../common/response_metadata.js';
 import { handle_large_result } from '../../common/results.js';
 import {
-	type DomainFilter,
+	domain_plan,
 	filter_by_domains,
-	parse_domain_filter,
-	parse_search_operators,
-	top_level_operators,
-	without_operators,
 } from '../../common/search_operators.js';
 import {
 	create_output_schema,
@@ -172,62 +168,6 @@ const domains = (description: string) =>
 
 type ProviderOutcome = v.InferOutput<typeof provider_outcome_schema>;
 
-const unique = (values: string[]) => [...new Set(values)];
-
-/**
- * One reading of the query's domain constraints for every provider.
- * Top-level `site:` and `-site:` operators join the explicit lists and
- * leave the query, so no provider can ignore them; each provider is
- * sent bare hosts (an excluded path only filters locally, since it
- * must not exclude its whole host), and the merged list is filtered
- * by host and path against the combined lists.
- */
-const domain_plan = (
-	query: string,
-	include_domains: string[] = [],
-	exclude_domains: string[] = [],
-) => {
-	const parsed = parse_search_operators(query);
-	const lifted = top_level_operators(parsed, [
-		'site',
-		'exclude_site',
-	]).filter((op) => parse_domain_filter(op.value));
-	const filters = (type: 'site' | 'exclude_site') =>
-		lifted
-			.filter((op) => op.type === type)
-			.map((op) => parse_domain_filter(op.value)!);
-	const sites = filters('site');
-	const excluded = filters('exclude_site');
-	const stripped = without_operators(query, lifted);
-	const include_all = [
-		...include_domains.map(parse_domain_filter),
-		...sites,
-	];
-	return {
-		// A query of nothing but filters is sent as written.
-		query: stripped || query,
-		include_domains: unique([
-			...include_domains,
-			...sites.map((filter) => filter.host),
-		]),
-		exclude_domains: unique([
-			...exclude_domains,
-			...excluded
-				.filter((filter) => !filter.path)
-				.map((filter) => filter.host),
-		]),
-		// An include list is one OR filter: check it only when every
-		// entry could be read.
-		include: include_all.every(Boolean)
-			? (include_all as DomainFilter[])
-			: [],
-		exclude: [
-			...exclude_domains.map(parse_domain_filter),
-			...excluded,
-		].filter((filter): filter is DomainFilter => Boolean(filter)),
-	};
-};
-
 export const register_web_search_fused = (
 	server: McpServer<v.GenericSchema>,
 ) => {
@@ -259,7 +199,7 @@ export const register_web_search_fused = (
 					1,
 					50,
 					10,
-					'Maximum fused results. Each provider is asked for max(limit, 10) hits, capped at 20, and the merged list is cut to limit. Default 10.',
+					'Maximum fused results. Each provider is asked for max(limit, 10) hits, capped at 20, and the merged list is cut to limit, so it holds at most 20 per provider (40 for two). Default 10.',
 				),
 				include_domains: domains(
 					'Only return results from these domains; passed to every provider and enforced on the merged list, with top-level site: operators from the query added.',
@@ -315,6 +255,9 @@ export const register_web_search_fused = (
 						);
 					return { name, provider };
 				});
+				// One reading of the domain limits for every provider: no
+				// provider can ignore a top-level site: operator, and the
+				// merged list is filtered against the combined lists.
 				const plan = domain_plan(
 					query,
 					include_domains,

@@ -1,12 +1,12 @@
 export const tool_descriptions = {
 	web_search:
-		'Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, and You.com as a fast fallback.',
+		'Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, Context.dev for results with highlights, and You.com as a fast fallback.',
 	github_search:
 		'Search GitHub: find code, repositories, or users. Supports filename:, path:, repo:, user:, language:, and in:file syntax.',
 	ai_search:
-		'Answer/Research: synthesized answers from Exa, Tavily, or Linkup; Brave Answers provides plain-text grounding without inline citations.',
+		'Answer/Research: synthesized answers from Exa, Tavily, Linkup, or Context.dev; Brave Answers provides plain-text grounding without inline citations.',
 	web_extract:
-		'Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts.',
+		'Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts; Context.dev returns highlights or markdown.',
 	brave_llm_context:
 		'Research Context/RAG: retrieve LLM-ready grounding chunks from Brave. Use for dense context, not ordinary link search.',
 	brave_news_search:
@@ -14,7 +14,7 @@ export const tool_descriptions = {
 	brave_media_search:
 		'Media Search: find Brave image or video results with SafeSearch and country/language filters. Use only when visual media results are needed.',
 	firecrawl_agent:
-		'Autonomous Web Agent: Credit-sensitive; start a web task (default cap 100 credits), then use action=status or cancel with job_id. Repeating start creates a new paid job. Prefer search/extract for simple tasks.',
+		'Autonomous Web Agent: Credit-sensitive; start a web task (default cap 100 credits, or the operator ceiling if lower), then use action=status or cancel with job_id. Repeating start creates a new paid job. Prefer search/extract for simple tasks.',
 	context_web_extract:
 		'Context.dev Web: scrape markdown/HTML/images/screenshots, crawl pages, get sitemaps, map site URLs by topic (mode=map), or web-search (mode=web_search; limit sets result count) with optional query-relevant highlights, language filter, and markdown.',
 	context_brand_intel:

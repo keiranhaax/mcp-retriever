@@ -31,6 +31,8 @@ const searxng_result_schema = v.looseObject({
 });
 const searxng_response_schema = v.looseObject({
 	results: v.optional(v.array(searxng_result_schema)),
+	// Engines that failed for this query, as [name, reason] pairs.
+	unresponsive_engines: v.optional(v.unknown()),
 });
 
 /**
@@ -143,6 +145,23 @@ export class SearxngSearchProvider implements SearchProvider {
 				operation: 'fetch search results',
 			},
 			(data) => {
+				// Nothing back while engines failed says nothing about the
+				// query: the instance could not search, so try again.
+				if (
+					!data.results?.length &&
+					Array.isArray(data.unresponsive_engines) &&
+					data.unresponsive_engines.length > 0
+				)
+					throw new ProviderError(
+						ErrorType.PROVIDER_ERROR,
+						'SearXNG engines did not respond',
+						this.name,
+						{
+							retryable: true,
+							public: true,
+							unresponsive_engines: data.unresponsive_engines.length,
+						},
+					);
 				const results: SearchResult[] = [];
 				for (const item of data.results ?? []) {
 					let hostname: string;

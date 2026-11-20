@@ -1,10 +1,12 @@
 import * as v from 'valibot';
 import { handle_provider_error } from '../../../common/errors.js';
 import {
+	firecrawl_credits,
 	firecrawl_poll_status_schema,
 	create_firecrawl_budget,
 	make_firecrawl_request,
 	poll_firecrawl_job,
+	record_firecrawl_credits,
 	validate_firecrawl_response,
 } from '../../../common/firecrawl_utils.js';
 import { retry_with_backoff } from '../../../common/retry.js';
@@ -36,6 +38,7 @@ const firecrawl_extract_status_schema = v.object({
 	id: v.optional(v.string()),
 	status: firecrawl_poll_status_schema,
 	data: v.optional(v.unknown()),
+	creditsUsed: v.optional(v.unknown()),
 	error: v.optional(v.string()),
 });
 
@@ -65,7 +68,11 @@ export class FirecrawlExtractProvider implements ProcessingProvider {
 	async process_content(
 		url: string | string[],
 		extract_depth: 'basic' | 'advanced' = 'basic',
+		options?: Record<string, unknown>,
 	): Promise<ProcessingResult> {
+		// The caller's instruction, when given, is the extraction prompt.
+		const query =
+			typeof options?.query === 'string' ? options.query.trim() : '';
 		// Extract works with a single URL at a time
 		const urls = validate_processing_urls(url, this.name);
 		if (urls.length !== 1) {
@@ -86,12 +93,16 @@ export class FirecrawlExtractProvider implements ProcessingProvider {
 			const budget = create_firecrawl_budget(
 				config.processing.firecrawl_extract.timeout,
 			);
+			// The latest status read; a job that ran was billed whatever
+			// the outcome, so an error carries its credits too.
+			let observed: unknown;
 			try {
-				// Define extraction instructions based on extract_depth
+				// Without a caller instruction, the depth picks a fixed one.
 				const extraction_prompt =
-					extract_depth === 'advanced'
+					query ||
+					(extract_depth === 'advanced'
 						? 'Extract all relevant information from this page including: title, author, date published, main content, categories or tags, related links, and any structured data like product information, pricing, or specifications. Format the data in a well-structured way.'
-						: 'Extract the main content, title, and author from this page. Summarize the key information.';
+						: 'Extract the main content, title, and author from this page. Summarize the key information.');
 
 				// Start the extraction
 				const extract_data = await make_firecrawl_request(
@@ -140,6 +151,9 @@ export class FirecrawlExtractProvider implements ProcessingProvider {
 							timeout: 30000,
 							max_consecutive_failures: 3,
 							signal: budget.signal,
+							on_status: (status) => {
+								observed = status;
+							},
 						},
 						firecrawl_extract_status_schema,
 					);
@@ -183,7 +197,7 @@ export class FirecrawlExtractProvider implements ProcessingProvider {
 					.split(/\s+/)
 					.filter(Boolean).length;
 
-				return {
+				const result: ProcessingResult = {
 					content: formatted_content,
 					raw_contents,
 					metadata: {
@@ -196,8 +210,23 @@ export class FirecrawlExtractProvider implements ProcessingProvider {
 					},
 					source_provider: this.name,
 				};
+				record_firecrawl_credits(
+					result,
+					this.name,
+					firecrawl_credits(status_data),
+				);
+				return result;
 			} catch (error) {
-				handle_provider_error(error, this.name, 'extract data');
+				try {
+					handle_provider_error(error, this.name, 'extract data');
+				} catch (typed) {
+					record_firecrawl_credits(
+						typed,
+						this.name,
+						firecrawl_credits(observed),
+					);
+					throw typed;
+				}
 			} finally {
 				budget.dispose();
 			}

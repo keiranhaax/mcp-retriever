@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
 	with_provider_slot,
+	with_job_control_lane,
 	get_resource_snapshot,
+	JOB_CONTROL_CONCURRENCY,
 	PROVIDER_CONCURRENCY,
 	PROVIDER_QUEUE_LIMIT,
 	with_local_fetch_slot,
@@ -98,6 +100,76 @@ describe('provider resource limits', () => {
 		expect(get_resource_snapshot().providers.settlement.active).toBe(
 			0,
 		);
+	});
+	it('admits job control while the shared pool and its queue are full', async () => {
+		let finish: () => void = () => {};
+		const blocker = new Promise<void>(
+			(resolve) => (finish = resolve),
+		);
+		const held = Array.from(
+			{ length: PROVIDER_CONCURRENCY + PROVIDER_QUEUE_LIMIT },
+			() =>
+				with_provider_slot(
+					'lane_fixture_scrape',
+					undefined,
+					() => blocker,
+				),
+		);
+		await Promise.resolve();
+		await expect(
+			with_job_control_lane(() =>
+				with_provider_slot(
+					'lane_fixture_scrape',
+					undefined,
+					async () => 'status read',
+				),
+			),
+		).resolves.toBe('status read');
+		const snapshot = get_resource_snapshot().providers;
+		expect(snapshot.lane_fixture_scrape).toMatchObject({
+			active: PROVIDER_CONCURRENCY,
+			queued: PROVIDER_QUEUE_LIMIT,
+		});
+		expect(snapshot['lane_fixture_scrape:control']).toMatchObject({
+			active: 0,
+			completed: 1,
+		});
+		finish();
+		await Promise.all(held);
+	});
+	it('bounds job control by its own pool, not the shared one', async () => {
+		let finish: () => void = () => {};
+		const blocker = new Promise<void>(
+			(resolve) => (finish = resolve),
+		);
+		const control = Array.from(
+			{ length: JOB_CONTROL_CONCURRENCY + 1 },
+			() =>
+				with_job_control_lane(() =>
+					with_provider_slot(
+						'lane_fixture_bound',
+						undefined,
+						() => blocker,
+					),
+				),
+		);
+		await Promise.resolve();
+		expect(
+			get_resource_snapshot().providers['lane_fixture_bound:control'],
+		).toMatchObject({ active: JOB_CONTROL_CONCURRENCY, queued: 1 });
+		// The shared pool is untouched by job control.
+		await expect(
+			with_provider_slot(
+				'lane_fixture_bound',
+				undefined,
+				async () => 'paid request',
+			),
+		).resolves.toBe('paid request');
+		finish();
+		await Promise.all(control);
+		expect(
+			get_resource_snapshot().providers['lane_fixture_bound:control'],
+		).toMatchObject({ active: 0, queued: 0 });
 	});
 	it('shares the aggregate response budget across nested retries but isolates calls', () => {
 		run_with_request_context(undefined, () => {

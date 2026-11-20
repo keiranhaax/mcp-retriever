@@ -76,6 +76,56 @@ describe('FirecrawlExtractProvider', () => {
 		expect(fetch_mock).toHaveBeenCalledTimes(2);
 	});
 
+	describe('extraction prompt', () => {
+		const prompt_sent = async (
+			extract_depth: 'basic' | 'advanced',
+			options?: Record<string, unknown>,
+		) => {
+			fetch_mock
+				.mockResolvedValueOnce(
+					json_response({ success: true, id: 'extract-prompt' }),
+				)
+				.mockResolvedValueOnce(
+					json_response({ status: 'completed', data: { a: 1 } }),
+				);
+			const promise = new FirecrawlExtractProvider().process_content(
+				'https://extract.test',
+				extract_depth,
+				options,
+			);
+			await vi.advanceTimersByTimeAsync(3000);
+			await promise;
+			return JSON.parse(fetch_mock.mock.calls[0][1].body).prompt;
+		};
+
+		it.each(['basic', 'advanced'] as const)(
+			'uses the caller instruction at %s depth',
+			async (extract_depth) => {
+				expect(
+					await prompt_sent(extract_depth, {
+						query: 'List every price on the page',
+					}),
+				).toBe('List every price on the page');
+			},
+		);
+
+		it.each([
+			['no options', undefined],
+			['no query', {}],
+			['an empty query', { query: '' }],
+			['a blank query', { query: '   ' }],
+			['a non-string query', { query: 42 }],
+		])('keeps the fixed prompts with %s', async (_label, options) => {
+			expect(await prompt_sent('basic', options)).toBe(
+				'Extract the main content, title, and author from this page. Summarize the key information.',
+			);
+			fetch_mock.mockReset();
+			expect(await prompt_sent('advanced', options)).toMatch(
+				/^Extract all relevant information from this page/,
+			);
+		});
+	});
+
 	it.each([
 		null,
 		false,

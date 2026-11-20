@@ -476,11 +476,9 @@ it.each(['web_search', 'web_extract'])(
 );
 
 it.each(['web_search', 'web_extract'])(
-	'budgets both copies of %s legacy results before offloading',
+	'offloads %s legacy results whose text block exceeds 80000 bytes',
 	async (name) => {
-		const text = '漢字😀\\\" evidence [1]. '.repeat(
-			name === 'web_search' ? 1800 : 900,
-		);
+		const text = '漢字😀\\\" evidence [1]. '.repeat(3600);
 		respond(text);
 		const result = await call(name, {
 			provider: 'tavily',
@@ -559,7 +557,6 @@ it('declares a structured extraction contract without changing legacy text', asy
 		url,
 	});
 	const expected = {
-		content: 'Evidence [1].',
 		raw_contents: [{ url, content: 'Evidence [1].' }],
 		metadata: {
 			word_count: 2,

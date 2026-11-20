@@ -89,12 +89,24 @@ export const initialize_ai_search = (): boolean => {
 export const get_available_providers = () =>
 	Array.from(providers.keys());
 
+// Options one provider uses. Anywhere else they would be dropped and
+// the paid call would answer something other than what was asked.
+const SCOPED_OPTIONS = {
+	output_schema: 'exa_deep_research',
+	exa_deep_search_type: 'exa_deep_research',
+	system_prompt: 'exa_deep_research',
+	context_mode: 'context_answers',
+	json_format: 'context_answers',
+} as const satisfies Record<string, AISearchProviderName>;
+
 // Validation messages name the field and the provider involved, using
 // only field names and picklist values, so they are safe to show.
 const validated_provider = (
 	provider: string,
 	action: 'research' | 'status',
-	input: { query?: string; request_id?: string },
+	input: { query?: string; request_id?: string } & Partial<
+		Record<keyof typeof SCOPED_OPTIONS, unknown>
+	>,
 ): SearchProvider => {
 	const refuse = (message: string) => {
 		throw input_error(message, 'ai_search');
@@ -126,6 +138,18 @@ const validated_provider = (
 		)
 			refuse(
 				`query is required for provider ${provider}: 1 to 10000 characters`,
+			);
+	}
+	for (const [name, owner] of Object.entries(SCOPED_OPTIONS)) {
+		if (input[name as keyof typeof SCOPED_OPTIONS] === undefined)
+			continue;
+		if (action === 'status')
+			refuse(
+				`${name} is not used with action=status for provider tavily_research`,
+			);
+		if (provider !== owner)
+			refuse(
+				`${name} is only used with provider ${owner}, not ${provider}`,
 			);
 	}
 	const selected = providers.get(provider);
@@ -193,7 +217,9 @@ export const register_ai_search = (
 						v.integer(),
 						v.minValue(1),
 						v.maxValue(50),
-						v.description('Maximum number of results (default: 10)'),
+						v.description(
+							'Maximum sources. Default: every source the provider returns; exa_deep_research asks for 10. tavily_research and brave_answers count the answer as one result.',
+						),
 					),
 				),
 				output_schema: v.optional(
@@ -295,6 +321,11 @@ export const register_ai_search = (
 				selected = validated_provider(provider, action, {
 					query,
 					request_id,
+					output_schema,
+					exa_deep_search_type,
+					system_prompt,
+					context_mode,
+					json_format,
 				});
 			} catch (error) {
 				propagate_abort(error);

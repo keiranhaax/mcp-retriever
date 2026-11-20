@@ -53,7 +53,7 @@ const cases = [
 			failed_results: [],
 			response_time: 0.25,
 		}),
-		extracted: (value: any) => value.content,
+		extracted: (value: any) => value.raw_contents[0].content,
 	},
 	{
 		name: 'ai_search',
@@ -163,7 +163,7 @@ const preserve_historical_snapshot = () => {
 			)
 			.digest('hex'),
 	).toBe(
-		'460dfde1b04ab9b8e1fcb5125fe2167afb15594e6464b9aadbc80d58f460e890',
+		'ce7a9de4b6686d77a6d32b2734003d84685d9b523faa3982515e7372a4dce863',
 	);
 	const state = expect.getState();
 	state.snapshotState.markSnapshotsAsCheckedForTest(

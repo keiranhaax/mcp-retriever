@@ -77,6 +77,60 @@ describe('FirecrawlSearchProvider', () => {
 		});
 	});
 
+	it('accepts null optional fields in hits and groups', async () => {
+		fetch_mock.mockResolvedValue(
+			Response.json({
+				success: true,
+				id: null,
+				error: null,
+				warnings: null,
+				data: {
+					web: [
+						{
+							url: 'https://example.com/web',
+							title: null,
+							markdown: null,
+							html: null,
+							rawHtml: null,
+							description: 'Web snippet',
+							category: null,
+						},
+					],
+					news: [
+						{
+							url: 'https://example.com/news',
+							title: null,
+							snippet: 'News snippet',
+							date: null,
+							imageUrl: null,
+							markdown: null,
+						},
+					],
+					images: [
+						{
+							url: 'https://example.com/image',
+							title: null,
+							imageUrl: null,
+						},
+					],
+					research: null,
+				},
+			}),
+		);
+		const result =
+			await new FirecrawlSearchProvider().process_content(
+				'null fields',
+			);
+		expect(result.raw_contents?.map((item) => item.url)).toEqual([
+			'https://example.com/web',
+			'https://example.com/news',
+			'https://example.com/image',
+		]);
+		expect(result.content).toContain('Web snippet');
+		expect(result.content).toContain('News snippet');
+		expect(result.metadata.search_id).toBeUndefined();
+	});
+
 	it('scrapes hits only for advanced depth or explicit formats', async () => {
 		fetch_mock.mockImplementation(
 			async () =>

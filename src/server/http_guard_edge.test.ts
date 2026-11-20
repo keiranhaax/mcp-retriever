@@ -547,6 +547,84 @@ describe('L2: listen streams have their own lane', () => {
 			await stop(upstream.server);
 		}
 	});
+
+	const listen_head = (length: number) =>
+		'POST /mcp HTTP/1.1\r\nhost: fixture.test\r\n' +
+		'x-api-key: fixture-key\r\nmcp-method: subscriptions/listen\r\n' +
+		`mcp-protocol-version: 2026-07-28\r\ncontent-length: ${length}\r\n\r\n`;
+
+	it('refuses a listen body above the control bound without forwarding it', async () => {
+		const upstream = listen_upstream();
+		const upstream_port = await listen(upstream.server);
+		const guard = guard_for({ upstream_port });
+		const port = await listen(guard);
+		try {
+			const body = JSON.stringify({
+				jsonrpc: '2.0',
+				id: 7,
+				method: 'subscriptions/listen',
+				params: { pad: 'l'.repeat(9000) },
+			});
+			const peer = hostile(
+				port,
+				listen_head(Buffer.byteLength(body)) + body,
+			);
+			try {
+				await sleep(300);
+				expect(peer.received()).toMatch(/^HTTP\/1\.1 413 /);
+				expect(upstream.forwarded()).toEqual([]);
+			} finally {
+				peer.socket.destroy();
+			}
+		} finally {
+			await stop(guard);
+			upstream.server.closeAllConnections();
+			await stop(upstream.server);
+		}
+	});
+
+	it('drops a slow listen body at the control read deadline', async () => {
+		const guard = guard_for({});
+		const port = await listen(guard);
+		// Declares a small body, sends part of it, then stalls.
+		const peer = hostile(port, listen_head(64) + '{"jsonrpc"');
+		try {
+			await sleep(1500);
+			expect(peer.received()).toMatch(/^HTTP\/1\.1 408 /);
+		} finally {
+			peer.socket.destroy();
+			await stop(guard);
+		}
+	});
+
+	it('spends the listen rate before reading any body', async () => {
+		const upstream = listen_upstream();
+		const upstream_port = await listen(upstream.server);
+		const guard = guard_for({
+			upstream_port,
+			rate_limit_requests: 1,
+		});
+		const port = await listen(guard);
+		const streams: Array<{ close: () => void }> = [];
+		// Headers only: a guard that reads first would wait for the body.
+		let peer: ReturnType<typeof hostile> | undefined;
+		try {
+			const first = await open_listen(port, 8);
+			streams.push(first);
+			expect(first.status).toBe(200);
+			peer = hostile(port, listen_head(64));
+			await sleep(200);
+			expect(peer.received()).toMatch(/^HTTP\/1\.1 429 /);
+			expect(peer.received()).toMatch(/retry-after: \d+/i);
+			expect(upstream.forwarded()).toEqual(['subscriptions/listen']);
+		} finally {
+			peer?.socket.destroy();
+			for (const stream of streams) stream.close();
+			await stop(guard);
+			upstream.server.closeAllConnections();
+			await stop(upstream.server);
+		}
+	});
 });
 
 describe('L4: health probes with a query string', () => {

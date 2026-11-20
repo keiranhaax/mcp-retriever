@@ -15,6 +15,7 @@ import { config } from '../../../config/env.js';
 import { http_json } from '../../../common/http.js';
 import { parse_provider_response } from '../../../common/provider_response.js';
 import { validate_firecrawl_response } from '../../../common/firecrawl_utils.js';
+import { with_job_control_lane } from '../../../common/resource_limits.js';
 import {
 	get_job_failure,
 	job_metadata,
@@ -42,6 +43,9 @@ const firecrawl_agent_status_schema = v.object({
 });
 
 const DEFAULT_MAX_CREDITS = 100;
+// A status or cancel read is one short request with a timer of its
+// own; the 180 s job budget only bounds the whole wait.
+const STATUS_TIMEOUT_MS = 30_000;
 const DEFAULT_CREDIT_CEILING = 1000;
 
 /**
@@ -264,18 +268,19 @@ export class FirecrawlAgentProvider {
 		const base_url =
 			config.processing.firecrawl_agent.override_url ||
 			config.processing.firecrawl_agent.base_url;
+		const budget = create_firecrawl_budget(STATUS_TIMEOUT_MS);
 		try {
-			const raw = await http_json(
-				this.name,
-				`${base_url.replace(/\/$/, '')}/${job_id}`,
-				{
-					method: action === 'status' ? 'GET' : 'DELETE',
-					redirect: 'error',
-					headers: { Authorization: `Bearer ${api_key}` },
-					signal: AbortSignal.timeout(
-						config.processing.firecrawl_agent.timeout,
-					),
-				},
+			const raw = await with_job_control_lane(() =>
+				http_json(
+					this.name,
+					`${base_url.replace(/\/$/, '')}/${job_id}`,
+					{
+						method: action === 'status' ? 'GET' : 'DELETE',
+						redirect: 'error',
+						headers: { Authorization: `Bearer ${api_key}` },
+						signal: budget.signal,
+					},
+				),
 			);
 			if (action === 'cancel') {
 				const cancelled = parse_provider_response(
@@ -321,6 +326,8 @@ export class FirecrawlAgentProvider {
 				set_response_job(wrapped, job);
 				throw set_job_failure(wrapped, job);
 			}
+		} finally {
+			budget.dispose();
 		}
 	}
 
@@ -416,9 +423,13 @@ export class FirecrawlAgentProvider {
 						provider_name: this.name,
 						status_url,
 						api_key,
+						job_id,
 						max_attempts: 60,
 						poll_interval: 3000,
-						timeout: 30000,
+						timeout: STATUS_TIMEOUT_MS,
+						// Transient status failures are polled through, like
+						// crawl and extract, instead of ending the wait.
+						max_consecutive_failures: 3,
 						signal: budget.signal,
 						return_on_exhaustion: true,
 						return_terminal_status: true,

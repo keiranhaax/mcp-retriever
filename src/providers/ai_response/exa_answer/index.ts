@@ -54,6 +54,8 @@ export class ExaAnswerProvider implements SearchProvider {
 				timeout_ms: config.ai_response.exa_answer.timeout,
 				schema: exa_answer_response_schema,
 				operation: 'fetch AI response',
+				// A paid answer is never retried automatically.
+				max_retries: 0,
 			},
 			(data) => {
 				const controls = sanitize_exa_control_metadata(data);

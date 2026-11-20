@@ -267,7 +267,6 @@ exports[`P0 web_extract legacy contract > snapshots success and exact request op
     "content": [
       {
         "text": "{
-  "content": "Fixture evidence [1], code \`array[2]\`, math [x+y].",
   "raw_contents": [
     {
       "url": "https://example.test/report?edition=2",

@@ -446,6 +446,83 @@ export const parse_domain_filter = (
 	return { host, path: url.pathname.replace(/\/+$/, '') };
 };
 
+const unique = (values: string[]) => [...new Set(values)];
+
+/** What a search sends, and what it checks, for its domain limits. */
+export interface DomainPlan {
+	/** The query to send; one of nothing but filters is sent as written. */
+	query: string;
+	/** Bare hosts for the provider's include filter. */
+	include_domains: string[];
+	/** Bare hosts for the provider's exclude filter. */
+	exclude_domains: string[];
+	/** Filters every result must match one of; empty when unreadable. */
+	include: DomainFilter[];
+	/** Filters no result may match. */
+	exclude: DomainFilter[];
+}
+
+/**
+ * One reading of a search's domain limits. Explicit lists are sent as
+ * bare hosts; a value that cannot be read is passed on as written.
+ * With `lift`, top-level `site:` and `-site:` operators join the
+ * lists and leave the query, so a provider that does not read
+ * operators cannot ignore them. An excluded path is never sent, since
+ * it must not exclude its whole host: like every path, it is enforced
+ * by filtering the results against `include` and `exclude`.
+ */
+export const domain_plan = (
+	query: string,
+	include_domains: string[] = [],
+	exclude_domains: string[] = [],
+	{ lift = true }: { lift?: boolean } = {},
+): DomainPlan => {
+	const lifted = lift
+		? top_level_operators(parse_search_operators(query), [
+				'site',
+				'exclude_site',
+			]).filter((op) => parse_domain_filter(op.value))
+		: [];
+	const filters = (type: 'site' | 'exclude_site') =>
+		lifted
+			.filter((op) => op.type === type)
+			.map((op) => parse_domain_filter(op.value)!);
+	const sites = filters('site');
+	const excluded = filters('exclude_site');
+	const explicit_include = include_domains.map(parse_domain_filter);
+	const explicit_exclude = exclude_domains.map(parse_domain_filter);
+	const include_all = [...explicit_include, ...sites];
+	return {
+		query: lifted.length
+			? without_operators(query, lifted) || query
+			: query,
+		include_domains: unique([
+			...include_domains.map(
+				(value, index) => explicit_include[index]?.host ?? value,
+			),
+			...sites.map((filter) => filter.host),
+		]),
+		exclude_domains: unique([
+			...exclude_domains.flatMap((value, index) => {
+				const filter = explicit_exclude[index];
+				if (!filter) return [value];
+				return filter.path ? [] : [filter.host];
+			}),
+			...excluded
+				.filter((filter) => !filter.path)
+				.map((filter) => filter.host),
+		]),
+		// An include list is one OR filter: check it only when every
+		// entry could be read.
+		include: include_all.every(Boolean)
+			? (include_all as DomainFilter[])
+			: [],
+		exclude: [...explicit_exclude, ...excluded].filter(
+			(filter): filter is DomainFilter => Boolean(filter),
+		),
+	};
+};
+
 /** Whether a result URL is on the filter's host (or a subdomain) and path. */
 export const matches_domain_filter = (
 	url: string,

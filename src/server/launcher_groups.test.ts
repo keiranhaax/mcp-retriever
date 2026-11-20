@@ -44,6 +44,12 @@ const launch = (
 		node_version?: string;
 		home?: string;
 		other_node?: { name: string; version: string };
+		/** Body of the `ip` stub after its shebang line. */
+		ip?: string;
+		/** A `sleep` that returns at once, so a wait loop ends fast. */
+		no_wait?: boolean;
+		/** Extra files in the launch directory, by relative name. */
+		files?: Record<string, string>;
 	} = {},
 ): Launch => {
 	const directory = mkdtempSync(
@@ -56,11 +62,11 @@ const launch = (
 			new URL('../../start-server.sh', import.meta.url),
 			'utf8',
 		);
-		// Redirect only the hard-coded shared credential source in this
+		// Redirect only the default shared credential source in this
 		// isolated test copy. Never read the real shared environment.
 		const script = original.replaceAll(
 			'/home/ubuntu/copilot-api/.env',
-			join(directory, 'absent-shared.env'),
+			join(directory, 'default-github.env'),
 		);
 		writeFileSync(join(directory, 'start-server.sh'), script);
 		writeFileSync(
@@ -75,11 +81,19 @@ const launch = (
 		if (dotenv !== undefined) {
 			writeFileSync(join(directory, '.env'), here(dotenv));
 		}
+		for (const [name, text] of Object.entries(options.files ?? {}))
+			writeFileSync(join(directory, name), here(text));
 		writeFileSync(
 			join(bin, 'ip'),
-			'#!/bin/bash\nset -euo pipefail\nprintf "%s\\n" "1: lo inet 127.0.0.1/8 scope host lo"\n',
+			'#!/bin/bash\n' +
+				(options.ip ??
+					'set -euo pipefail\nprintf "%s\\n" "1: lo inet 127.0.0.1/8 scope host lo"\n'),
 			{ mode: 0o700 },
 		);
+		if (options.no_wait)
+			writeFileSync(join(bin, 'sleep'), '#!/bin/bash\nexit 0\n', {
+				mode: 0o700,
+			});
 		const record = join(directory, 'child');
 		writeFileSync(
 			join(bin, 'node'),
@@ -231,6 +245,7 @@ const base_child_env = [
 	'GUARD_ALLOWED_HOSTS',
 	'GUARD_LISTEN_HOST',
 	'GUARD_LISTEN_PORT',
+	'GUARD_MAX_TREE_RSS_MB',
 	'GUARD_UPSTREAM_PORT',
 	'HOME',
 	'LANG',
@@ -373,4 +388,92 @@ it('refuses to start when a configured pool file is missing', () => {
 		expect(run.stderr).toContain('BRAVE_API_KEYS_FILE');
 		expect(run.child_env).toBeUndefined();
 	});
+});
+
+it.each([
+	['unset', {}, undefined, '1024'],
+	['the environment', { GUARD_MAX_TREE_RSS_MB: '0' }, undefined, '0'],
+	['.env', {}, 'GUARD_MAX_TREE_RSS_MB=2048\n', '2048'],
+] as const)(
+	'hands the guard a tree memory limit (%s)',
+	(_source, extra, dotenv, expected) => {
+		const run = launch({ ...extra }, dotenv);
+		expect(run.status, run.stderr).toBe(0);
+		expect(run.child_env?.GUARD_MAX_TREE_RSS_MB).toBe(expected);
+	},
+);
+
+it('finds BIND_HOST even when ip dies of SIGPIPE after the match', () => {
+	// The match comes first and far more than a pipe buffer follows, so
+	// a reader that stops at the first match makes ip fail.
+	const run = launch({}, undefined, {
+		no_wait: true,
+		ip: [
+			'printf "%s\\n" "1: lo inet 127.0.0.1/8 scope host lo"',
+			'for index in $(seq 1 20000); do',
+			'  printf "%s\\n" "$index: eth0 inet 10.9.$((index % 250)).1/24 scope global eth0"',
+			'done',
+			'',
+		].join('\n'),
+	});
+	expect(run.status, run.stderr).toBe(0);
+	expect(run.stderr).not.toContain('BIND_HOST is not assigned');
+});
+
+it('still refuses a BIND_HOST that no interface carries', () => {
+	const run = launch({ BIND_HOST: '127.0.0.9' }, undefined, {
+		no_wait: true,
+	});
+	expect(run.status).toBe(1);
+	expect(run.stderr).toContain('BIND_HOST is not assigned');
+	expect(run.child_env).toBeUndefined();
+});
+
+it('reads the GitHub token from the default shared file', () => {
+	const run = launch(
+		{ GITHUB_API_KEY: 'environment-fixture' },
+		undefined,
+		{
+			files: {
+				'default-github.env':
+					'GH_TOKEN=default-file-fixture\nOTHER_SHARED_SECRET=x\n',
+			},
+		},
+	);
+	expect(run.status, run.stderr).toBe(0);
+	expect(run.child_env?.GITHUB_API_KEY).toBe('default-file-fixture');
+	expect(run.child_env).not.toHaveProperty('OTHER_SHARED_SECRET');
+	expect(run.child_env).not.toHaveProperty('GH_TOKEN');
+});
+
+it('reads the GitHub token from RETRIEVER_GITHUB_ENV_FILE first', () => {
+	const run = launch(
+		{
+			RETRIEVER_GITHUB_ENV_FILE: '@DIR@/github.env',
+			GITHUB_API_KEY: 'environment-fixture',
+		},
+		'GH_TOKEN=dotenv-fixture\n',
+		{
+			files: {
+				'github.env':
+					'GITHUB_TOKEN=named-file-fixture\nOTHER_SHARED_SECRET=x\n',
+				'default-github.env': 'GH_TOKEN=default-file-fixture\n',
+			},
+		},
+	);
+	expect(run.status, run.stderr).toBe(0);
+	expect(run.child_env?.GITHUB_API_KEY).toBe('named-file-fixture');
+	expect(run.child_env).not.toHaveProperty('OTHER_SHARED_SECRET');
+	expect(run.child_env).not.toHaveProperty(
+		'RETRIEVER_GITHUB_ENV_FILE',
+	);
+});
+
+it('refuses a RETRIEVER_GITHUB_ENV_FILE that does not exist', () => {
+	const run = launch({
+		RETRIEVER_GITHUB_ENV_FILE: '@DIR@/missing-github.env',
+	});
+	expect(run.status).toBe(1);
+	expect(run.stderr).toContain('RETRIEVER_GITHUB_ENV_FILE');
+	expect(run.child_env).toBeUndefined();
 });

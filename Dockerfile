@@ -54,6 +54,9 @@ COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY docker/start.py ./docker/start.py
+# Stored results and the spend ledger; docker-compose.yml mounts a named
+# volume here, and a new volume takes this owner and mode.
+RUN install -d -o node -g node -m 0700 /var/lib/mcp-retriever/results
 
 ENV PATH="/opt/mcpo/bin:${PATH}" \
     NODE_ENV=production \

@@ -5,15 +5,23 @@ umask 077
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "${script_dir}"
 
-# Read only GitHub credentials from the shared copilot-api environment. Do not
-# inherit unrelated secrets into the Retriever process.
+# Read only GitHub credentials from the shared copilot-api environment, or
+# from the file RETRIEVER_GITHUB_ENV_FILE names. Do not inherit unrelated
+# secrets into the Retriever process. The file is read once, here at start:
+# a rotated token reaches the server with the next restart. Set the override
+# in the launcher's own environment (PM2), not in .env, which is read later.
+github_env_file="${RETRIEVER_GITHUB_ENV_FILE:-/home/ubuntu/copilot-api/.env}"
+if [[ -n "${RETRIEVER_GITHUB_ENV_FILE:-}" && ! -f "${github_env_file}" ]]; then
+	printf 'RETRIEVER_GITHUB_ENV_FILE is not a file: %s\n' "${github_env_file}" >&2
+	exit 1
+fi
 copilot_github_api_key=''
-if [[ -f /home/ubuntu/copilot-api/.env ]]; then
+if [[ -f "${github_env_file}" ]]; then
 	copilot_github_api_key="$(
 		set +u
 		set -a
 		# shellcheck source=/dev/null
-		source /home/ubuntu/copilot-api/.env
+		source "${github_env_file}"
 		printf '%s' "${GH_TOKEN:-${GITHUB_TOKEN:-${GITHUB_API_KEY:-}}}"
 	)"
 fi
@@ -60,7 +68,8 @@ fi
 printf 'start-server: Node.js %s at %s\n' "${node_version}" "${node_bin}" >&2
 
 # Keep GitHub auth centralized so retriever follows the token used by
-# copilot-api after rotation without inheriting its full environment.
+# copilot-api after rotation (and a restart) without inheriting its full
+# environment.
 export GITHUB_API_KEY="${copilot_github_api_key:-${GH_TOKEN:-${GITHUB_TOKEN:-${GITHUB_API_KEY:-}}}}"
 
 # A configured key pool sets BRAVE_API_KEY first; without one this
@@ -83,7 +92,10 @@ export BRAVE_API_KEY="${BRAVE_API_KEY:-${BRAVE_SEARCH_API_KEY:-}}"
 if [[ "${BIND_HOST}" != "0.0.0.0" && "${BIND_HOST}" != "::" ]]; then
 	bind_ready=false
 	for _ in {1..30}; do
-		if ip -o address show | grep -Fq " ${BIND_HOST}/"; then
+		# Read the whole listing before matching: grep -q stops at the first
+		# match, and ip, killed by SIGPIPE, would fail the pipeline.
+		addresses="$(ip -o address show || true)"
+		if [[ "${addresses}" == *" ${BIND_HOST}/"* ]]; then
 			bind_ready=true
 			break
 		fi
@@ -105,6 +117,10 @@ if [[ "${BIND_HOST}" == "0.0.0.0" || "${BIND_HOST}" == "::" ]]; then
 fi
 : "${GUARD_PUBLIC_HOSTS:=mcp.keiranh.cloud}"
 : "${GUARD_UPSTREAM_PORT:=8002}"
+# PM2's max_memory_restart sees only the guard. The guard's watchdog stops
+# the whole tree (guard, proxy and stdio server) for a restart once it stays
+# above this many MiB; 0 turns it off.
+: "${GUARD_MAX_TREE_RSS_MB:=1024}"
 GUARD_LISTEN_HOST="${BIND_HOST}"
 GUARD_LISTEN_PORT="${PORT}"
 GUARD_ALLOWED_HOSTS="${GUARD_ALLOWED_HOSTS:-${BIND_HOST}:${PORT},${GUARD_PUBLIC_HOSTS}}"
@@ -139,6 +155,7 @@ forwarded_variables=(
   GUARD_MAX_LISTEN_STREAMS
   GUARD_RATE_LIMIT_REQUESTS
   GUARD_RATE_LIMIT_WINDOW_MS
+  GUARD_MAX_TREE_RSS_MB
   RETRIEVER_MAX_INFLIGHT
   RETRIEVER_STDIO_MAX_FRAME_BYTES
   RETRIEVER_STDIO_MAX_OUTPUT_BYTES

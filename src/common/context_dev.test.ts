@@ -9,6 +9,8 @@ import {
 import { config } from '../config/env.js';
 import { context_dev_get, context_dev_post } from './context_dev.js';
 import { create_error_response } from './errors.js';
+import { reset_http_cache } from './http_cache.js';
+import { get_response_metadata } from './response_metadata.js';
 import { ErrorType } from './types.js';
 
 const fetch_mock = vi.fn();
@@ -79,5 +81,77 @@ describe('Context.dev response validation', () => {
 		expect(create_error_response(error).error).toBe(
 			`context_dev error [PROVIDER_ERROR]: ${message}`,
 		);
+	});
+});
+
+describe('Context.dev lookup cache', () => {
+	beforeEach(() => {
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+		reset_http_cache();
+	});
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		reset_http_cache();
+	});
+	const brand = { status: 'ok', brand: { domain: 'example.com' } };
+
+	it('replays an identical GET lookup and marks the replay', async () => {
+		fetch_mock.mockImplementation(async () => Response.json(brand));
+		const params = { domain: 'example.com', timeoutMS: 60000 };
+		const first = await context_dev_get('/brand/retrieve', params);
+		expect(get_response_metadata(first as object)).toBeUndefined();
+		const second = await context_dev_get('/brand/retrieve', params);
+		expect(second).toEqual(brand);
+		expect(get_response_metadata(second as object)).toEqual({
+			cached: true,
+		});
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
+		// A different lookup is its own request.
+		await context_dev_get('/brand/retrieve', {
+			domain: 'example.org',
+		});
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+	});
+
+	it('does not replay a body the response check rejected', async () => {
+		fetch_mock
+			.mockResolvedValueOnce(Response.json({ success: false }))
+			.mockImplementation(async () => Response.json(brand));
+		await expect(
+			context_dev_get('/brand/retrieve', { domain: 'example.com' }),
+		).rejects.toMatchObject({ type: ErrorType.PROVIDER_ERROR });
+		await expect(
+			context_dev_get('/brand/retrieve', { domain: 'example.com' }),
+		).resolves.toEqual(brand);
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([0, 60000])(
+		'reads again when maxAgeMs %i asks for fresher content than the cache keeps',
+		async (maxAgeMs) => {
+			fetch_mock.mockImplementation(async () => Response.json(brand));
+			const params = { url: 'https://example.com/', maxAgeMs };
+			await context_dev_get('/web/scrape/markdown', params);
+			await context_dev_get('/web/scrape/markdown', params);
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+		},
+	);
+
+	it('replays a lookup whose maxAgeMs covers the cache lifetime', async () => {
+		fetch_mock.mockImplementation(async () => Response.json(brand));
+		const params = {
+			url: 'https://example.com/',
+			maxAgeMs: 86400000,
+		};
+		await context_dev_get('/web/scrape/markdown', params);
+		await context_dev_get('/web/scrape/markdown', params);
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
+	});
+
+	it('never caches POST calls', async () => {
+		fetch_mock.mockImplementation(async () => Response.json(brand));
+		await context_dev_post('/web/search', { query: 'q' });
+		await context_dev_post('/web/search', { query: 'q' });
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
 	});
 });

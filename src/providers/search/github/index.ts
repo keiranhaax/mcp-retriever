@@ -17,54 +17,84 @@ import {
 import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
 
-const github_code_search_response_schema = v.object({
-	items: v.array(
-		v.object({
-			name: v.string(),
-			path: v.string(),
-			html_url: v.string(),
-			score: v.optional(v.nullable(v.number())),
-			repository: v.object({
-				full_name: v.string(),
-				html_url: v.string(),
+const github_code_item_schema = v.object({
+	name: v.string(),
+	path: v.string(),
+	html_url: v.string(),
+	score: v.nullish(v.number()),
+	repository: v.object({
+		full_name: v.string(),
+		html_url: v.string(),
+	}),
+	text_matches: v.nullish(
+		v.array(
+			v.object({
+				fragment: v.nullish(v.string()),
 			}),
-			text_matches: v.optional(
-				v.array(
-					v.object({
-						fragment: v.optional(v.string()),
-					}),
-				),
-			),
-		}),
+		),
 	),
 });
 
-const github_repository_search_response_schema = v.object({
-	items: v.array(
-		v.object({
-			full_name: v.string(),
-			html_url: v.string(),
-			description: v.nullable(v.string()),
-			stargazers_count: v.number(),
-			forks_count: v.number(),
-			pushed_at: v.string(),
-			language: v.nullable(v.string()),
-			score: v.optional(v.nullable(v.number())),
-		}),
-	),
+const github_repository_item_schema = v.object({
+	full_name: v.string(),
+	html_url: v.string(),
+	description: v.nullish(v.string()),
+	stargazers_count: v.number(),
+	forks_count: v.number(),
+	pushed_at: v.nullish(v.string()),
+	language: v.nullish(v.string()),
+	score: v.nullish(v.number()),
 });
 
-const github_user_search_response_schema = v.object({
-	items: v.array(
-		v.object({
-			login: v.string(),
-			html_url: v.string(),
-			bio: v.optional(v.nullable(v.string())),
-			type: v.string(),
-			score: v.optional(v.nullable(v.number())),
-		}),
-	),
+const github_user_item_schema = v.object({
+	login: v.string(),
+	html_url: v.string(),
+	bio: v.nullish(v.string()),
+	type: v.string(),
+	score: v.nullish(v.number()),
 });
+
+const github_items_schema = v.object({ items: v.array(v.unknown()) });
+
+/**
+ * The items of a search page that match the item schema. One malformed
+ * item is dropped instead of failing the page; a page with items of
+ * which none is usable is still a malformed response.
+ */
+const parse_items = <
+	const TItem extends v.BaseSchema<
+		unknown,
+		unknown,
+		v.BaseIssue<unknown>
+	>,
+>(
+	provider: string,
+	item_schema: TItem,
+	data: unknown,
+): v.InferOutput<TItem>[] => {
+	const { items } = parse_provider_response(
+		provider,
+		github_items_schema,
+		data,
+	);
+	const parsed = items.flatMap((item) => {
+		const result = v.safeParse(item_schema, item);
+		return result.success ? [result.output] : [];
+	});
+	if (items.length > 0 && parsed.length === 0)
+		parse_provider_response(
+			provider,
+			v.object({ items: v.array(item_schema) }),
+			data,
+		);
+	return parsed;
+};
+
+// GitHub's secondary limits arrive as a 403 that names them. Without a
+// header saying how long, its docs ask for a wait of at least a minute.
+const secondary_limit_pattern =
+	/secondary rate limit|abuse detection/i;
+const SECONDARY_LIMIT_WAIT_MS = 60_000;
 
 export class GitHubSearchProvider implements SearchProvider {
 	name = 'github';
@@ -106,13 +136,13 @@ export class GitHubSearchProvider implements SearchProvider {
 					},
 				});
 
-				const data = parse_provider_response(
+				const items = parse_items(
 					this.name,
-					github_code_search_response_schema,
+					github_code_item_schema,
 					response.data,
 				);
 
-				return data.items.map((item) => {
+				return items.map((item) => {
 					// Extract better snippet from text matches
 					let snippet = `No snippet available for ${item.path}`;
 					if (item.text_matches && item.text_matches.length > 0) {
@@ -179,13 +209,13 @@ export class GitHubSearchProvider implements SearchProvider {
 					sort: params.sort,
 				});
 
-				const data = parse_provider_response(
+				const items = parse_items(
 					this.name,
-					github_repository_search_response_schema,
+					github_repository_item_schema,
 					response.data,
 				);
 
-				return data.items.map((item) => {
+				return items.map((item) => {
 					// Create richer description
 					let snippet =
 						item.description ?? 'No description available.';
@@ -255,13 +285,13 @@ export class GitHubSearchProvider implements SearchProvider {
 					per_page: params.limit ?? 10,
 				});
 
-				const data = parse_provider_response(
+				const items = parse_items(
 					this.name,
-					github_user_search_response_schema,
+					github_user_item_schema,
 					response.data,
 				);
 
-				return data.items.map((user) => ({
+				return items.map((user) => ({
 					title: user.login,
 					url: user.html_url,
 					snippet:
@@ -308,19 +338,47 @@ export class GitHubSearchProvider implements SearchProvider {
 			typeof response.headers === 'object'
 				? (response.headers as Record<string, unknown>)
 				: {};
+		const data =
+			response && typeof response === 'object' && 'data' in response
+				? response.data
+				: undefined;
+		// Only the structured message is read, never a raw body.
+		const message =
+			data &&
+			typeof data === 'object' &&
+			'message' in data &&
+			typeof data.message === 'string'
+				? data.message
+				: '';
+		const secondary_limit =
+			status === 403 && secondary_limit_pattern.test(message);
+		const quota_spent = headers['x-ratelimit-remaining'] === '0';
 		const retry_after = headers['retry-after'];
 		const reset = headers['x-ratelimit-reset'];
-		const reset_details =
+		// x-ratelimit-reset is the primary window's reset; it only says
+		// when to retry a secondary limit once that quota is spent too.
+		const header_details =
 			typeof retry_after === 'string'
 				? retry_after_details(retry_after)
-				: typeof reset === 'string' && /^\d+$/.test(reset)
+				: typeof reset === 'string' &&
+					  /^\d+$/.test(reset) &&
+					  (quota_spent || !secondary_limit)
 					? retry_after_details(reset, 0)
 					: {};
+		const reset_details =
+			secondary_limit &&
+			!header_details.reset_time &&
+			header_details.retryable !== false
+				? {
+						reset_time: new Date(
+							Date.now() + SECONDARY_LIMIT_WAIT_MS,
+						),
+					}
+				: header_details;
 		if (
 			status === 429 ||
 			(status === 403 &&
-				(retry_after !== undefined ||
-					headers['x-ratelimit-remaining'] === '0'))
+				(retry_after !== undefined || quota_spent || secondary_limit))
 		) {
 			throw new ProviderError(
 				ErrorType.RATE_LIMIT,

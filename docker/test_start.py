@@ -176,6 +176,19 @@ class LauncherTests(unittest.TestCase):
         self.assertNotIn("UNRELATED_SECRET", env)
         self.assertNotIn("MCP_API_KEY", env)
 
+    def test_brave_search_key_maps_like_the_native_launcher(self):
+        # start-server.sh: BRAVE_API_KEY="${BRAVE_API_KEY:-${BRAVE_SEARCH_API_KEY:-}}"
+        mapped = self.run_with_env({"BRAVE_SEARCH_API_KEY": "brave-fixture"})
+        self.assertEqual(mapped["BRAVE_API_KEY"], "brave-fixture")
+        self.assertNotIn("BRAVE_SEARCH_API_KEY", mapped)
+        both = self.run_with_env(
+            {"BRAVE_API_KEY": "primary-fixture", "BRAVE_SEARCH_API_KEY": "secondary-fixture"}
+        )
+        self.assertEqual(both["BRAVE_API_KEY"], "primary-fixture")
+        empty = self.run_with_env({"BRAVE_API_KEY": "", "BRAVE_SEARCH_API_KEY": "fallback-fixture"})
+        self.assertEqual(empty["BRAVE_API_KEY"], "fallback-fixture")
+        self.assertNotIn("BRAVE_API_KEY", self.run_with_env({"BRAVE_SEARCH_API_KEY": ""}))
+
     def test_empty_values_stay_out_like_the_native_launcher(self):
         # start-server.sh forwards a setting only with a value; an empty
         # RETRIEVER_MAX_INFLIGHT would stop the stdio server.

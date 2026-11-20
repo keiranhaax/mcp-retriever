@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	credentials_path,
+	credentials_refusal,
 	load_credentials_file,
 	parse_credentials,
 	read_credentials,
@@ -142,6 +143,21 @@ describe('credentials file format', () => {
 		).toEqual([4, 5, 6]);
 	});
 
+	it('skips a value whose quote is not closed or is followed by more than a comment', () => {
+		const text = [
+			'UNCLOSED="abc12345',
+			"SINGLE='abc12345",
+			'ESCAPED="a\\"b12345"',
+			'TRAILING="abc12345" more',
+			'LONE="',
+			'CLOSED="abc12345" # a comment',
+		].join('\n');
+		expect([...parse_credentials(text)]).toEqual([
+			['CLOSED', 'abc12345'],
+		]);
+		expect(skipped_lines(text)).toEqual([1, 2, 3, 4, 5]);
+	});
+
 	it('round-trips settings in order, including unknown names', () => {
 		const values = new Map([
 			['EXA_API_KEY', 'exa-1'],
@@ -260,6 +276,33 @@ describe('write_credentials', () => {
 		values.set('RETRIEVER_TOOL_GROUPS', 'media #research');
 		write_credentials(path, values);
 		expect([...read_credentials(path)]).toEqual([...values]);
+	});
+
+	it('quotes a value that opens a quote it does not close', () => {
+		const values = new Map([
+			['EXA_API_KEY', '"unclosed'],
+			['LINKUP_API_KEY', '"closed" then more'],
+		]);
+		write_credentials(path, values);
+		expect(readFileSync(path, 'utf8')).toContain(
+			[
+				`EXA_API_KEY='"unclosed'`,
+				`LINKUP_API_KEY='"closed" then more'`,
+			].join('\n'),
+		);
+		expect([...read_credentials(path)]).toEqual([...values]);
+	});
+
+	it('keeps an unreadable line on rewrite without letting it shadow', () => {
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, 'EXA_API_KEY="unclosed\n', { mode: 0o600 });
+		write_credentials(path, new Map([['EXA_API_KEY', 'exa-new']]));
+		expect(readFileSync(path, 'utf8')).toBe(
+			'EXA_API_KEY="unclosed\nEXA_API_KEY=exa-new\n',
+		);
+		expect([...read_credentials(path)]).toEqual([
+			['EXA_API_KEY', 'exa-new'],
+		]);
 	});
 
 	it('keeps an exported setting exported when its value changes', () => {
@@ -415,6 +458,29 @@ describe('load_credentials_file', () => {
 		expect(logged.join('\n')).not.toMatch(/tvly|exa-|ghp/);
 	});
 
+	it('does not load a value with an unterminated quote', () => {
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(
+			path,
+			[
+				'TAVILY_API_KEY="unclosed-value',
+				'GITHUB_API_KEY=ghp-ok',
+			].join('\n'),
+			{ mode: 0o600 },
+		);
+		const env: Record<string, string | undefined> = { HOME: home };
+		const { report, logged } = load(env);
+		expect(env).toEqual({ HOME: home, GITHUB_API_KEY: 'ghp-ok' });
+		expect(report).toMatchObject({
+			loaded: ['GITHUB_API_KEY'],
+			skipped_lines: [1],
+		});
+		expect(logged[0]).toBe(
+			`Ignoring line(s) 1 of ${path}: not NAME=value`,
+		);
+		expect(logged.join('\n')).not.toContain('unclosed');
+	});
+
 	it('is disabled by RETRIEVER_CREDENTIALS_FILE=none', () => {
 		write_credentials(path, new Map([['EXA_API_KEY', 'exa-1']]));
 		const env = { HOME: home, RETRIEVER_CREDENTIALS_FILE: 'none' };
@@ -460,5 +526,24 @@ describe('load_credentials_file', () => {
 			`Ignoring ${path}: it could not be read`,
 		]);
 		expect(env).toEqual({ HOME: home });
+	});
+});
+
+describe('credentials_refusal', () => {
+	it('names why the server would not load the file', () => {
+		const env = { HOME: home };
+		expect(credentials_refusal(env)).toBeUndefined();
+		write_credentials(path, new Map([['EXA_API_KEY', 'exa-1']]));
+		expect(credentials_refusal(env)).toBeUndefined();
+		expect(
+			credentials_refusal({
+				...env,
+				RETRIEVER_CREDENTIALS_FILE: 'none',
+			}),
+		).toBe('disabled');
+		if (!posix) return;
+		chmodSync(path, 0o640);
+		expect(credentials_refusal(env)).toBe('permissions');
+		expect(load({ ...env }).report?.refused).toBe('permissions');
 	});
 });

@@ -127,6 +127,8 @@ export class ContextAnswersProvider implements SearchProvider {
 				schema: context_answers_response_schema,
 				operation: 'fetch AI response',
 				max_retries: 0,
+				// A partial answer is returned but not replayed.
+				cache_if: (_results, data) => data.partial !== true,
 			},
 			(data) => {
 				const sources = (data.sources ?? []).filter(

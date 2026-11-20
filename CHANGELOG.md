@@ -24,6 +24,66 @@
   credential-header leaks on cross-origin redirects. Both ship in the
   npm package through `bundleDependencies`. Development tooling moves
   to `vitest` 4.1.12 and `source-map-js` 1.2.2.
+- Show and store a legacy result's `content` only when `raw_contents`
+  cannot rebuild it: the stored readable text has one `URL:` section
+  per page, the inline limit counts the MCP text block but not
+  `structuredContent`, and the processing output schema no longer
+  requires `content`.
+- Replay a cached Tavily extract, Exa contents, Context.dev read,
+  answer or search only when it was complete, and cache Context.dev
+  GET lookups. Exa find-similar with no results is a `no_results`
+  error, and a Context.dev read returns the other pages when one URL
+  is refused with a 4xx.
+- Refuse `ai_search` options that the chosen provider or
+  `action=status` does not use, and stop retrying paid answers (Exa,
+  Brave, Linkup) and deep Exa searches.
+- Send explicit `include_domains` and `exclude_domains` to every
+  search provider as bare hosts and enforce their paths on the
+  results; Exa, Context.dev and You.com also take top-level `site:`
+  operators that way, so `web_search` can return fewer results. Exa
+  request-level fields are on the first result only, Brave image
+  searches ask for 20 results by default with image URLs in metadata,
+  and the `limit` descriptions state each provider's real cap.
+- Read a GitHub secondary-limit 403 as `rate_limit`, an empty SearXNG
+  answer with failed engines as a retryable upstream error, and an
+  unambiguous `X-RateLimit-Reset` on a 429 as the retry and cooldown
+  time.
+- Count the credits Firecrawl reports for crawl, map, extract and
+  actions, so spending caps cover them, and bypass the local cache for
+  a Firecrawl scrape with any `maxAge`. Agent jobs poll through
+  transient failures, agent status and cancel time out after 30 s
+  instead of 180 s, job polls and cancels get two slots of their own
+  per provider (`<family>:control` in the status resource), and scrape
+  errors can carry `gone_urls`.
+- Publish input bounds for the Brave media and LLM context, GitHub and
+  Context.dev tools (string lengths, integer ranges, list sizes, a
+  `safesearch` enum), so out-of-range values are refused before any
+  provider call, and check Context.dev domain lists for public
+  domains.
+- Keep spend estimates per mode (`web_extract`, `context_web_extract`,
+  Exa `search_type`) from the last 16 calls, and reserve a Firecrawl
+  `web_extract` search per hit. Keep counting in memory when the spend
+  ledger cannot be written, move a damaged ledger aside as
+  `spend-ledger.json.malformed-<time>` with the totals before the
+  damage kept, and report the last write under `spend_caps.ledger`.
+  Reading the provider-info resource of an unconfigured provider
+  returns -32602 with fixed text.
+- Read `subscriptions/listen` bodies at the guard within 8 KiB and 1 s
+  (413 or 408 beyond), keep `MCP_API_KEY` and `GUARD_*` out of the
+  proxy and stdio server, and drop `MCP_PROXY_API_KEY` in the stdio
+  server. `GUARD_MAX_TREE_RSS_MB` (1024 from `start-server.sh`) makes
+  the guard stop the whole tree and exit 1 when its memory stays above
+  the limit, and `RETRIEVER_GITHUB_ENV_FILE` names the file the
+  launcher reads the GitHub token from.
+- Say in `keys list`, `keys test` and the keys menu when the server
+  will ignore the credentials file, replace rather than merge a client
+  entry that connects by URL, warn about an inline
+  `RETRIEVER_CREDENTIALS_FILE`, skip a credentials line whose quote is
+  not closed, offer Test for environment keys, and write client
+  configs through a random private temporary file.
+- Name Context.dev in the `web_search` and `web_extract` descriptions,
+  and give the Firecrawl agent's default cap as 100 credits or the
+  operator ceiling if lower.
 
 ## 0.0.24
 

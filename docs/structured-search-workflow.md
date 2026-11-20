@@ -25,7 +25,10 @@ are unchanged. Code should inspect `isError` before assuming
 structured output: input-schema rejection and protocol/transport
 errors occur before these handlers and retain the installed MCP
 library's existing error contract. Other tools, including
-`result_read`, are unchanged.
+`result_read`, are unchanged. In every mode a processing result omits
+`content` when `raw_contents` rebuilds it exactly (the contents joined
+with a blank line); a `content` that differs, such as a formatted
+aggregate, stays.
 
 In `compact` and `full` modes the envelope's `warnings` also carries
 the caller-facing notes a result reports in its own
@@ -54,9 +57,11 @@ framing. They are not token estimates. Mirroring text into structured
 output costs bytes and may cause earlier retention or fewer inline
 passages.
 
-- Web-tool legacy mode: the existing 80000-byte envelope ceiling now
-  includes structured content. The existing retained-handle contract
-  is used when the combined response exceeds the ceiling.
+- Web-tool legacy mode: the 80000-byte ceiling applies to the text
+  block alone. `structuredContent` repeats it and is not counted, so a
+  legacy response can reach about twice that on the wire. The
+  retained-handle contract is used when the text block exceeds the
+  ceiling.
 - Explicit compact/full modes: the existing 2048–80000 byte limits and
   defaults remain. Full canonical evidence is stored before selection.
   When no useful selected envelope fits, compact may return a retained
@@ -80,8 +85,11 @@ filesystem failures do not mark the upstream provider unhealthy.
 
 Required: `query`, `search_provider`, `extract_provider`.
 
-- Search: configured Tavily, Brave, Exa, or You.com adapters.
-- Read: configured Tavily extract, Exa contents, or Firecrawl scrape.
+- Search: configured Tavily, Brave, Exa, You.com, Context.dev, or
+  SearXNG adapters.
+- Read: configured Tavily extract, Exa contents, Firecrawl scrape, or
+  Context.dev highlights, which use the first 2000 characters of
+  `query` as their relevance query.
 - `search_limit`: 1–20, default 5. Must be at least `max_sources`.
 - `max_sources`: 1–5, default 3.
 - `max_requests`: 2–20, default 8. Counts attempted provider HTTP

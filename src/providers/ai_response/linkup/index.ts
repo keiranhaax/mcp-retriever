@@ -70,6 +70,8 @@ export class LinkupProvider implements SearchProvider {
 				timeout_ms: config.ai_response.linkup.timeout,
 				schema: linkup_sourced_answer_response_schema,
 				operation: 'fetch AI response',
+				// A paid answer is never retried automatically.
+				max_retries: 0,
 			},
 			(data) => {
 				const results: SearchResult[] = [

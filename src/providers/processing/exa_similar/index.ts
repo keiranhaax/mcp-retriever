@@ -108,6 +108,19 @@ export class ExaSimilarProvider implements ProcessingProvider {
 			},
 			(data) => {
 				const controls = sanitize_exa_control_metadata(data);
+				// The search worked and found nothing, which no retry
+				// changes. Thrown before the cache commit; the paid call
+				// still reports its cost.
+				if (data.results.length === 0) {
+					const empty = new ProviderError(
+						ErrorType.PROVIDER_ERROR,
+						'No similar pages found',
+						this.name,
+						{ retryable: false, cause: 'no_results' },
+					);
+					set_response_metadata(empty, controls, this.name);
+					throw empty;
+				}
 
 				// Combine all content
 				let combined_content = `# Similar Pages to ${target_url}\n\n`;

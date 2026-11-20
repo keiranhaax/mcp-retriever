@@ -6,8 +6,14 @@ import {
 	ErrorType,
 	ProviderError,
 	SearchProvider,
+	type SearchResult,
 } from '../../common/types.js';
 import { input_error } from '../../common/errors.js';
+import { copy_response_metadata } from '../../common/response_metadata.js';
+import {
+	domain_plan,
+	filter_by_domains,
+} from '../../common/search_operators.js';
 import { is_api_key_valid } from '../../common/validation.js';
 import { define_presented_tool } from './define_tool.js';
 import { tool_descriptions } from './descriptions.js';
@@ -16,7 +22,10 @@ import { tool_descriptions } from './descriptions.js';
 import { config } from '../../config/env.js';
 import { BraveSearchProvider } from '../../providers/search/brave/index.js';
 import { ContextSearchProvider } from '../../providers/search/context/index.js';
-import { ExaSearchProvider } from '../../providers/search/exa/index.js';
+import {
+	EXA_REQUEST_LEVEL_KEYS,
+	ExaSearchProvider,
+} from '../../providers/search/exa/index.js';
 import {
 	TavilySearchProvider,
 	tavily_search_controls_schema,
@@ -36,6 +45,75 @@ export type WebSearchProviderName =
 	| 'searxng';
 
 const providers = new Map<string, SearchProvider>();
+
+// Providers that do not read search operators: top-level site: and
+// -site: are lifted into their domain lists. Brave, Tavily and SearXNG
+// read them from the query themselves.
+const LIFTS_SITE_OPERATORS = new Set(['exa', 'context', 'you']);
+
+const plan_domains = (
+	provider: string,
+	query: string,
+	include_domains?: string[],
+	exclude_domains?: string[],
+) => {
+	const lift = LIFTS_SITE_OPERATORS.has(provider);
+	try {
+		return domain_plan(query, include_domains, exclude_domains, {
+			lift,
+		});
+	} catch (error) {
+		// Reading operators refuses an impossible date, which these
+		// providers never read: such a query is sent as before.
+		if (
+			lift &&
+			error instanceof ProviderError &&
+			error.type === ErrorType.INVALID_INPUT
+		)
+			return domain_plan(query, include_domains, exclude_domains, {
+				lift: false,
+			});
+		throw error;
+	}
+};
+
+/**
+ * The locally filtered list, with the request-level data the provider
+ * put on its first result kept: moved to the first result left, or,
+ * when none is left but the call paid for a synthesized answer, on
+ * the first result itself, marked as outside the domain filter.
+ */
+const keep_request_level = (
+	found: SearchResult[],
+	kept: SearchResult[],
+): SearchResult[] => {
+	const [first] = found;
+	if (kept === found || !first?.metadata || kept[0] === first)
+		return kept;
+	const request_level = Object.fromEntries(
+		EXA_REQUEST_LEVEL_KEYS.filter(
+			(key) => first.metadata?.[key] !== undefined,
+		).map((key) => [key, first.metadata![key]]),
+	);
+	if (Object.keys(request_level).length === 0) return kept;
+	if (kept.length === 0)
+		return request_level.output === undefined
+			? kept
+			: [
+					{
+						...first,
+						metadata: {
+							...first.metadata,
+							outside_domain_filter: true,
+						},
+					},
+				];
+	const [head, ...rest] = kept;
+	return [
+		{ ...head, metadata: { ...head.metadata, ...request_level } },
+		...rest,
+	];
+};
 
 export const initialize_web_search = (): boolean => {
 	providers.clear();
@@ -84,6 +162,12 @@ export const register_web_search = (
 			},
 			category: 'search',
 			provider: (input) => input.provider,
+			// An Exa deep search costs far more than a fast one, so each
+			// search type keeps its own spend estimate.
+			cost_class: (input) =>
+				input.provider === 'exa'
+					? (input.search_type ?? 'auto')
+					: undefined,
 			schema: v.object({
 				...presentation_schema.entries,
 				...tavily_search_controls_schema.entries,
@@ -104,7 +188,7 @@ export const register_web_search = (
 						v.minValue(1),
 						v.maxValue(100),
 						v.description(
-							'Maximum results. Tavily max 20; Brave/You cap at 20; Exa and Context.dev max 100. Defaults are provider-specific.',
+							'Maximum results. Tavily max 20 (more is rejected); Brave and You return at most 20, SearXNG at most 50; Exa and Context.dev max 100. Defaults are provider-specific.',
 						),
 					),
 				),
@@ -266,11 +350,21 @@ export const register_web_search = (
 				);
 			}
 
-			const results = await selected.search({
+			const plan = plan_domains(
+				provider,
 				query,
-				limit,
 				include_domains,
 				exclude_domains,
+			);
+			const found = await selected.search({
+				query: plan.query,
+				limit,
+				include_domains: plan.include_domains.length
+					? plan.include_domains
+					: undefined,
+				exclude_domains: plan.exclude_domains.length
+					? plan.exclude_domains
+					: undefined,
 				search_type,
 				category,
 				user_location,
@@ -282,6 +376,12 @@ export const register_web_search = (
 					? { search_depth, topic, time_range }
 					: {}),
 			});
+			const results = keep_request_level(
+				found,
+				filter_by_domains(found, plan.include, plan.exclude),
+			);
+			// Usage and request ids travel with the list the caller gets.
+			if (results !== found) copy_response_metadata(found, results);
 			return { result: results, operation: 'search', query };
 		},
 	);

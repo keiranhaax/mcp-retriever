@@ -9,13 +9,14 @@ credentials.
 ## Focused operations
 
 - `web_read`: public URL or nonempty array of up to 20 URLs. Choose a
-  configured Tavily, Exa, or Firecrawl provider. Only basic page
-  retrieval is supported: Tavily extract, Exa contents, or Firecrawl
-  scrape. There is no mode selector, crawling, actions, advanced
-  extraction or synthesis. Optional `query` supports local passage
-  selection; Tavily additionally accepts `chunks_per_source` and
-  `format`, with the same provider-specific validation as the
-  underlying extraction adapter.
+  configured Tavily, Exa, Firecrawl, or Context.dev provider. Only
+  basic page retrieval is supported: Tavily extract, Exa contents,
+  Firecrawl scrape, or Context.dev highlights. There is no mode
+  selector, crawling, actions, advanced extraction or synthesis.
+  Optional `query` supports local passage selection and is required
+  for Context.dev, which uses it as the relevance query; Tavily
+  additionally accepts `chunks_per_source` and `format`, with the same
+  provider-specific validation as the underlying extraction adapter.
 - `web_crawl`: one public URL, Firecrawl only. Existing basic/advanced
   depth presets and page limits apply. This starts a potentially
   billable crawl and waits using existing bounded polling. It is not
@@ -58,8 +59,9 @@ Accepted values:
 
 The native launcher preserves an explicitly empty variable so it fails
 closed in the server rather than silently becoming an unset/full
-catalog. The variable is allowlisted through `env -i`; no other
-environment widening is introduced.
+catalog. The launcher withdraws every variable that is not on its
+allowlist and lets this one through; no other environment widening is
+introduced.
 
 Groups:
 

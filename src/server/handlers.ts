@@ -1,5 +1,6 @@
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
+import * as v from 'valibot';
 import { available_providers } from './tools/index.js';
 import { get_http_cache_snapshot } from '../common/http_cache.js';
 import { get_resource_snapshot } from '../common/resource_limits.js';
@@ -9,6 +10,37 @@ import {
 } from './provider_health.js';
 import { get_provider_metrics_snapshot } from './provider_metrics.js';
 import { get_spend_snapshot } from './spend_caps.js';
+
+type McpErrorClass = new (code: number, message: string) => Error;
+let mcp_error: Promise<McpErrorClass> | undefined;
+
+/**
+ * An invalid-params (-32602) error for a resource read. tmcp answers
+ * with an error's own code only for its McpError, which it does not
+ * export; anything else reaches the client as -32603 "Internal error".
+ * A server with no client refuses elicitation with an McpError, which
+ * hands over the class without sending anything. The message must be
+ * fixed text: it is shown to the client as is.
+ */
+const mcp_error_class = (): Promise<McpErrorClass> =>
+	(mcp_error ??= new McpServer<GenericSchema>(
+		{ name: 'mcp-error', version: '0' },
+		{ adapter: undefined },
+	)
+		.elicitation('', v.object({}))
+		.then(
+			// Not expected; the read then fails as -32603 instead.
+			() => {
+				throw new Error('tmcp did not refuse elicitation');
+			},
+			(error: Error) => {
+				if (error?.name !== 'McpError') throw error;
+				return error.constructor as McpErrorClass;
+			},
+		));
+
+const invalid_params = async (message: string) =>
+	new (await mcp_error_class())(-32602, message);
 
 export const setup_handlers = (server: McpServer<GenericSchema>) => {
 	// Provider Status Resource
@@ -88,11 +120,8 @@ export const setup_handlers = (server: McpServer<GenericSchema>) => {
 				);
 				const [category] = categories;
 
-				if (!category) {
-					throw new Error(
-						`Provider not available: ${providerName} (missing API key)`,
-					);
-				}
+				if (!category)
+					throw await invalid_params('Provider not available');
 
 				const health = get_provider_health_snapshot();
 				return {
@@ -122,7 +151,7 @@ export const setup_handlers = (server: McpServer<GenericSchema>) => {
 				};
 			}
 
-			throw new Error(`Unknown resource URI: ${uri}`);
+			throw await invalid_params('Unknown resource');
 		},
 	);
 };

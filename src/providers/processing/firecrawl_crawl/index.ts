@@ -2,11 +2,13 @@ import * as v from 'valibot';
 import { handle_provider_error } from '../../../common/errors.js';
 import {
 	cancel_firecrawl_job,
+	firecrawl_credits,
 	firecrawl_job_timeout_error,
 	firecrawl_poll_status_schema,
 	create_firecrawl_budget,
 	make_firecrawl_request,
 	poll_firecrawl_job,
+	record_firecrawl_credits,
 	validate_firecrawl_response,
 } from '../../../common/firecrawl_utils.js';
 import { retry_with_backoff } from '../../../common/retry.js';
@@ -29,11 +31,13 @@ import {
 	with_abort_signal,
 } from '../../../common/request_context.js';
 
+// Optional strings and arrays accept null, which Firecrawl sends for a
+// field it has no value for; that alone must not fail a crawl.
 const firecrawl_crawl_start_schema = v.object({
 	success: v.boolean(),
 	id: v.string(),
-	url: v.optional(v.string()),
-	error: v.optional(v.string()),
+	url: v.nullish(v.string()),
+	error: v.nullish(v.string()),
 });
 
 const firecrawl_crawl_status_schema = v.object({
@@ -42,10 +46,11 @@ const firecrawl_crawl_status_schema = v.object({
 	total: v.optional(v.number()),
 	completed: v.optional(v.number()),
 	next: v.nullish(v.string()),
-	data: v.optional(
+	creditsUsed: v.optional(v.unknown()),
+	data: v.nullish(
 		v.array(
 			v.object({
-				url: v.optional(v.string()),
+				url: v.nullish(v.string()),
 				markdown: v.optional(v.nullable(v.string())),
 				html: v.optional(v.nullable(v.string())),
 				rawHtml: v.optional(v.nullable(v.string())),
@@ -54,12 +59,28 @@ const firecrawl_crawl_status_schema = v.object({
 			}),
 		),
 	),
-	error: v.optional(v.string()),
+	error: v.nullish(v.string()),
 });
 
 type CrawlStatus = v.InferOutput<
 	typeof firecrawl_crawl_status_schema
 >;
+
+/**
+ * The credits a crawl reports: the job total on its status, else the
+ * sum of the pages' own, so a total is never counted twice.
+ */
+const crawl_credits = (status: CrawlStatus | undefined) => {
+	if (!status) return undefined;
+	const total = firecrawl_credits(status);
+	if (total !== undefined) return total;
+	const pages = (status.data ?? [])
+		.map(firecrawl_credits)
+		.filter((credits) => credits !== undefined);
+	return pages.length
+		? pages.reduce((sum, credits) => sum + credits, 0)
+		: undefined;
+};
 
 // Each status poll and each continuation page gets its own timer.
 const PAGE_TIMEOUT_MS = 30_000;
@@ -93,7 +114,7 @@ const job_warnings: Partial<Record<TruncationReason, string>> = {
 
 const get_firecrawl_page_url = (
 	page: {
-		url?: string;
+		url?: string | null;
 		metadata?: Record<string, unknown>;
 	},
 	fallback_url: string,
@@ -226,6 +247,9 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 			const budget = create_firecrawl_budget(
 				config.processing.firecrawl_crawl.timeout,
 			);
+			// The latest status read; a job that ran was billed whatever
+			// the outcome, so an error carries its credits too.
+			let observed: CrawlStatus | undefined;
 			try {
 				// Start the crawl
 				const crawl_data = await make_firecrawl_request(
@@ -275,6 +299,7 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 							max_consecutive_failures: 3,
 							on_status: (status) => {
 								last_status = status as CrawlStatus;
+								observed = last_status;
 							},
 							signal: budget.signal,
 						},
@@ -283,6 +308,7 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 				} catch (error) {
 					wait_error = error;
 				}
+				observed = polled ?? observed;
 
 				// A job the wait gave up on keeps crawling and billing; stop
 				// it. Best effort: a failed cancel never replaces the outcome.
@@ -436,7 +462,7 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 					);
 
 				const job_warning = reason ? job_warnings[reason] : undefined;
-				return {
+				const result: ProcessingResult = {
 					content: combined_content,
 					raw_contents,
 					metadata: {
@@ -473,8 +499,23 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 					},
 					source_provider: this.name,
 				};
+				record_firecrawl_credits(
+					result,
+					this.name,
+					crawl_credits(status_data),
+				);
+				return result;
 			} catch (error) {
-				handle_provider_error(error, this.name, 'crawl website');
+				try {
+					handle_provider_error(error, this.name, 'crawl website');
+				} catch (typed) {
+					record_firecrawl_credits(
+						typed,
+						this.name,
+						crawl_credits(observed),
+					);
+					throw typed;
+				}
 			} finally {
 				budget.dispose();
 			}

@@ -1,7 +1,9 @@
 import * as v from 'valibot';
 import { handle_provider_error } from '../../../common/errors.js';
 import {
+	firecrawl_credits,
 	make_firecrawl_request,
+	record_firecrawl_credits,
 	validate_firecrawl_response,
 } from '../../../common/firecrawl_utils.js';
 import {
@@ -32,6 +34,7 @@ const firecrawl_map_response_schema = v.object({
 			}),
 		),
 	),
+	creditsUsed: v.optional(v.unknown()),
 	error: v.optional(v.string()),
 });
 
@@ -96,14 +99,23 @@ export class FirecrawlMapProvider implements ProcessingProvider {
 					this.name,
 					'Error mapping website',
 				);
+				// A replay was charged when the cache was filled.
+				const replayed =
+					get_response_metadata(map_data)?.cached === true;
+				const credits = replayed
+					? undefined
+					: firecrawl_credits(map_data);
 
 				if (!found_links(map_data)) {
-					throw new ProviderError(
+					const empty = new ProviderError(
 						ErrorType.PROVIDER_ERROR,
 						'No URLs discovered during mapping',
 						this.name,
 						{ retryable: false, cause: 'no_results' },
 					);
+					// The map ran and was charged; the ledger keeps it.
+					record_firecrawl_credits(empty, this.name, credits);
+					throw empty;
 				}
 
 				// Format the links as a list with descriptions
@@ -138,8 +150,8 @@ export class FirecrawlMapProvider implements ProcessingProvider {
 					},
 					source_provider: this.name,
 				};
-				if (get_response_metadata(map_data)?.cached === true)
-					mark_response_cached(result);
+				if (replayed) mark_response_cached(result);
+				else record_firecrawl_credits(result, this.name, credits);
 				return result;
 			} catch (error) {
 				handle_provider_error(error, this.name, 'map website');

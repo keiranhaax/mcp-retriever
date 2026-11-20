@@ -1,4 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from 'vitest';
 import {
 	art_rows,
 	banner,
@@ -23,6 +30,10 @@ const LARGE = { columns: 100, rows: 40 };
 
 beforeEach(() => {
 	vi.stubEnv('NO_COLOR', '');
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
 });
 
 describe('welcome frames', () => {
@@ -179,6 +190,8 @@ describe('banner', () => {
 	});
 
 	it('plays the welcome and leaves the still frame on screen', async () => {
+		// The welcome needs a capable terminal, not the ambient one.
+		vi.stubEnv('TERM', 'xterm-256color');
 		const terminal = fake_terminal(LARGE);
 		await banner(terminal.io, 'setup', {
 			welcome: true,

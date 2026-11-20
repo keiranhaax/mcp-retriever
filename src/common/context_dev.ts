@@ -1,5 +1,11 @@
 import { input_error } from './errors.js';
 import { http_json } from './http.js';
+import {
+	cache_settings,
+	commit_cached_response,
+	was_served_from_cache,
+} from './http_cache.js';
+import { mark_response_cached } from './response_metadata.js';
 import { ErrorType, ProviderError } from './types.js';
 import { validate_api_key } from './validation.js';
 import { config } from '../config/env.js';
@@ -65,6 +71,12 @@ const context_url = (path: string, params?: ContextDevParams) => {
 	return url.toString();
 };
 
+// Every GET is a read-only lookup and may be replayed, unless maxAgeMs
+// asks for a fresher copy than a cached body can be.
+const replay_allowed = (params?: ContextDevParams) =>
+	typeof params?.maxAgeMs !== 'number' ||
+	params.maxAgeMs >= cache_settings().ttl_ms;
+
 export const context_dev_get = async <T>(
 	path: string,
 	params?: ContextDevParams,
@@ -81,9 +93,16 @@ export const context_dev_get = async <T>(
 			},
 			max_response_bytes: 8 * 1024 * 1024,
 			signal: AbortSignal.timeout(config.search.context_dev.timeout),
+			cacheable: replay_allowed(params),
 		},
 	);
-	return validate_response(result);
+	const body = validate_response(result);
+	// Validated: only now may the body be replayed. A replay made no
+	// provider call, so it is marked and its usage not counted again.
+	commit_cached_response(body);
+	if (was_served_from_cache(body))
+		mark_response_cached(body as object);
+	return body;
 };
 
 export const context_dev_post = async <T>(

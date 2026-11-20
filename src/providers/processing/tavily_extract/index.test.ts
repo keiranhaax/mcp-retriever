@@ -427,6 +427,44 @@ describe('TavilyExtractProvider response validation', () => {
 		}
 	});
 
+	it('does not replay a partly failed batch from the cache', async () => {
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+		reset_http_cache();
+		const urls = ['https://example.com/a', 'https://example.com/b'];
+		try {
+			fetch_mock
+				.mockResolvedValueOnce(
+					Response.json({
+						results: [{ url: urls[0], raw_content: 'A' }],
+						failed_results: [
+							{ url: urls[1], error: 'Failed to fetch: timeout' },
+						],
+					}),
+				)
+				.mockImplementation(async () =>
+					Response.json({
+						results: [
+							{ url: urls[0], raw_content: 'A' },
+							{ url: urls[1], raw_content: 'B' },
+						],
+						failed_results: [],
+					}),
+				);
+			const provider = new TavilyExtractProvider();
+			const partial = await provider.process_content(urls);
+			expect(partial.metadata.failed_urls).toEqual([urls[1]]);
+			const complete = await provider.process_content(urls);
+			expect(complete.metadata.failed_urls).toBeUndefined();
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+			// The complete batch is cached and replayed.
+			await provider.process_content(urls);
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.unstubAllEnvs();
+			reset_http_cache();
+		}
+	});
+
 	it('keeps gone URLs on an empty extraction for the archive fallback', async () => {
 		fetch_mock.mockResolvedValue(
 			Response.json({

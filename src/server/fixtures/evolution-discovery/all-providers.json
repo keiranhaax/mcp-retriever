@@ -42,8 +42,8 @@
 	},
 	{
 		"name": "web_search",
-		"title": "Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, and You.com as a fast fallback.",
-		"description": "Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, and You.com as a fast fallback.",
+		"title": "Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, Context.dev for results with highlights, and You.com as a fast fallback.",
+		"description": "Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, Context.dev for results with highlights, and You.com as a fast fallback.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -62,7 +62,7 @@
 					"type": "integer",
 					"minimum": 1,
 					"maximum": 100,
-					"description": "Maximum results. Tavily max 20; Brave/You cap at 20; Exa and Context.dev max 100. Defaults are provider-specific."
+					"description": "Maximum results. Tavily max 20 (more is rejected); Brave and You return at most 20, SearXNG at most 50; Exa and Context.dev max 100. Defaults are provider-specific."
 				},
 				"include_domains": {
 					"type": "array",
@@ -161,6 +161,8 @@
 			"properties": {
 				"query": {
 					"type": "string",
+					"minLength": 1,
+					"maxLength": 4096,
 					"description": "Search query"
 				},
 				"search_type": {
@@ -230,7 +232,7 @@
 					"type": "integer",
 					"minimum": 1,
 					"maximum": 50,
-					"description": "Maximum number of results (default: 10)"
+					"description": "Maximum sources. Default: every source the provider returns; exa_deep_research asks for 10. tavily_research and brave_answers count the answer as one result."
 				},
 				"output_schema": {
 					"type": "object",
@@ -276,8 +278,8 @@
 	},
 	{
 		"name": "web_extract",
-		"title": "Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts.",
-		"description": "Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts.",
+		"title": "Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts; Context.dev returns highlights or markdown.",
+		"description": "Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts; Context.dev returns highlights or markdown.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -577,22 +579,31 @@
 			"properties": {
 				"query": {
 					"type": "string",
+					"maxLength": 1000,
 					"description": "Search query to get LLM-optimized context for."
 				},
 				"count": {
-					"type": "number",
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 50,
 					"description": "Max search results to consider (1-50)."
 				},
 				"maximum_number_of_urls": {
-					"type": "number",
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 50,
 					"description": "Max different URLs to include in context."
 				},
 				"maximum_number_of_tokens": {
-					"type": "number",
+					"type": "integer",
+					"minimum": 1024,
+					"maximum": 32768,
 					"description": "Approx max tokens in context (max 32768)."
 				},
 				"maximum_number_of_snippets": {
-					"type": "number",
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 256,
 					"description": "Max snippets/chunks in context (max 256)."
 				},
 				"context_threshold_mode": {
@@ -601,23 +612,30 @@
 					"description": "Threshold for including content"
 				},
 				"maximum_number_of_tokens_per_url": {
-					"type": "number",
+					"type": "integer",
+					"minimum": 512,
+					"maximum": 8192,
 					"description": "Approx max tokens per URL (max 8192)."
 				},
 				"maximum_number_of_snippets_per_url": {
-					"type": "number",
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 100,
 					"description": "Max snippets per URL (max 100)."
 				},
 				"freshness": {
 					"type": "string",
+					"maxLength": 64,
 					"description": "Freshness filter"
 				},
 				"country": {
 					"type": "string",
+					"maxLength": 64,
 					"description": "Country code"
 				},
 				"search_lang": {
 					"type": "string",
+					"maxLength": 64,
 					"description": "Search language code"
 				},
 				"enable_local": {
@@ -639,25 +657,34 @@
 					"description": "Brave Goggles URL or inline definition for reranking."
 				},
 				"loc_lat": {
-					"type": "number"
+					"type": "number",
+					"minimum": -90,
+					"maximum": 90
 				},
 				"loc_long": {
-					"type": "number"
+					"type": "number",
+					"minimum": -180,
+					"maximum": 180
 				},
 				"loc_city": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 128
 				},
 				"loc_state": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 128
 				},
 				"loc_state_name": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 128
 				},
 				"loc_country": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 128
 				},
 				"loc_postal_code": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 128
 				}
 			},
 			"required": ["query"],
@@ -679,6 +706,7 @@
 			"properties": {
 				"query": {
 					"type": "string",
+					"maxLength": 1000,
 					"description": "Media search query"
 				},
 				"type": {
@@ -690,7 +718,7 @@
 					"type": "integer",
 					"minimum": 1,
 					"maximum": 200,
-					"description": "Number of results (images 1-200; videos 1-50)"
+					"description": "Number of results (images 1-200, default 20; videos 1-50)"
 				},
 				"offset": {
 					"type": "integer",
@@ -700,18 +728,22 @@
 				},
 				"country": {
 					"type": "string",
+					"maxLength": 3,
 					"description": "2-letter country code"
 				},
 				"search_lang": {
 					"type": "string",
+					"maxLength": 16,
 					"description": "Search language code"
 				},
 				"safesearch": {
+					"enum": ["off", "moderate", "strict"],
 					"type": "string",
 					"description": "SafeSearch level"
 				},
 				"freshness": {
 					"type": "string",
+					"maxLength": 22,
 					"description": "Freshness filter"
 				}
 			},
@@ -782,8 +814,8 @@
 	},
 	{
 		"name": "firecrawl_agent",
-		"title": "Autonomous Web Agent: Credit-sensitive; start a web task (default cap 100 credits), then use action=status or cancel with job_id. Repeating start creates a new paid job. Prefer search/extract for simple tasks.",
-		"description": "Autonomous Web Agent: Credit-sensitive; start a web task (default cap 100 credits), then use action=status or cancel with job_id. Repeating start creates a new paid job. Prefer search/extract for simple tasks.",
+		"title": "Autonomous Web Agent: Credit-sensitive; start a web task (default cap 100 credits, or the operator ceiling if lower), then use action=status or cancel with job_id. Repeating start creates a new paid job. Prefer search/extract for simple tasks.",
+		"description": "Autonomous Web Agent: Credit-sensitive; start a web task (default cap 100 credits, or the operator ceiling if lower), then use action=status or cancel with job_id. Repeating start creates a new paid job. Prefer search/extract for simple tasks.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -816,7 +848,7 @@
 					"type": "integer",
 					"minimum": 1,
 					"maximum": 1000,
-					"description": "Maximum credits to spend; positive integer. Defaults to 100, not the provider default."
+					"description": "Maximum credits to spend; positive integer. Defaults to 100, or the operator ceiling if lower; not the provider default."
 				}
 			},
 			"required": [],
@@ -850,13 +882,16 @@
 					"type": "string"
 				},
 				"url": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 4096
 				},
 				"domain": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 253
 				},
 				"query": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 1000
 				},
 				"limit": {
 					"type": "integer",
@@ -871,7 +906,9 @@
 					"default": 60000
 				},
 				"maxAgeMs": {
-					"type": "number"
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9007199254740991
 				},
 				"scrape_markdown": {
 					"type": "boolean"
@@ -879,14 +916,18 @@
 				"includeDomains": {
 					"type": "array",
 					"items": {
-						"type": "string"
-					}
+						"type": "string",
+						"maxLength": 253
+					},
+					"maxItems": 50
 				},
 				"excludeDomains": {
 					"type": "array",
 					"items": {
-						"type": "string"
-					}
+						"type": "string",
+						"maxLength": 253
+					},
+					"maxItems": 50
 				},
 				"freshness": {
 					"enum": [
@@ -949,7 +990,8 @@
 					"type": "string"
 				},
 				"value": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 500
 				},
 				"timeoutMS": {
 					"type": "integer",
@@ -958,7 +1000,9 @@
 					"default": 60000
 				},
 				"maxAgeMs": {
-					"type": "number"
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9007199254740991
 				}
 			},
 			"required": ["lookup_type", "value"],
@@ -979,10 +1023,12 @@
 			"type": "object",
 			"properties": {
 				"domain": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 253
 				},
 				"directUrl": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 4096
 				},
 				"include_fonts": {
 					"type": "boolean"
@@ -994,7 +1040,9 @@
 					"default": 60000
 				},
 				"maxAgeMs": {
-					"type": "number"
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9007199254740991
 				}
 			},
 			"required": [],
@@ -1019,10 +1067,12 @@
 					"type": "string"
 				},
 				"domain": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 253
 				},
 				"name": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 500
 				},
 				"sic_version": {
 					"enum": ["original_sic", "latest_sec"],
@@ -1065,13 +1115,16 @@
 			"type": "object",
 			"properties": {
 				"transaction_info": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 1000
 				},
 				"country_gl": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 64
 				},
 				"mcc": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 64
 				},
 				"timeoutMS": {
 					"type": "integer",
@@ -1147,10 +1200,12 @@
 					"maxItems": 3
 				},
 				"date_from": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 64
 				},
 				"date_to": {
-					"type": "string"
+					"type": "string",
+					"maxLength": 64
 				},
 				"sort": {
 					"enum": ["relevance", "newest"],

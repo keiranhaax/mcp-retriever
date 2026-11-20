@@ -31,7 +31,7 @@
 							"type": "integer",
 							"minimum": 1,
 							"maximum": 50,
-							"description": "Maximum fused results. Each provider is asked for max(limit, 10) hits, capped at 20, and the merged list is cut to limit. Default 10.",
+							"description": "Maximum fused results. Each provider is asked for max(limit, 10) hits, capped at 20, and the merged list is cut to limit, so it holds at most 20 per provider (40 for two). Default 10.",
 							"default": 10
 						},
 						"include_domains": {
@@ -1263,11 +1263,7 @@
 											"type": "string"
 										}
 									},
-									"required": [
-										"content",
-										"metadata",
-										"source_provider"
-									]
+									"required": ["metadata", "source_provider"]
 								},
 								{
 									"type": "object",
@@ -1735,11 +1731,7 @@
 											"type": "string"
 										}
 									},
-									"required": [
-										"content",
-										"metadata",
-										"source_provider"
-									]
+									"required": ["metadata", "source_provider"]
 								},
 								{
 									"type": "object",
@@ -2207,11 +2199,7 @@
 											"type": "string"
 										}
 									},
-									"required": [
-										"content",
-										"metadata",
-										"source_provider"
-									]
+									"required": ["metadata", "source_provider"]
 								},
 								{
 									"type": "object",
@@ -2647,7 +2635,7 @@
 										"type": "string"
 									}
 								},
-								"required": ["content", "metadata", "source_provider"]
+								"required": ["metadata", "source_provider"]
 							},
 							{
 								"type": "object",
@@ -3070,7 +3058,7 @@
 										"type": "string"
 									}
 								},
-								"required": ["content", "metadata", "source_provider"]
+								"required": ["metadata", "source_provider"]
 							},
 							{
 								"type": "object",
@@ -3459,7 +3447,7 @@
 							"type": "integer",
 							"minimum": 1,
 							"maximum": 50,
-							"description": "Maximum fused results. Each provider is asked for max(limit, 10) hits, capped at 20, and the merged list is cut to limit. Default 10.",
+							"description": "Maximum fused results. Each provider is asked for max(limit, 10) hits, capped at 20, and the merged list is cut to limit, so it holds at most 20 per provider (40 for two). Default 10.",
 							"default": 10
 						},
 						"include_domains": {
@@ -4691,11 +4679,7 @@
 											"type": "string"
 										}
 									},
-									"required": [
-										"content",
-										"metadata",
-										"source_provider"
-									]
+									"required": ["metadata", "source_provider"]
 								},
 								{
 									"type": "object",
@@ -5163,11 +5147,7 @@
 											"type": "string"
 										}
 									},
-									"required": [
-										"content",
-										"metadata",
-										"source_provider"
-									]
+									"required": ["metadata", "source_provider"]
 								},
 								{
 									"type": "object",
@@ -5635,11 +5615,7 @@
 											"type": "string"
 										}
 									},
-									"required": [
-										"content",
-										"metadata",
-										"source_provider"
-									]
+									"required": ["metadata", "source_provider"]
 								},
 								{
 									"type": "object",
@@ -6075,7 +6051,7 @@
 										"type": "string"
 									}
 								},
-								"required": ["content", "metadata", "source_provider"]
+								"required": ["metadata", "source_provider"]
 							},
 							{
 								"type": "object",
@@ -6498,7 +6474,7 @@
 										"type": "string"
 									}
 								},
-								"required": ["content", "metadata", "source_provider"]
+								"required": ["metadata", "source_provider"]
 							},
 							{
 								"type": "object",
@@ -7689,11 +7665,7 @@
 											"type": "string"
 										}
 									},
-									"required": [
-										"content",
-										"metadata",
-										"source_provider"
-									]
+									"required": ["metadata", "source_provider"]
 								},
 								{
 									"type": "object",
@@ -8129,7 +8101,7 @@
 										"type": "string"
 									}
 								},
-								"required": ["content", "metadata", "source_provider"]
+								"required": ["metadata", "source_provider"]
 							},
 							{
 								"type": "object",
@@ -8552,7 +8524,7 @@
 										"type": "string"
 									}
 								},
-								"required": ["content", "metadata", "source_provider"]
+								"required": ["metadata", "source_provider"]
 							},
 							{
 								"type": "object",

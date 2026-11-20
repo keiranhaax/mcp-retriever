@@ -103,7 +103,7 @@ export const register_firecrawl_agent = (
 						v.minValue(1),
 						v.maxValue(ceiling),
 						v.description(
-							'Maximum credits to spend; positive integer. Defaults to 100, not the provider default.',
+							'Maximum credits to spend; positive integer. Defaults to 100, or the operator ceiling if lower; not the provider default.',
 						),
 					),
 				),

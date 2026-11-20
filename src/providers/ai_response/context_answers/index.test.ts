@@ -6,6 +6,7 @@ import {
 	it,
 	vi,
 } from 'vitest';
+import { reset_http_cache } from '../../../common/http_cache.js';
 import { config } from '../../../config/env.js';
 import { ContextAnswersProvider } from './index.js';
 
@@ -305,5 +306,42 @@ describe('ContextAnswersProvider', () => {
 			new ContextAnswersProvider().search({ query: 'no key' }),
 		).rejects.toMatchObject({ type: 'INVALID_INPUT' });
 		expect(fetch_mock).not.toHaveBeenCalled();
+	});
+});
+
+describe('ContextAnswersProvider cache', () => {
+	beforeEach(() => {
+		fetch_mock.mockReset();
+		vi.stubGlobal('fetch', fetch_mock);
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+		reset_http_cache();
+		config.ai_response.context_answers.api_key = 'context-test-key';
+		config.ai_response.context_answers.timeout = 60000;
+	});
+
+	afterEach(() => {
+		Object.assign(config.ai_response.context_answers, previous);
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+		reset_http_cache();
+	});
+
+	it('does not replay a partial answer, but replays a complete one', async () => {
+		fetch_mock
+			.mockResolvedValueOnce(
+				Response.json({ json_content: 'half', partial: true }),
+			)
+			.mockImplementation(async () =>
+				Response.json({ json_content: 'whole', partial: false }),
+			);
+		const provider = new ContextAnswersProvider();
+		const ask = () =>
+			provider.search({ query: 'q', context_mode: 'ultra' });
+		expect((await ask())[0].metadata?.partial).toBe(true);
+		expect((await ask())[0].snippet).toBe('whole');
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+		expect((await ask())[0].snippet).toBe('whole');
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
 	});
 });

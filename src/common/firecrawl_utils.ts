@@ -5,12 +5,16 @@ import {
 	was_served_from_cache,
 } from './http_cache.js';
 import { parse_provider_response } from './provider_response.js';
-import { mark_response_cached } from './response_metadata.js';
+import {
+	mark_response_cached,
+	set_response_metadata,
+} from './response_metadata.js';
 import {
 	delay,
 	is_non_retryable_provider_error,
 	is_retryable_error,
 } from './retry.js';
+import { with_job_control_lane } from './resource_limits.js';
 import { ErrorType, ProviderError } from './types.js';
 import {
 	combine_request_signal,
@@ -61,9 +65,11 @@ export const validate_firecrawl_formats = (
 };
 
 /**
- * A live or private fetch is never answered from the local cache:
- * `maxAge: 0` asks Firecrawl for a fresh page, and
- * `zeroDataRetention` or `storeInCache: false` ask that it not be kept.
+ * A live, freshness-bounded or private fetch is never answered from
+ * the local cache. Any `maxAge` bounds how old the page may be, which
+ * a local entry cannot prove (its age adds to Firecrawl's own), and
+ * `zeroDataRetention` or `storeInCache: false` ask that it not be
+ * kept.
  */
 export const allows_local_cache = (
 	...option_sets: Array<object | undefined>
@@ -77,11 +83,50 @@ export const allows_local_cache = (
 			  }
 			| undefined;
 		return (
-			controls?.maxAge === 0 ||
+			controls?.maxAge !== undefined ||
 			controls?.zeroDataRetention === true ||
 			controls?.storeInCache === false
 		);
 	});
+
+/**
+ * The credits a Firecrawl body reports, at its top level or under its
+ * `metadata`. The field is never required: anything but a finite,
+ * nonnegative number reads as unreported.
+ */
+export const firecrawl_credits = (
+	body: unknown,
+): number | undefined => {
+	if (!body || typeof body !== 'object') return undefined;
+	const { creditsUsed, metadata } = body as {
+		creditsUsed?: unknown;
+		metadata?: unknown;
+	};
+	const nested =
+		metadata && typeof metadata === 'object'
+			? (metadata as { creditsUsed?: unknown }).creditsUsed
+			: undefined;
+	return [creditsUsed, nested].find(
+		(value): value is number =>
+			typeof value === 'number' &&
+			Number.isFinite(value) &&
+			value >= 0,
+	);
+};
+
+/** Puts reported credits on a result or error for the spend ledger. */
+export const record_firecrawl_credits = (
+	target: unknown,
+	provider_name: string,
+	credits: number | undefined,
+): void => {
+	if (credits !== undefined && target && typeof target === 'object')
+		set_response_metadata(
+			target,
+			{ creditsUsed: credits },
+			provider_name,
+		);
+};
 
 export const firecrawl_poll_status_schema = v.picklist([
 	'scraping',
@@ -95,13 +140,13 @@ export const firecrawl_poll_status_schema = v.picklist([
 const firecrawl_polling_response_schema = v.object({
 	success: v.optional(v.boolean()),
 	status: firecrawl_poll_status_schema,
-	error: v.optional(v.string()),
+	error: v.nullish(v.string()),
 });
 
 interface FirecrawlPollingResponse {
 	success?: boolean;
 	status: string;
-	error?: string;
+	error?: string | null;
 }
 
 export const make_firecrawl_request = async <
@@ -202,9 +247,10 @@ export const firecrawl_job_timeout_error = (
 
 /**
  * Best-effort remote cancellation after a local timeout or client cancel.
- * Runs outside the (possibly aborted) request context with its own short
- * deadline so an abandoned paid job stops billing. Failures are swallowed:
- * the caller's original outcome is what the client should see.
+ * Runs outside the (possibly aborted) request context, with its own short
+ * deadline and in the job control lane that paid requests cannot fill, so
+ * an abandoned paid job stops billing. Failures are swallowed: the
+ * caller's original outcome is what the client should see.
  */
 export const cancel_firecrawl_job = async (
 	provider_name: string,
@@ -214,12 +260,14 @@ export const cancel_firecrawl_job = async (
 ): Promise<boolean> => {
 	try {
 		await run_with_request_context(undefined, () =>
-			http_json(provider_name, job_url, {
-				method: 'DELETE',
-				redirect: 'error',
-				headers: { Authorization: `Bearer ${api_key}` },
-				signal: AbortSignal.timeout(timeout),
-			}),
+			with_job_control_lane(() =>
+				http_json(provider_name, job_url, {
+					method: 'DELETE',
+					redirect: 'error',
+					headers: { Authorization: `Bearer ${api_key}` },
+					signal: AbortSignal.timeout(timeout),
+				}),
+			),
 		);
 		return true;
 	} catch {
@@ -228,12 +276,12 @@ export const cancel_firecrawl_job = async (
 };
 
 export function validate_firecrawl_response(
-	response: { success?: boolean; error?: string },
+	response: { success?: boolean; error?: string | null },
 	provider_name: string,
 	error_prefix: string,
 ): asserts response is {
 	success?: true;
-	error?: undefined;
+	error?: undefined | null;
 } {
 	if (response.success === false || response.error) {
 		throw new ProviderError(
@@ -380,17 +428,20 @@ export const poll_firecrawl_job = async <
 				attempt.signal,
 			]);
 			try {
+				// A status read never queues behind paid requests.
 				const raw_status_result = await with_abort_signal(
 					() =>
-						http_json(config.provider_name, config.status_url, {
-							method: 'GET',
-							redirect: 'error',
-							headers: {
-								Authorization: `Bearer ${config.api_key}`,
-								'Content-Type': 'application/json',
-							},
-							signal: attempt_signal,
-						}),
+						with_job_control_lane(() =>
+							http_json(config.provider_name, config.status_url, {
+								method: 'GET',
+								redirect: 'error',
+								headers: {
+									Authorization: `Bearer ${config.api_key}`,
+									'Content-Type': 'application/json',
+								},
+								signal: attempt_signal,
+							}),
+						),
 					attempt_signal,
 				);
 				const polling_output = parse_provider_response(

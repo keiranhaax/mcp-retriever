@@ -422,7 +422,7 @@ export const with_archive_fallback = async (
 	let archived: ProcessingResult;
 	try {
 		archived = await run(snapshots.map((item) => item.extract_url));
-	} catch (error) {
+	} catch {
 		throw_if_aborted(get_request_signal());
 		if (failure) throw failure;
 		return annotate(live!, { ...summary, failed: true });

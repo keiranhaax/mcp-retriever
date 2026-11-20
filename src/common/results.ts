@@ -37,6 +37,28 @@ interface FormatResult {
 	total_lines: number;
 }
 
+// Remove only the exact, reconstructible concatenation. All other fields
+// remain canonical, including provider metadata and meaningful URL queries.
+export const canonical_result = (result: unknown): unknown => {
+	if (!result || typeof result !== 'object' || Array.isArray(result))
+		return result;
+	const value = result as Record<string, unknown>;
+	const raw_contents = value.raw_contents;
+	if (
+		Array.isArray(raw_contents) &&
+		raw_contents.length &&
+		raw_contents.every(
+			(item) => item && typeof item.content === 'string',
+		) &&
+		value.content ===
+			raw_contents.map((item) => item.content).join('\n\n')
+	) {
+		const { content: _content, ...rest } = value;
+		return rest;
+	}
+	return result;
+};
+
 const byte_prefix = (value: string, max_bytes: number): string => {
 	const bytes = Buffer.from(value);
 	let end = Math.min(bytes.length, max_bytes);
@@ -92,7 +114,10 @@ const format_as_text = (
 		| Array<{ url: string; content: string }>
 		| undefined;
 
-	if (raw_contents?.length && typeof result.content !== 'string') {
+	// Pages are shown from raw_contents, one section each. A content
+	// beside them repeats that text, reformatted at most, so it stays in
+	// the canonical JSON only.
+	if (raw_contents?.length) {
 		for (const item of raw_contents) {
 			add_line('='.repeat(80));
 			add_line(`URL: ${item.url}`);
@@ -102,8 +127,8 @@ const format_as_text = (
 			}
 			add_line('');
 		}
-	}
-	if (typeof result.content === 'string') add_content(result.content);
+	} else if (typeof result.content === 'string')
+		add_content(result.content);
 
 	if (result.metadata) {
 		add_line('');
@@ -129,11 +154,17 @@ const format_as_text = (
 	};
 };
 
+/**
+ * The legacy result: inline when its MCP text block fits, otherwise a
+ * stored handle. Both forms carry the canonical result, so a `content`
+ * that `raw_contents` rebuilds exactly is sent and stored once.
+ */
 export const handle_large_result = <T>(
-	result: T,
+	input: T,
 	_provider_name: string,
 	options: { force_storage?: boolean } = {},
 ): T | LargeResultResponse => {
+	const result = canonical_result(input) as T;
 	const json = JSON.stringify(result, null, 2);
 	const char_count = json.length;
 

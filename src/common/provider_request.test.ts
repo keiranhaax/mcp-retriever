@@ -155,6 +155,45 @@ describe('provider_json_request', () => {
 		},
 	);
 
+	it('commits a body only when cache_if accepts the mapped result', async () => {
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+		reset_http_cache();
+		fetch_mock
+			.mockResolvedValueOnce(Response.json({ value: 0 }))
+			.mockImplementation(async () => Response.json({ value: 1 }));
+		const seen: unknown[] = [];
+		const options = request({
+			cache_if: (
+				result: { mapped: number },
+				data: { value: number },
+			) => {
+				seen.push({ result, data });
+				return result.mapped !== 0;
+			},
+		});
+		const map = (data: { value: number }) => ({ mapped: data.value });
+		// A partial outcome is returned but never replayed.
+		await expect(
+			provider_json_request('fixture', options, map),
+		).resolves.toEqual({ mapped: 0 });
+		expect(seen).toEqual([
+			{ result: { mapped: 0 }, data: { value: 0 } },
+		]);
+		await expect(
+			provider_json_request('fixture', options, map),
+		).resolves.toEqual({ mapped: 1 });
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+		// The accepted body is cached and replayed as such.
+		const replay = await provider_json_request(
+			'fixture',
+			options,
+			map,
+		);
+		expect(replay).toEqual({ mapped: 1 });
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+		expect(get_response_metadata(replay)).toEqual({ cached: true });
+	});
+
 	it('sends the request, validates the body and maps it', async () => {
 		fetch_mock.mockResolvedValue(Response.json({ value: 7 }));
 		await expect(

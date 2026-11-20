@@ -4,6 +4,7 @@ import {
 	describe,
 	expect,
 	it,
+	onTestFinished,
 	vi,
 } from 'vitest';
 import {
@@ -13,6 +14,7 @@ import {
 	public_error_metadata,
 } from '../common/errors.js';
 import { retry_after_details } from '../common/http.js';
+import { provider_family } from '../common/provider_family.js';
 import {
 	with_local_fetch_slot,
 	with_provider_slot,
@@ -22,6 +24,7 @@ import {
 	LOCAL_FETCH_QUEUE_LIMIT,
 } from '../common/resource_limits.js';
 import { ErrorType, ProviderError } from '../common/types.js';
+import { config } from '../config/env.js';
 import {
 	assert_provider_not_cooling,
 	cooldown_settings,
@@ -79,9 +82,10 @@ describe('cooldown_settings', () => {
 		expect(cooldown_settings().default_ms).toBe(0);
 		vi.stubEnv('RETRIEVER_PROVIDER_COOLDOWN_MS', String(2 ** 40));
 		expect(cooldown_settings().default_ms).toBe(900_000);
-		for (const raw of ['-1', '1.5', 'soon', '1e3'])
-			(vi.stubEnv('RETRIEVER_PROVIDER_COOLDOWN_MS', raw),
-				expect(cooldown_settings().default_ms).toBe(60_000));
+		for (const raw of ['-1', '1.5', 'soon', '1e3']) {
+			vi.stubEnv('RETRIEVER_PROVIDER_COOLDOWN_MS', raw);
+			expect(cooldown_settings().default_ms).toBe(60_000);
+		}
 	});
 });
 
@@ -204,6 +208,17 @@ describe('note_provider_failure', () => {
 	});
 
 	it('cools every provider of the credential family after a rate limit', () => {
+		// One Brave key for search and answers.
+		const keys = {
+			search: config.search.brave.api_key,
+			answers: config.ai_response.brave_answers.api_key,
+		};
+		config.search.brave.api_key = 'brave-fixture-key';
+		config.ai_response.brave_answers.api_key = 'brave-fixture-key';
+		onTestFinished(() => {
+			config.search.brave.api_key = keys.search;
+			config.ai_response.brave_answers.api_key = keys.answers;
+		});
 		note_provider_failure('search', 'brave', rate_limited(), now);
 		const refused = (
 			category: 'search' | 'ai_response' | 'processing',
@@ -257,6 +272,50 @@ describe('note_provider_failure', () => {
 		expect(
 			get_provider_cooldown('search', 'brave', now + 60_000),
 		).toBeUndefined();
+	});
+
+	it('keeps a separately keyed Brave answers credential apart from Brave search', () => {
+		const keys = {
+			search: config.search.brave.api_key,
+			answers: config.ai_response.brave_answers.api_key,
+		};
+		onTestFinished(() => {
+			config.search.brave.api_key = keys.search;
+			config.ai_response.brave_answers.api_key = keys.answers;
+		});
+		config.search.brave.api_key = 'brave-search-fixture';
+		config.ai_response.brave_answers.api_key =
+			'brave-answers-fixture';
+		const search_side = [
+			['search', 'brave'],
+			['search', 'brave_news'],
+			['search', 'brave_media'],
+			['processing', 'brave_llm_context'],
+		] as const;
+		note_provider_failure('search', 'brave', rate_limited(), now);
+		expect(
+			get_provider_cooldown('ai_response', 'brave_answers', now),
+		).toBeUndefined();
+		for (const [category, provider] of search_side)
+			expect(
+				get_provider_cooldown(category, provider, now),
+			).toBeDefined();
+		reset_provider_cooldowns();
+		note_provider_failure(
+			'ai_response',
+			'brave_answers',
+			rate_limited(),
+			now,
+		);
+		expect(
+			get_provider_cooldown('ai_response', 'brave_answers', now),
+		).toEqual({ until: new Date(now + 60_000), status: 429 });
+		for (const [category, provider] of search_side)
+			expect(
+				get_provider_cooldown(category, provider, now),
+			).toBeUndefined();
+		// Spend accounts and concurrency pools still group the family.
+		expect(provider_family('brave_answers')).toBe('brave');
 	});
 
 	it('never starts a cooldown for an empty outcome', () => {

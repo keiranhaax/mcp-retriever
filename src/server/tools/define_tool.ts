@@ -55,6 +55,12 @@ export interface ToolContract<TSchema extends GenericSchema> {
 	 * distinct URLs of a list; default 1.
 	 */
 	units?: (input: v.InferOutput<TSchema>) => number;
+	/**
+	 * A short name for how a call is priced, such as its mode. Calls of
+	 * one tool and provider keep a separate spend estimate per class, so
+	 * a dear mode does not price a cheap one.
+	 */
+	cost_class?: (input: v.InferOutput<TSchema>) => string | undefined;
 }
 
 export interface PresentedOutcome {
@@ -133,6 +139,7 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 						started,
 						reported_by: (outcome) => outcome.result,
 						units: contract.units?.(input),
+						cost_class: contract.cost_class?.(input),
 					},
 					() => run(input, { started }),
 				);
@@ -191,6 +198,7 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 						provider,
 						tool: contract.name,
 						units: contract.units?.(input),
+						cost_class: contract.cost_class?.(input),
 					},
 					() => run(input),
 				);

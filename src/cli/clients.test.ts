@@ -16,9 +16,11 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	detect_clients,
+	inline_credentials_file,
 	inline_settings,
 	launch_command,
 	merge_json_config,
+	replaces_entry,
 	snippet,
 	write_json_config,
 	type Client,
@@ -319,6 +321,28 @@ describe('write_json_config', () => {
 		},
 	);
 
+	it.runIf(process.platform !== 'win32')(
+		'never writes through a file planted at a predictable temporary name',
+		() => {
+			const path = join(home, 'mcp.json');
+			const victim = join(home, 'victim.txt');
+			writeFileSync(victim, 'untouched');
+			symlinkSync(victim, `${path}.mcp-retriever.tmp`);
+			write_json_config(path, LAUNCH);
+			expect(readFileSync(victim, 'utf8')).toBe('untouched');
+			expect(lstatSync(path).isSymbolicLink()).toBe(false);
+			expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
+				mcpServers: { 'mcp-retriever': LAUNCH },
+			});
+			expect(statSync(path).mode & 0o777).toBe(0o600);
+			expect(readdirSync(home).sort()).toEqual([
+				'mcp.json',
+				'mcp.json.mcp-retriever.tmp',
+				'victim.txt',
+			]);
+		},
+	);
+
 	it('writes nothing when the entry is already current', () => {
 		const path = join(home, 'mcp.json');
 		write_json_config(path, LAUNCH);
@@ -388,5 +412,122 @@ describe('detect_clients', () => {
 			kind: 'json',
 			path: join(home, '.cursor/mcp.json'),
 		});
+	});
+});
+
+describe('entries of another kind', () => {
+	const others = {
+		'a URL and headers': {
+			type: 'http',
+			url: 'http://100.64.0.1:8000/mcp',
+			headers: { 'X-Fixture-Header': 'fixture-header-value' },
+		},
+		'a serverUrl': { serverUrl: 'https://mcp.example.test/mcp' },
+		'an SSE transport': {
+			type: 'sse',
+			url: 'https://mcp.example.test/sse',
+		},
+	};
+
+	it.each(Object.entries(others))(
+		'replaces an entry that connects by %s instead of merging',
+		(_kind, entry) => {
+			const result = merge_json_config(
+				JSON.stringify({
+					mcpServers: {
+						other: { command: 'other-server' },
+						'mcp-retriever': entry,
+					},
+				}),
+				LAUNCH,
+			);
+			expect(result.status).toBe('replaced');
+			expect(JSON.parse(result.text).mcpServers).toEqual({
+				other: { command: 'other-server' },
+				'mcp-retriever': LAUNCH,
+			});
+			expect(result.text).not.toContain('fixture-header-value');
+		},
+	);
+
+	it('names the provider settings a replaced entry carried', () => {
+		const result = merge_json_config(
+			JSON.stringify({
+				mcpServers: {
+					'mcp-retriever': {
+						...others['a URL and headers'],
+						env: {
+							TAVILY_API_KEY: 'tvly-inline',
+							RETRIEVER_CREDENTIALS_FILE: 'none',
+						},
+					},
+				},
+			}),
+			LAUNCH,
+		);
+		expect(result.moved).toEqual(['TAVILY_API_KEY']);
+		expect(
+			JSON.parse(result.text).mcpServers['mcp-retriever'],
+		).toEqual(LAUNCH);
+	});
+
+	it('still merges into a local entry that names the stdio type', () => {
+		const result = merge_json_config(
+			JSON.stringify({
+				mcpServers: {
+					'mcp-retriever': {
+						type: 'stdio',
+						command: 'npx',
+						args: ['-y', 'mcp-retriever'],
+						env: { RETRIEVER_TOOL_GROUPS: 'search' },
+					},
+				},
+			}),
+			LAUNCH,
+		);
+		expect(result.status).toBe('updated');
+		expect(
+			JSON.parse(result.text).mcpServers['mcp-retriever'],
+		).toEqual({
+			type: 'stdio',
+			...LAUNCH,
+			env: { RETRIEVER_TOOL_GROUPS: 'search' },
+		});
+	});
+
+	it('tells which existing entries a write replaces', () => {
+		const path = join(home, 'mcp.json');
+		const config = (entry: unknown) =>
+			writeFileSync(
+				path,
+				JSON.stringify({ mcpServers: { 'mcp-retriever': entry } }),
+			);
+		expect(replaces_entry(path)).toBe(false);
+		config(others['a serverUrl']);
+		expect(replaces_entry(path)).toBe(true);
+		config({ type: 'stdio', command: 'npx' });
+		expect(replaces_entry(path)).toBe(false);
+		config({ command: 'npx' });
+		expect(replaces_entry(path)).toBe(false);
+	});
+});
+
+describe('inline_credentials_file', () => {
+	it('reads the credentials file an entry names inline', () => {
+		const path = join(home, 'mcp.json');
+		const config = (env: unknown) =>
+			writeFileSync(
+				path,
+				JSON.stringify({
+					mcpServers: { 'mcp-retriever': { command: 'npx', env } },
+				}),
+			);
+		expect(inline_credentials_file(path)).toBeUndefined();
+		config({ RETRIEVER_CREDENTIALS_FILE: 'none' });
+		expect(inline_credentials_file(path)).toBe('none');
+		config({ RETRIEVER_CREDENTIALS_FILE: '/srv/keys.env' });
+		expect(inline_credentials_file(path)).toBe('/srv/keys.env');
+		config({ RETRIEVER_CREDENTIALS_FILE: '' });
+		expect(inline_credentials_file(path)).toBeUndefined();
 	});
 });

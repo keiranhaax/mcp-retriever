@@ -114,6 +114,7 @@ describe('Firecrawl scrape cache use', () => {
 
 	it.each([
 		{ maxAge: 0 },
+		{ maxAge: 1000 },
 		{ zeroDataRetention: true },
 		{ storeInCache: false },
 	])(
@@ -134,6 +135,38 @@ describe('Firecrawl scrape cache use', () => {
 			expect(first.content).toBe(second.content);
 		},
 	);
+});
+
+describe('Firecrawl scrape maxAge', () => {
+	afterEach(() => vi.useRealTimers());
+
+	it('never serves a local entry older than the maxAge it asks for', async () => {
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_TTL_MS', '3600000');
+		let version = 0;
+		fetch_mock.mockImplementation(async () =>
+			Response.json({
+				success: true,
+				data: { markdown: `v${++version}` },
+			}),
+		);
+		const provider = new FirecrawlScrapeProvider();
+		const started = Date.now();
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(started);
+		const first = await provider.process_content(
+			'https://example.test/x',
+			'basic',
+			{ maxAge: 1000 },
+		);
+		vi.setSystemTime(started + 120_000);
+		const second = await provider.process_content(
+			'https://example.test/x',
+			'basic',
+			{ maxAge: 1000 },
+		);
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+		expect([first.content, second.content]).toEqual(['v1', 'v2']);
+	});
 });
 
 describe('Firecrawl scrape usage', () => {

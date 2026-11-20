@@ -19,6 +19,7 @@ import { retry_with_backoff } from './retry.js';
  */
 export interface ProviderJsonRequest<
 	TSchema extends v.GenericSchema,
+	TResult = unknown,
 > {
 	url: string;
 	method?: 'GET' | 'POST';
@@ -39,6 +40,15 @@ export interface ProviderJsonRequest<
 	 * an idempotent lookup. Set false for anything with side effects.
 	 */
 	cacheable?: boolean;
+	/**
+	 * Whether a mapped outcome is complete enough to replay. The body is
+	 * committed to the cache only when this returns true, so a partial
+	 * or failed outcome reaches the provider again on the next call.
+	 */
+	cache_if?: (
+		result: NoInfer<TResult>,
+		data: v.InferOutput<TSchema>,
+	) => boolean;
 }
 
 export const provider_json_request = <
@@ -46,7 +56,7 @@ export const provider_json_request = <
 	TResult,
 >(
 	provider: string,
-	request: ProviderJsonRequest<TSchema>,
+	request: ProviderJsonRequest<TSchema, TResult>,
 	map: (data: v.InferOutput<TSchema>) => TResult | Promise<TResult>,
 ): Promise<TResult> =>
 	retry_with_backoff(
@@ -66,11 +76,16 @@ export const provider_json_request = <
 					signal: AbortSignal.timeout(request.timeout_ms),
 					cacheable: request.cacheable ?? true,
 				});
-				const result = await map(
-					parse_provider_response(provider, request.schema, raw),
+				const data = parse_provider_response(
+					provider,
+					request.schema,
+					raw,
 				);
-				// Validated and mapped: only now may the body be replayed.
-				commit_cached_response(raw);
+				const result = await map(data);
+				// Validated, mapped and complete: only now may the body be
+				// replayed.
+				if (request.cache_if?.(result, data) ?? true)
+					commit_cached_response(raw);
 				// A replayed body made no provider call: its usage figures
 				// were already charged and must not be reported again.
 				if (

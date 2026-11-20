@@ -123,6 +123,30 @@ const validate_lite_params = (params: BaseSearchParams): void => {
 	);
 };
 
+// Deep types synthesize an answer as deep research does: they get its
+// time budget and, as paid synthesis, are never retried.
+const DEEP_SEARCH_TYPES = new Set([
+	'deep-lite',
+	'deep',
+	'deep-reasoning',
+]);
+
+/**
+ * Metadata that describes the whole Exa response, not one hit. It is
+ * put on the first result only; a caller that drops that result must
+ * move these keys to the next one, or a paid synthesized `output` is
+ * lost.
+ */
+export const EXA_REQUEST_LEVEL_KEYS = [
+	'requestId',
+	'autopromptString',
+	'resolvedSearchType',
+	'costDollars',
+	'output',
+	'provider_warnings',
+	'provider_notices',
+] as const;
+
 const build_contents = (params: BaseSearchParams) => {
 	return params.contents
 		? { ...params.contents }
@@ -167,6 +191,7 @@ export class ExaSearchProvider implements SearchProvider {
 			config.search.exa.api_key,
 			this.name,
 		);
+		const deep = DEEP_SEARCH_TYPES.has(params.search_type ?? '');
 
 		return provider_json_request(
 			this.name,
@@ -179,17 +204,37 @@ export class ExaSearchProvider implements SearchProvider {
 					'Content-Type': 'application/json',
 				},
 				body: build_search_body(params),
-				timeout_ms: config.search.exa.timeout,
+				timeout_ms: deep
+					? config.ai_response.exa_deep_research.timeout
+					: config.search.exa.timeout,
 				schema: exa_search_response_schema,
 				operation: 'fetch search results',
+				...(deep ? { max_retries: 0 } : {}),
 			},
 			(data) => {
 				const controls = sanitize_exa_control_metadata(data);
 				const output = sanitize_exa_output(data.output);
 				const provider_warnings = sanitize_exa_notes(data.warnings);
 				const provider_notices = sanitize_exa_notes(data.notices);
+				// Request-level data describes the whole response: it goes
+				// on the first result once instead of into every result.
+				const response_level: Record<string, unknown> = {
+					...controls,
+					output,
+					...(provider_warnings.length > 0 && {
+						provider_warnings,
+					}),
+					...(provider_notices.length > 0 && {
+						provider_notices,
+					}),
+				};
+				const request_level = Object.fromEntries(
+					EXA_REQUEST_LEVEL_KEYS.filter(
+						(key) => response_level[key] !== undefined,
+					).map((key) => [key, response_level[key]]),
+				);
 				const results: SearchResult[] = (data.results ?? []).map(
-					(result) => ({
+					(result, index) => ({
 						title: result.title || result.url || 'Untitled result',
 						url: result.url || '',
 						// No placeholder text: fusion fills an empty snippet
@@ -205,14 +250,7 @@ export class ExaSearchProvider implements SearchProvider {
 							author: result.author,
 							publishedDate: result.publishedDate,
 							highlights: result.highlights,
-							...controls,
-							output,
-							...(provider_warnings.length > 0 && {
-								provider_warnings,
-							}),
-							...(provider_notices.length > 0 && {
-								provider_notices,
-							}),
+							...(index === 0 && request_level),
 						},
 					}),
 				);

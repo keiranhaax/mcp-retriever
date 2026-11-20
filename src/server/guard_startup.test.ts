@@ -176,6 +176,29 @@ describe('C1: the proxy environment', () => {
 		});
 	});
 
+	it('withholds the edge key and every guard setting', () => {
+		// The proxy reads only MCP_PROXY_* names and hands its whole
+		// environment to the stdio server; neither needs these.
+		const env = proxy_environment(
+			{
+				PATH: '/usr/bin',
+				MCP_API_KEY: 'edge-fixture-key',
+				GUARD_ALLOWED_HOSTS: 'fixture.test',
+				GUARD_MAX_BODY_BYTES: '4194304',
+				GUARD_MAX_TREE_RSS_MB: '1024',
+				GUARDIAN: 'not-a-guard-setting',
+				RETRIEVER_SPEND_CAPS: 'exa:daily:usd=1',
+			},
+			'proxy-fixture-key',
+		);
+		expect(env).toEqual({
+			PATH: '/usr/bin',
+			GUARDIAN: 'not-a-guard-setting',
+			RETRIEVER_SPEND_CAPS: 'exa:daily:usd=1',
+			MCP_PROXY_API_KEY: 'proxy-fixture-key',
+		});
+	});
+
 	it('lets the proxy key win over an inherited one', () => {
 		expect(
 			proxy_environment(

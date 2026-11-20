@@ -8,13 +8,23 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { prepare_passages, select_passages } from './passages.js';
 import {
 	canonical_result,
 	present_result,
 	tool_result_bytes,
 } from './presentation.js';
 import { read_result_chunk } from './result_store.js';
-import { tool_success_bytes } from './tool_output.js';
+import { tool_success, tool_success_bytes } from './tool_output.js';
+
+vi.mock('./passages.js', async (original) => {
+	const actual = await original<typeof import('./passages.js')>();
+	return {
+		...actual,
+		prepare_passages: vi.fn(actual.prepare_passages),
+		select_passages: vi.fn(actual.select_passages),
+	};
+});
 
 let directory: string;
 const options = {
@@ -240,7 +250,55 @@ it('keeps legacy mode unchanged by result warnings', () => {
 		response_mode: 'legacy',
 		output_budget_bytes: undefined,
 	});
-	expect(response).toEqual(result);
+	expect(response).toEqual(canonical_result(result));
+});
+
+const legacy = {
+	...options,
+	response_mode: undefined,
+	output_budget_bytes: undefined,
+	measure_bytes: tool_success_bytes,
+};
+
+it('returns each page once in legacy mode and measures only the text block', () => {
+	// About 31 KB of page text: four copies across the text block and
+	// structuredContent exceeded 80000 bytes, one copy does not.
+	const result = fixture(
+		`Legacy marker.\n${'evidence line\n'.repeat(2200)}`,
+	);
+	const response: any = present_result(result, legacy);
+	expect(response).not.toHaveProperty('result_id');
+	expect(response).toEqual(canonical_result(result));
+	const text = tool_success(response).content[0].text;
+	expect(text.split('Legacy marker.').length - 1).toBe(1);
+});
+
+it('hands over a legacy text block above 80000 bytes with the canonical JSON', () => {
+	const result = fixture('evidence line\n'.repeat(7000));
+	const response: any = present_result(result, legacy);
+	expect(response.result_id).toEqual(expect.any(String));
+	let stored = '';
+	let offset = 1;
+	let byte_offset = 0;
+	for (let step = 0; step < 1000; step++) {
+		const chunk = read_result_chunk(
+			response.result_id,
+			offset,
+			500,
+			byte_offset,
+		);
+		stored += chunk.content;
+		if (chunk.next_offset === undefined) break;
+		if (chunk.next_byte_offset === undefined) stored += '\n';
+		offset = chunk.next_offset;
+		byte_offset = chunk.next_byte_offset ?? 0;
+	}
+	const marker = '\nFULL RESULT JSON\n';
+	expect(
+		JSON.parse(
+			stored.slice(stored.lastIndexOf(marker) + marker.length),
+		),
+	).toEqual(canonical_result(result));
 });
 
 it('bounds how many result warnings are shown and how long', () => {
@@ -332,3 +390,72 @@ it('keeps a complete result inline when only lifted warnings overflow it', () =>
 	expect(response.result.metadata.warnings).toEqual(notices);
 	expect(tool_result_bytes(response)).toBeLessThanOrEqual(2048);
 });
+
+// Several sources and a small budget force many budget steps.
+const many_sources = () =>
+	Array.from({ length: 6 }, (_, index) => ({
+		title: `Source ${index}`,
+		url: `https://example.test/${index}`,
+		snippet: Array.from(
+			{ length: 400 },
+			(_, line) =>
+				`Line ${line} of source ${index}: ${line % 7 ? 'filler text' : 'needle evidence 😀'}.`,
+		).join('\n'),
+		source_provider: 'fixture',
+	}));
+
+it('prepares each compact source once per call', () => {
+	vi.mocked(prepare_passages).mockClear();
+	vi.mocked(select_passages).mockClear();
+	const response: any = present_result(many_sources(), {
+		...options,
+		query: 'needle evidence',
+		output_budget_bytes: 4096,
+		measure_bytes: tool_success_bytes,
+	});
+	expect(response.metadata.local_completeness).toBe('selected');
+	expect(vi.mocked(prepare_passages)).toHaveBeenCalledTimes(6);
+	expect(vi.mocked(select_passages)).not.toHaveBeenCalled();
+});
+
+it.each([
+	['needle evidence', 2048],
+	['needle evidence', 4096],
+	['needle evidence', 12000],
+	[undefined, 4096],
+	['absent', 4096],
+] as const)(
+	'selects the same compact passages as fresh selection (query %j, budget %i)',
+	async (query, budget) => {
+		const actual =
+			await vi.importActual<typeof import('./passages.js')>(
+				'./passages.js',
+			);
+		const present = () => {
+			const {
+				result_id: _id,
+				expires_at: _expires,
+				...rest
+			}: any = present_result(many_sources(), {
+				...options,
+				query,
+				output_budget_bytes: budget,
+				measure_bytes: tool_success_bytes,
+			});
+			return rest;
+		};
+		const prepared = present();
+		// Recompute every selection from scratch, as before the reuse.
+		vi.mocked(prepare_passages).mockImplementation(
+			(text, terms) => (max_chars) =>
+				actual.select_passages(text, terms, max_chars),
+		);
+		try {
+			expect(prepared).toEqual(present());
+		} finally {
+			vi.mocked(prepare_passages).mockImplementation(
+				actual.prepare_passages,
+			);
+		}
+	},
+);

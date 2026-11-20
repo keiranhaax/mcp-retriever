@@ -8,6 +8,7 @@ import {
 } from 'vitest';
 import * as v from 'valibot';
 import { ValibotJsonSchemaAdapter } from '@tmcp/adapter-valibot';
+import { FirecrawlExtractProvider } from '../../providers/processing/firecrawl_extract/index.js';
 import { FirecrawlMapProvider } from '../../providers/processing/firecrawl_map/index.js';
 import { ContextHighlightsProvider } from '../../providers/processing/context_highlights/index.js';
 import { ExaSimilarProvider } from '../../providers/processing/exa_similar/index.js';
@@ -113,6 +114,40 @@ describe('web_extract Firecrawl summarize', () => {
 			expect(fetch_mock).not.toHaveBeenCalled();
 		},
 	);
+
+	it('passes the query to Firecrawl extract as its prompt', async () => {
+		const process = vi
+			.spyOn(FirecrawlExtractProvider.prototype, 'process_content')
+			.mockResolvedValue({
+				content: 'extracted',
+				metadata: {},
+				source_provider: 'firecrawl_extract',
+			});
+		const { server, tools } = create_server();
+		initialize_web_extract();
+		register_web_extract(server as any);
+		await tools[0].handler({
+			provider: 'firecrawl',
+			mode: 'extract',
+			url: 'https://example.test',
+			query: 'list the plan prices',
+		});
+		expect(process).toHaveBeenLastCalledWith(
+			'https://example.test',
+			undefined,
+			{ query: 'list the plan prices' },
+		);
+		await tools[0].handler({
+			provider: 'firecrawl',
+			mode: 'extract',
+			url: 'https://example.test',
+		});
+		expect(process).toHaveBeenLastCalledWith(
+			'https://example.test',
+			undefined,
+			undefined,
+		);
+	});
 
 	it('forwards the Tavily reranking query through provider options', async () => {
 		config.processing.tavily_extract.api_key = 'tvly-test-key';
@@ -222,7 +257,7 @@ describe('web_extract Firecrawl summarize', () => {
 		});
 
 		const result = JSON.parse(response.content[0].text);
-		expect(result.content).toBe(
+		expect(result.raw_contents[0].content).toBe(
 			'Concise page summary from Firecrawl v2.',
 		);
 		expect(result.metadata).toMatchObject({
@@ -488,9 +523,9 @@ describe('web_extract Context.dev', () => {
 			url,
 			formats: { markdown: true },
 		});
-		expect(JSON.parse(response.content[0].text).content).toBe(
-			`# Page ${url}`,
-		);
+		expect(
+			JSON.parse(response.content[0].text).raw_contents[0].content,
+		).toBe(`# Page ${url}`);
 	});
 
 	it.each([undefined, '   '])(

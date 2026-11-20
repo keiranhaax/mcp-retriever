@@ -48,6 +48,8 @@ const brave_media_response_schema = v.object({
 
 export type BraveMediaType = 'images' | 'videos';
 
+const DEFAULT_IMAGE_COUNT = 20;
+
 export interface BraveMediaSearchOptions {
 	query: string;
 	type: BraveMediaType;
@@ -132,12 +134,16 @@ export class BraveMediaSearchProvider {
 			q: options.query.trim(),
 		});
 
-		if (options.count) {
-			params.set(
-				'count',
-				String(Math.min(Math.max(options.count, 1), 200)),
-			);
-		}
+		// An unsized image search gets a default page, not Brave's own.
+		params.set(
+			'count',
+			String(
+				Math.min(
+					Math.max(options.count ?? DEFAULT_IMAGE_COUNT, 1),
+					200,
+				),
+			),
+		);
 
 		if (options.country) {
 			params.set('country', options.country);
@@ -175,12 +181,7 @@ export class BraveMediaSearchProvider {
 						result.confidence
 							? `Relevance: ${result.confidence}`
 							: '',
-						result.properties?.url
-							? `Image URL: ${result.properties.url}`
-							: '',
-						result.thumbnail?.src
-							? `Thumbnail: ${result.thumbnail.src}`
-							: '',
+						// The image and thumbnail URLs are in metadata.
 					]
 						.filter(Boolean)
 						.join('\n'),

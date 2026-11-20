@@ -13,6 +13,10 @@ import {
 	wait_for_ready,
 } from './server/http_guard.js';
 import { proxy_environment } from './guard_env.js';
+import {
+	parse_tree_rss_limit,
+	start_tree_memory_watchdog,
+} from './guard_memory.js';
 
 /**
  * Production entrypoint for the Path A topology:
@@ -91,6 +95,9 @@ const resource_settings = Object.fromEntries(
 	]),
 );
 const api_key = require_env('MCP_API_KEY');
+const tree_rss_limit = parse_tree_rss_limit(
+	process.env.GUARD_MAX_TREE_RSS_MB,
+);
 
 // Resolve the proxy's real entry point through its package.json bin
 // field; node_modules/.bin holds a shell shim under pnpm, which cannot
@@ -143,12 +150,15 @@ const child: ChildProcess = spawn(
 );
 
 let child_exited = false;
+// Set when the guard stops the tree itself; otherwise it exits with
+// the proxy's code.
+let exit_code: number | undefined;
 child.on('exit', (code, signal) => {
 	child_exited = true;
 	console.error(
 		`guard: mcp-proxy exited (code=${code}, signal=${signal}); shutting down`,
 	);
-	process.exit(code ?? 1);
+	process.exit(exit_code ?? code ?? 1);
 });
 
 const shutdown = (signal: NodeJS.Signals) => {
@@ -182,6 +192,22 @@ wait_for_ready(upstream_host, upstream_port, '/ready', 15_000)
 		const close_server = () => server.close();
 		process.on('SIGINT', close_server);
 		process.on('SIGTERM', close_server);
+		start_tree_memory_watchdog({
+			limit_bytes: tree_rss_limit,
+			on_exceeded: (total_bytes) => {
+				console.error(
+					`guard: process tree resident memory ${Math.round(total_bytes / 1024 / 1024)} MiB exceeds GUARD_MAX_TREE_RSS_MB; shutting down for a restart`,
+				);
+				exit_code = 1;
+				close_server();
+				shutdown('SIGTERM');
+				// A proxy that ignores SIGTERM must not hold the tree up.
+				setTimeout(() => {
+					if (!child_exited) child.kill('SIGKILL');
+					process.exit(1);
+				}, 10_000).unref();
+			},
+		});
 	})
 	.catch((error) => {
 		console.error(`guard: ${error.message}`);

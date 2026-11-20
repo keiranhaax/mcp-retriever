@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import {
 	credentials_path,
+	credentials_refusal,
 	env_wins,
 	LOADABLE_SETTINGS,
 	read_credentials,
@@ -12,8 +13,10 @@ import { banner } from './brand.js';
 import {
 	detect_clients,
 	inline_controls,
+	inline_credentials_file,
 	inline_settings,
 	launch_command,
+	replaces_entry,
 	snippet,
 	write_json_config,
 } from './clients.js';
@@ -105,6 +108,22 @@ const source_of = (
 	const file_value = stored.get(provider.env);
 	if (file_value) return { value: file_value, source: 'file' };
 	return {};
+};
+
+/**
+ * Why the server will not load the credentials file, if it will
+ * not. The commands still show what the file holds, never values.
+ */
+const ignored_notice = (
+	ctx: CliContext,
+	path: string,
+): string | undefined => {
+	const refusal = credentials_refusal(ctx.env);
+	if (refusal === 'disabled')
+		return `The credentials file is switched off (RETRIEVER_CREDENTIALS_FILE=none): the server loads nothing from ${path}`;
+	if (refusal === 'permissions')
+		return `The server ignores ${path}: readable by other users. Run: chmod 600 "${path}"`;
+	return undefined;
 };
 
 const validate_value = (
@@ -401,6 +420,12 @@ const connect_clients = async (
 							: ''
 					}`,
 				);
+			if (replaces_entry(client.path))
+				step(
+					ctx.io,
+					'info',
+					`${client.name}: the current entry connects by URL or another transport; writing replaces it with the command above`,
+				);
 			const ok = await confirm(
 				ctx.io,
 				`Write this entry to ${client.name}? Other servers are kept and a private backup is made.`,
@@ -440,6 +465,15 @@ const connect_clients = async (
 						ctx.io,
 						'warn',
 						`${client.name}: the entry sets ${overriding.join(', ')} inline, which overrides the credentials file for this client`,
+					);
+				const file_setting = inline_credentials_file(client.path);
+				if (file_setting && file_setting !== path)
+					step(
+						ctx.io,
+						'warn',
+						file_setting === 'none'
+							? `${client.name}: the entry sets RETRIEVER_CREDENTIALS_FILE=none inline, so this client loads nothing from ${path}`
+							: `${client.name}: the entry sets RETRIEVER_CREDENTIALS_FILE inline, so this client reads ${file_setting}, not ${path}`,
 					);
 			} catch (error) {
 				step(
@@ -557,6 +591,8 @@ const print_list = (ctx: CliContext) => {
 	const path = credentials_path(ctx.env);
 	const values = read_credentials(path);
 	ctx.print(`Credentials file: ${path}`);
+	const notice = ignored_notice(ctx, path);
+	if (notice) ctx.print(`  ${notice}`);
 	// Line numbers only: a skipped line may be a pasted key.
 	const skipped = existsSync(path)
 		? skipped_lines(readFileSync(path, 'utf8'))
@@ -582,11 +618,17 @@ const test_all = async (
 	paid: boolean | 'ask',
 	only?: ProviderSpec,
 ) => {
-	const values = read_credentials(credentials_path(ctx.env));
+	const path = credentials_path(ctx.env);
+	const values = read_credentials(path);
+	const tested = (only ? [only] : PROVIDERS).flatMap((provider) => {
+		const { value, source } = source_of(ctx, provider, values);
+		return value ? [{ provider, value, source }] : [];
+	});
+	const notice = ignored_notice(ctx, path);
+	if (notice && tested.some(({ source }) => source === 'file'))
+		step(ctx.io, 'warn', notice);
 	let failures = 0;
-	for (const provider of only ? [only] : PROVIDERS) {
-		const { value } = source_of(ctx, provider, values);
-		if (!value) continue;
+	for (const { provider, value } of tested) {
 		const result = await maybe_check(
 			ctx,
 			provider,
@@ -608,8 +650,12 @@ const test_all = async (
 const keys_menu = async (ctx: CliContext) => {
 	const path = credentials_path(ctx.env);
 	await banner(ctx.io, 'keys');
+	let shown: string | undefined;
 	for (;;) {
 		const values = read_credentials(path);
+		const notice = ignored_notice(ctx, path);
+		if (notice && notice !== shown) step(ctx.io, 'warn', notice);
+		shown = notice;
 		const choice = await select(ctx.io, 'Choose a provider to edit', [
 			...PROVIDERS.map((provider) => {
 				const { value, source } = source_of(ctx, provider, values);
@@ -632,15 +678,14 @@ const keys_menu = async (ctx: CliContext) => {
 			continue;
 		}
 		const provider = find_provider(choice)!;
+		// Replace and Remove edit the file; Test checks whichever
+		// value is in effect, which may come from the environment.
 		const has = values.has(provider.env);
+		const { value: available } = source_of(ctx, provider, values);
 		const action = await select(ctx.io, provider.name, [
 			{ value: 'set', label: has ? 'Replace' : 'Add' },
-			...(has
-				? [
-						{ value: 'test', label: 'Test' },
-						{ value: 'remove', label: 'Remove' },
-					]
-				: []),
+			...(available ? [{ value: 'test', label: 'Test' }] : []),
+			...(has ? [{ value: 'remove', label: 'Remove' }] : []),
 			{ value: 'back', label: 'Back' },
 		]);
 		if (action === 'set') {

@@ -13,5 +13,13 @@ services:
       # Listen on the container interface; publish only on host loopback.
       MCPO_HOST: '0.0.0.0'
       PORT: ${PORT:-8000}
+      # Stored results and the spend ledger outlive the container. This
+      # wins over a host path a shared .env may set.
+      RETRIEVER_RESULT_DIR: /var/lib/mcp-retriever/results
+    volumes:
+      - retriever-results:/var/lib/mcp-retriever/results
     ports:
       - '${MCPO_BIND_HOST:-127.0.0.1}:${PORT:-8000}:${PORT:-8000}'
+
+volumes:
+  retriever-results:

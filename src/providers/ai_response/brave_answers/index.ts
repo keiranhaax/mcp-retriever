@@ -60,6 +60,8 @@ export class BraveAnswersProvider implements SearchProvider {
 				timeout_ms: config.ai_response.brave_answers.timeout,
 				schema: brave_answers_response_schema,
 				operation: 'fetch AI grounded answer',
+				// A paid answer is never retried automatically.
+				max_retries: 0,
 			},
 			(response) => {
 				const results: SearchResult[] = [];

@@ -65,6 +65,24 @@ type ContextScrapeResponse = v.InferOutput<
 const safe_code = (code: string | null | undefined) =>
 	code && /^[A-Z0-9_]{1,64}$/.test(code) ? code : undefined;
 
+// Context.dev refused this one page, such as a 400 or 404 for it. Key,
+// credit and rate-limit answers, and ones classified as a missing
+// entitlement or endpoint, apply to every URL and stop the batch.
+const refuses_one_url = (error: unknown): error is ProviderError => {
+	const status =
+		error instanceof ProviderError
+			? error.details?.status
+			: undefined;
+	return (
+		error instanceof ProviderError &&
+		error.type === ErrorType.API_ERROR &&
+		typeof status === 'number' &&
+		status >= 400 &&
+		status < 500 &&
+		![401, 402, 429].includes(status)
+	);
+};
+
 const build_scrape_body = (
 	url: string,
 	mode: ContextReadMode,
@@ -124,6 +142,7 @@ export class ContextHighlightsProvider implements ProcessingProvider {
 			const state: { failed: boolean; error?: unknown } = {
 				failed: false,
 			};
+			const refusals: ProviderError[] = [];
 			await Promise.all(
 				Array.from(
 					{ length: Math.min(CONCURRENCY, urls.length) },
@@ -139,6 +158,16 @@ export class ContextHighlightsProvider implements ProcessingProvider {
 									api_key,
 								);
 							} catch (error) {
+								if (refuses_one_url(error)) {
+									refusals.push(error);
+									results[index] = {
+										url: urls[index],
+										content: '',
+										success: false,
+										error: error.message,
+									};
+									continue;
+								}
 								// Stop starting paid requests; in-flight ones finish.
 								if (!state.failed) {
 									state.failed = true;
@@ -150,6 +179,10 @@ export class ContextHighlightsProvider implements ProcessingProvider {
 				),
 			);
 			if (state.failed) throw state.error;
+			// Every URL failed and one was refused: that answer says more
+			// than a generic all-failed error.
+			if (refusals.length && results.every((item) => !item.success))
+				throw refusals[0];
 			// Every page was read and none held any markdown: the read
 			// worked and found nothing, which no retry changes.
 			if (results.every((item) => item.metadata?.no_content === true))
@@ -201,7 +234,7 @@ export class ContextHighlightsProvider implements ProcessingProvider {
 	): Promise<ProcessedUrlResult> {
 		try {
 			// Paid per request: no automatic retry of a successful charge.
-			const data = await provider_json_request(
+			return await provider_json_request(
 				this.name,
 				{
 					url: `${config.processing.context_highlights.base_url}/web/scrape`,
@@ -220,10 +253,11 @@ export class ContextHighlightsProvider implements ProcessingProvider {
 					schema: context_scrape_response_schema,
 					operation: 'extract content',
 					max_retries: 0,
+					// A failed or empty page is read again next time.
+					cache_if: (page) => page.success,
 				},
-				(response) => response,
+				(response) => this.map_page(url, response),
 			);
-			return this.map_page(url, data);
 		} catch (error) {
 			throw_if_aborted(get_request_signal());
 			if (

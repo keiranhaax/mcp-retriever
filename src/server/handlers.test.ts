@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { GenericSchema } from 'valibot';
 import { McpServer } from 'tmcp';
 import { ValibotJsonSchemaAdapter } from '@tmcp/adapter-valibot';
 import { ErrorType, ProviderError } from '../common/types.js';
@@ -298,17 +299,43 @@ describe('setup_handlers', () => {
 			(resource) => resource.definition.name === 'provider-info',
 		)!;
 
+		// Invalid params with fixed text: nothing the caller sent.
 		await expect(
 			provider_info.handler('retriever://search/missing/info'),
-		).rejects.toThrow(
-			'Provider not available: missing (missing API key)',
-		);
+		).rejects.toMatchObject({
+			code: -32602,
+			message: 'MCP error -32602: Provider not available',
+		});
 
 		await expect(
 			provider_info.handler('retriever://unknown/resource'),
-		).rejects.toThrow(
-			'Unknown resource URI: retriever://unknown/resource',
+		).rejects.toMatchObject({
+			code: -32602,
+			message: 'MCP error -32602: Unknown resource',
+		});
+	});
+
+	it('reaches clients as invalid params, not as an internal error', async () => {
+		reset_available_providers();
+		const server = new McpServer<GenericSchema>(
+			{ name: 'handlers', version: '1' },
+			{
+				adapter: new ValibotJsonSchemaAdapter(),
+				capabilities: { tools: {}, resources: {} },
+			},
 		);
+		setup_handlers(server);
+		const response = (await server.receive({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'resources/read',
+			params: { uri: 'retriever://search/caller-text/info' },
+		})) as { error?: { code: number; message: string } };
+		expect(response.error).toEqual({
+			code: -32602,
+			message: 'MCP error -32602: Provider not available',
+		});
+		expect(JSON.stringify(response)).not.toContain('caller-text');
 	});
 
 	it('reports degraded status when a provider has runtime failures', async () => {

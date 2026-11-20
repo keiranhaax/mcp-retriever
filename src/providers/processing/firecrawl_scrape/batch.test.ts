@@ -467,4 +467,57 @@ describe('FirecrawlScrapeProvider batches', () => {
 			});
 		},
 	);
+	it('reads every page of a batch when optional fields are null', async () => {
+		const targets = urls('p0', 'p1', 'p2', 'p3', 'p4', 'p5');
+		fetch_mock.mockImplementation(async (_url, init) => {
+			const url = body_url(init);
+			return Response.json({
+				success: true,
+				error: null,
+				data: {
+					markdown: page(url),
+					...(url === targets[1]
+						? {
+								summary: null,
+								html: null,
+								rawHtml: null,
+								screenshot: null,
+								links: null,
+							}
+						: {}),
+				},
+			});
+		});
+		const result =
+			await new FirecrawlScrapeProvider().process_content(targets);
+		expect(result.raw_contents?.map((item) => item.url)).toEqual(
+			targets,
+		);
+		expect(result.metadata).not.toHaveProperty('failed');
+		expect(result.metadata).not.toHaveProperty('warnings');
+		expect(fetch_mock).toHaveBeenCalledTimes(6);
+	});
+
+	it('names a response that failed validation as the reason a batch stopped', async () => {
+		const [a, bad, c] = urls('a', 'bad', 'c');
+		fetch_mock.mockImplementation(async (_url, init) =>
+			body_url(init) === bad
+				? Response.json({ success: true, data: { markdown: 7 } })
+				: ok(page(body_url(init))),
+		);
+		const result =
+			await new FirecrawlScrapeProvider().process_content([
+				a,
+				bad,
+				c,
+			]);
+		expect(result.metadata.warnings).toEqual([
+			expect.stringMatching(
+				/^Scrape batch stopped early because a provider response failed validation: /,
+			),
+		]);
+		expect(JSON.stringify(result.metadata.warnings)).not.toContain(
+			'refused',
+		);
+	});
 });

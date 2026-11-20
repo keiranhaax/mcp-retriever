@@ -3,8 +3,10 @@ import {
 	mkdirSync,
 	readFileSync,
 	renameSync,
+	unlinkSync,
 	writeFileSync,
 } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
@@ -126,7 +128,7 @@ export const snippet = (client: Client, launch: Launch): string => {
 
 export interface MergeResult {
 	text: string;
-	status: 'added' | 'updated' | 'unchanged';
+	status: 'added' | 'updated' | 'replaced' | 'unchanged';
 	/** Settings taken out of this server's entry, names only. */
 	moved: string[];
 }
@@ -139,6 +141,18 @@ const is_record = (
 	!Array.isArray(value);
 
 const LOADABLE = new Set<string>(LOADABLE_SETTINGS);
+
+const REMOTE_FIELDS = ['url', 'serverUrl', 'httpUrl'];
+
+/**
+ * Whether an entry reaches the server some other way than by a
+ * local command: a URL, or a transport type other than stdio. The
+ * launch command is not merged into such an entry, which would
+ * leave a hybrid each client resolves its own way.
+ */
+const other_kind = (entry: Record<string, unknown>): boolean =>
+	(entry.type !== undefined && entry.type !== 'stdio') ||
+	REMOTE_FIELDS.some((field) => field in entry);
 
 /**
  * Provider keys and URLs move from a client entry into the
@@ -190,25 +204,31 @@ export const merge_json_config = (
 	if (!is_record(servers))
 		throw new Error('mcpServers is not an object');
 	const before = servers[SERVER_NAME];
-	const entry: Record<string, unknown> = is_record(before)
-		? { ...before, ...launch }
-		: { ...launch };
+	// An entry of another kind is replaced whole; the backup keeps it.
+	const replace = is_record(before) && other_kind(before);
+	const entry: Record<string, unknown> =
+		is_record(before) && !replace
+			? { ...before, ...launch }
+			: { ...launch };
 	const moved: string[] = [];
-	if (is_record(entry.env)) {
-		const kept = Object.entries(entry.env).filter(([name, value]) => {
+	const env = is_record(before) ? before.env : undefined;
+	if (is_record(env)) {
+		const kept = Object.entries(env).filter(([name, value]) => {
 			if (!moves_to_file(name, value)) return true;
 			moved.push(name);
 			return false;
 		});
-		if (kept.length) entry.env = Object.fromEntries(kept);
+		if (kept.length && !replace) entry.env = Object.fromEntries(kept);
 		else delete entry.env;
 	}
 	const status =
 		before === undefined
 			? 'added'
-			: JSON.stringify(before) === JSON.stringify(entry)
-				? 'unchanged'
-				: 'updated';
+			: replace
+				? 'replaced'
+				: JSON.stringify(before) === JSON.stringify(entry)
+					? 'unchanged'
+					: 'updated';
 	servers[SERVER_NAME] = entry;
 	parsed.mcpServers = servers;
 	return {
@@ -244,7 +264,9 @@ const write_backup = (path: string, bytes: Buffer): string => {
 /**
  * Writes a merged JSON client config after saving a private backup
  * of the old one. A symlinked config is written through to its
- * target; the backup sits beside the path the client uses.
+ * target; the backup sits beside the path the client uses. The new
+ * text goes to a fresh private file with an unpredictable name,
+ * renamed into place, and removed when that fails.
  */
 export const write_json_config = (
 	path: string,
@@ -256,26 +278,62 @@ export const write_json_config = (
 	const target = write_target(path);
 	mkdirSync(dirname(target), { recursive: true });
 	const backup = bytes ? write_backup(path, bytes) : undefined;
-	const temporary = `${target}.mcp-retriever.tmp`;
-	writeFileSync(temporary, result.text, { mode: 0o600 });
-	renameSync(temporary, target);
+	const temporary = `${target}.mcp-retriever.${randomBytes(6).toString('hex')}.tmp`;
+	try {
+		writeFileSync(temporary, result.text, {
+			mode: 0o600,
+			flag: 'wx',
+		});
+		renameSync(temporary, target);
+	} catch (error) {
+		try {
+			unlinkSync(temporary);
+		} catch {
+			// The temporary file may never have been created.
+		}
+		throw error;
+	}
 	return { ...result, backup };
 };
 
-/** This server's `env` block in a JSON client config, if any. */
-const entry_env = (path: string): Record<string, unknown> => {
+/** This server's entry in a JSON client config, if any. */
+const read_entry = (
+	path: string,
+): Record<string, unknown> | undefined => {
 	try {
 		const config: unknown = JSON.parse(readFileSync(path, 'utf8'));
 		const servers = is_record(config) ? config.mcpServers : undefined;
 		const entry = is_record(servers)
 			? servers[SERVER_NAME]
 			: undefined;
-		const env = is_record(entry) ? entry.env : undefined;
-		if (is_record(env)) return env;
+		if (is_record(entry)) return entry;
 	} catch {
-		// A missing or unreadable config carries nothing inline.
+		// A missing or unreadable config has no entry.
 	}
-	return {};
+	return undefined;
+};
+
+/** This server's `env` block in a JSON client config, if any. */
+const entry_env = (path: string): Record<string, unknown> => {
+	const env = read_entry(path)?.env;
+	return is_record(env) ? env : {};
+};
+
+/** Whether writing the entry replaces one of another kind. */
+export const replaces_entry = (path: string): boolean => {
+	const entry = read_entry(path);
+	return entry !== undefined && other_kind(entry);
+};
+
+/**
+ * The credentials file an entry names inline. It stays in the
+ * entry and decides which file, if any, that client's server reads.
+ */
+export const inline_credentials_file = (
+	path: string,
+): string | undefined => {
+	const value = entry_env(path).RETRIEVER_CREDENTIALS_FILE;
+	return typeof value === 'string' && value ? value : undefined;
 };
 
 /** Provider settings an existing client entry still carries inline. */

@@ -205,7 +205,10 @@ export class TavilySearchProvider implements SearchProvider {
 		);
 
 		const request_body: Record<string, any> = {
-			query: sanitize_query(without_operators(params.query, lifted)),
+			// A query of nothing but lifted operators is sent as written.
+			query: sanitize_query(
+				without_operators(params.query, lifted) || params.query,
+			),
 			max_results: Math.min(params.limit ?? 5, 20),
 			include_domains: include.send,
 			exclude_domains: exclude.send,

@@ -386,6 +386,53 @@ describe('ExaContentsProvider', () => {
 		}
 	});
 
+	it('does not replay a batch with one error status from the cache', async () => {
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1048576');
+		reset_http_cache();
+		const a = 'https://example.com/a';
+		const b = 'https://example.com/b';
+		try {
+			fetch_mock
+				.mockResolvedValueOnce(
+					Response.json({
+						results: [{ id: a, url: a, text: 'A' }],
+						statuses: [
+							{ id: a, status: 'success' },
+							{
+								id: b,
+								status: 'error',
+								error: { tag: 'CRAWL_TIMEOUT' },
+							},
+						],
+					}),
+				)
+				.mockImplementation(async () =>
+					Response.json({
+						results: [
+							{ id: a, url: a, text: 'A' },
+							{ id: b, url: b, text: 'B' },
+						],
+						statuses: [
+							{ id: a, status: 'success' },
+							{ id: b, status: 'success' },
+						],
+					}),
+				);
+			const provider = new ExaContentsProvider();
+			const partial = await provider.process_content([a, b]);
+			expect(partial.metadata.failed_urls).toEqual([b]);
+			const complete = await provider.process_content([a, b]);
+			expect(complete.metadata.failed_urls).toBeUndefined();
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+			// The complete batch is cached and replayed.
+			await provider.process_content([a, b]);
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.unstubAllEnvs();
+			reset_http_cache();
+		}
+	});
+
 	it.each([
 		[
 			'every URL failed',

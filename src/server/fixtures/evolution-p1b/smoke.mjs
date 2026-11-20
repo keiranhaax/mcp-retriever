@@ -31,7 +31,9 @@ syncBuiltinESMExports();
 globalThis.fetch = async (url, init) => {
  if (String(url) !== 'https://api.tavily.com/extract' || init?.method !== 'POST') throw new Error('P1B_UNEXPECTED_FETCH');
  const body = JSON.parse(init.body);
- if ('response_mode' in body || 'output_budget_bytes' in body || 'include_usage' in body) throw new Error('P1B_LOCAL_CONTROLS_LEAKED');
+ // Presentation controls stay local; usage is requested on purpose.
+ if ('response_mode' in body || 'output_budget_bytes' in body) throw new Error('P1B_LOCAL_CONTROLS_LEAKED');
+ if (body.include_usage !== true) throw new Error('P1B_USAGE_NOT_REQUESTED');
  process.stderr.write('P1B_MOCK_FETCH\\n');
  return new Response(${JSON.stringify(JSON.stringify(upstream))}, {headers:{'content-type':'application/json'}});
 };`;
@@ -180,6 +182,8 @@ try {
 	assert(invalid.error || invalid.result?.isError);
 	assert.equal((logs.match(/P1B_MOCK_FETCH/g) ?? []).length, 2);
 	assert(!logs.includes('P1B_UNEXPECTED_FETCH'));
+	assert(!logs.includes('P1B_LOCAL_CONTROLS_LEAKED'));
+	assert(!logs.includes('P1B_USAGE_NOT_REQUESTED'));
 	console.log(
 		JSON.stringify({
 			protocol: initialized.result.protocolVersion,

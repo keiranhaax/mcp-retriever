@@ -629,6 +629,28 @@ describe('Context.dev tools', () => {
 			},
 		);
 
+		it.each([
+			['includeDomains', ['localhost']],
+			['includeDomains', ['example.com', 'example.com/blog']],
+			['excludeDomains', ['10.0.0.1']],
+			['excludeDomains', ['https://example.com']],
+		])(
+			'rejects a non-public %s entry before networking',
+			async (field, domains) => {
+				const tool = setup();
+				const result = await tool.handler({
+					mode: 'web_search',
+					query: 'mcp servers',
+					[field]: domains,
+				});
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain(
+					'Invalid public domain provided',
+				);
+				expect(fetch_mock).not.toHaveBeenCalled();
+			},
+		);
+
 		it('rejects blank web_search queries before networking', async () => {
 			const tool = setup();
 			const result = await tool.handler({
@@ -877,6 +899,13 @@ describe('Context.dev tools', () => {
 				},
 			],
 			[{ domain: '169.254.169.254' }],
+			[
+				{
+					query: 'chips',
+					source_domain: ['reuters.com', 'localhost'],
+				},
+			],
+			[{ query: 'chips', source_domain: ['reuters.com/world'] }],
 			[{ isin: 'not-an-isin' }],
 			[{ ticker: 'AA PL' }],
 		])(

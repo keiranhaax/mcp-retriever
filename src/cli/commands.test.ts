@@ -1,4 +1,5 @@
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -547,6 +548,114 @@ describe('setup', () => {
 			expect(text).not.toContain('credits=100000');
 		});
 
+		it('warns when the entry switches the credentials file off inline', async () => {
+			writeFileSync(
+				config,
+				JSON.stringify({
+					mcpServers: {
+						'mcp-retriever': {
+							...before().mcpServers['mcp-retriever'],
+							env: {
+								TAVILY_API_KEY: TAVILY_KEY,
+								RETRIEVER_CREDENTIALS_FILE: 'none',
+							},
+						},
+					},
+				}),
+			);
+			const { run, terminal } = cli({ tty: true });
+			terminal.keys(
+				KEY.down,
+				KEY.space,
+				KEY.enter,
+				GITHUB_KEY,
+				KEY.enter,
+				KEY.enter,
+				KEY.enter,
+			);
+			expect(await run('setup')).toBe(0);
+			expect(
+				JSON.parse(readFileSync(config, 'utf8')).mcpServers[
+					'mcp-retriever'
+				].env,
+			).toEqual({ RETRIEVER_CREDENTIALS_FILE: 'none' });
+			expect(terminal.text()).toContain(
+				`Cursor: the entry sets RETRIEVER_CREDENTIALS_FILE=none inline, so this client loads nothing from ${path}`,
+			);
+			expect(terminal.raw()).not.toContain(TAVILY_KEY);
+		});
+
+		it('warns when the entry names another credentials file inline', async () => {
+			const other = join(home, 'other-keys.env');
+			writeFileSync(
+				config,
+				JSON.stringify({
+					mcpServers: {
+						'mcp-retriever': {
+							command: 'npx',
+							env: { RETRIEVER_CREDENTIALS_FILE: other },
+						},
+					},
+				}),
+			);
+			const { run, terminal } = cli({ tty: true });
+			terminal.keys(
+				KEY.down,
+				KEY.space,
+				KEY.enter,
+				GITHUB_KEY,
+				KEY.enter,
+				KEY.enter,
+				KEY.enter,
+			);
+			expect(await run('setup')).toBe(0);
+			// The terminal wraps this line before the second path.
+			expect(terminal.text()).toContain(
+				`Cursor: the entry sets RETRIEVER_CREDENTIALS_FILE inline, so this client reads ${other}, not`,
+			);
+		});
+
+		it('replaces a remote entry instead of merging into it', async () => {
+			const remote = {
+				mcpServers: {
+					other: { command: 'other-server' },
+					'mcp-retriever': {
+						type: 'http',
+						url: 'http://100.64.0.1:8000/mcp',
+						headers: { 'X-Fixture-Header': 'fixture-header-value' },
+					},
+				},
+			};
+			writeFileSync(config, JSON.stringify(remote));
+			const { run, terminal } = cli({ tty: true });
+			terminal.keys(
+				KEY.down,
+				KEY.space,
+				KEY.enter,
+				GITHUB_KEY,
+				KEY.enter,
+				KEY.enter,
+				KEY.enter,
+			);
+			expect(await run('setup')).toBe(0);
+			expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({
+				mcpServers: {
+					other: { command: 'other-server' },
+					'mcp-retriever': { command: 'node', args: [ENTRY] },
+				},
+			});
+			expect(
+				JSON.parse(readFileSync(`${config}.bak`, 'utf8')),
+			).toEqual(remote);
+			const text = terminal.text();
+			expect(text).toContain(
+				'Cursor: the current entry connects by URL or another transport; writing replaces it with the command above',
+			);
+			expect(text).toContain(
+				`Cursor: entry replaced (backup ${config}.bak)`,
+			);
+		});
+
 		it('reports a broken config by position, never by its text', async () => {
 			const broken =
 				'{"mcpServers": {"mcp-retriever": {"env": {"TAVILY_API_KEY": tvly-LEAK-0123456789}}}}';
@@ -679,6 +788,32 @@ describe('keys menu', () => {
 		expect(existsSync(path)).toBe(false);
 	});
 
+	it('offers Test for a key only the environment supplies', async () => {
+		const { run, terminal, fetcher } = cli({
+			tty: true,
+			env: { GITHUB_API_KEY: GITHUB_KEY },
+		});
+		terminal.keys(
+			// GitHub -> Test (after Add), then Done.
+			KEY.down,
+			KEY.enter,
+			KEY.down,
+			KEY.enter,
+			KEY.up,
+			KEY.enter,
+		);
+		expect(await run('keys')).toBe(0);
+		expect(requested(fetcher)).toEqual([
+			'https://api.github.com/rate_limit',
+		]);
+		const text = terminal.text();
+		expect(text).toContain('GitHub: key accepted');
+		// Remove edits the file, which holds no GitHub key.
+		expect(text).not.toContain('Remove');
+		expect(terminal.raw()).not.toContain(GITHUB_KEY);
+		expect(existsSync(path)).toBe(false);
+	});
+
 	it('removes a saved key after confirmation', async () => {
 		save(
 			['GITHUB_API_KEY', GITHUB_KEY],
@@ -703,4 +838,124 @@ describe('keys menu', () => {
 		expect(terminal.text()).toContain('GitHub removed');
 		expect(terminal.raw()).not.toContain(GITHUB_KEY);
 	});
+});
+
+describe('when the server ignores the credentials file', () => {
+	const posix = process.platform !== 'win32';
+
+	it.runIf(posix)(
+		'says so in keys list, with the chmod hint, and shows no values',
+		async () => {
+			save(['TAVILY_API_KEY', TAVILY_KEY]);
+			chmodSync(path, 0o644);
+			const { run, printed, terminal } = cli();
+			expect(await run('keys', 'list')).toBe(0);
+			const report = printed.join('\n');
+			expect(report).toContain(
+				`  The server ignores ${path}: readable by other users. Run: chmod 600 "${path}"`,
+			);
+			expect(report).toMatch(/tavily\s+••••QRST/);
+			expect(report + terminal.raw()).not.toContain(TAVILY_KEY);
+		},
+	);
+
+	it('says so in keys list when RETRIEVER_CREDENTIALS_FILE=none', async () => {
+		save(['TAVILY_API_KEY', TAVILY_KEY]);
+		const { run, printed } = cli({
+			env: { RETRIEVER_CREDENTIALS_FILE: 'none' },
+		});
+		expect(await run('keys', 'list')).toBe(0);
+		const report = printed.join('\n');
+		expect(report).toContain(
+			`  The credentials file is switched off (RETRIEVER_CREDENTIALS_FILE=none): the server loads nothing from ${path}`,
+		);
+		expect(report).not.toContain(TAVILY_KEY);
+	});
+
+	it('says nothing for a private file that is switched on', async () => {
+		save(['TAVILY_API_KEY', TAVILY_KEY]);
+		const { run, printed } = cli();
+		expect(await run('keys', 'list')).toBe(0);
+		expect(printed.join('\n')).not.toMatch(
+			/server ignores|switched off/,
+		);
+	});
+
+	it.runIf(posix)(
+		'warns before keys test checks a key the server will not load',
+		async () => {
+			const file = join(home, 'keys.env');
+			write_credentials(
+				file,
+				new Map([['GITHUB_API_KEY', GITHUB_KEY]]),
+			);
+			chmodSync(file, 0o640);
+			const { run, terminal, fetcher } = cli({
+				env: { RETRIEVER_CREDENTIALS_FILE: file },
+			});
+			expect(await run('keys', 'test')).toBe(0);
+			const text = terminal.text();
+			expect(text).toContain(
+				`! The server ignores ${file}: readable by other users. Run: chmod 600 "${file}"`,
+			);
+			expect(text.indexOf('server ignores')).toBeLessThan(
+				text.indexOf('GitHub: key accepted'),
+			);
+			expect(requested(fetcher)).toEqual([
+				'https://api.github.com/rate_limit',
+			]);
+			expect(terminal.raw()).not.toContain(GITHUB_KEY);
+		},
+	);
+
+	it('warns before keys test checks a key from a switched-off file', async () => {
+		save(['GITHUB_API_KEY', GITHUB_KEY]);
+		const { run, terminal } = cli({
+			env: { RETRIEVER_CREDENTIALS_FILE: 'none' },
+		});
+		expect(await run('keys', 'test')).toBe(0);
+		expect(terminal.text()).toContain(
+			'! The credentials file is switched off (RETRIEVER_CREDENTIALS_FILE=none)',
+		);
+	});
+
+	it('does not warn when keys test checks environment keys only', async () => {
+		const { run, terminal } = cli({
+			env: {
+				RETRIEVER_CREDENTIALS_FILE: 'none',
+				GITHUB_API_KEY: GITHUB_KEY,
+			},
+		});
+		expect(await run('keys', 'test')).toBe(0);
+		expect(terminal.text()).toContain('GitHub: key accepted');
+		expect(terminal.text()).not.toContain('switched off');
+	});
+
+	it.runIf(posix)(
+		'warns in the keys menu until a save makes the file private',
+		async () => {
+			save(['TAVILY_API_KEY', TAVILY_KEY]);
+			chmodSync(path, 0o644);
+			const { run, terminal } = cli({ tty: true });
+			terminal.keys(
+				// GitHub -> Add a key, then Done.
+				KEY.down,
+				KEY.enter,
+				KEY.enter,
+				GITHUB_KEY,
+				KEY.enter,
+				KEY.up,
+				KEY.enter,
+			);
+			expect(await run('keys')).toBe(0);
+			const text = terminal.text();
+			// The terminal wraps this line before the quoted path.
+			expect(text).toContain(
+				`! The server ignores ${path}: readable by other users. Run: chmod 600`,
+			);
+			expect(text.split('server ignores')).toHaveLength(2);
+			expect(statSync(path).mode & 0o777).toBe(0o600);
+			expect(terminal.raw()).not.toContain(TAVILY_KEY);
+		},
+	);
 });

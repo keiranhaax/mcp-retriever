@@ -52,6 +52,42 @@ describe('FirecrawlCrawlProvider', () => {
 		vi.restoreAllMocks();
 	});
 
+	it('accepts null optional fields in the start and status bodies', async () => {
+		fetch_mock
+			.mockResolvedValueOnce(
+				json_response({
+					success: true,
+					id: 'crawl-null',
+					url: null,
+					error: null,
+				}),
+			)
+			.mockResolvedValueOnce(
+				json_response({
+					status: 'completed',
+					error: null,
+					next: null,
+					data: [
+						{
+							url: null,
+							markdown: '# Page',
+							error: null,
+							metadata: { sourceURL: 'https://example.com/page' },
+						},
+					],
+				}),
+			);
+		const promise = new FirecrawlCrawlProvider()
+			.process_content('https://example.com')
+			.catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(await promise).toMatchObject({
+			raw_contents: [
+				{ url: 'https://example.com/page', content: '# Page' },
+			],
+		});
+	});
+
 	it('uses maxDiscoveryDepth and parses current status page shapes', async () => {
 		fetch_mock
 			.mockResolvedValueOnce(

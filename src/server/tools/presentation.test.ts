@@ -419,30 +419,27 @@ it.each(['firecrawl', 'exa'])(
 			provider,
 			url,
 		});
-		const legacy_handle = parsed(legacy_response);
-		expect(legacy_handle.result_id).toEqual(expect.any(String));
-		expect(
-			Buffer.byteLength(JSON.stringify(legacy_response.result)),
-		).toBeLessThanOrEqual(80000);
-		const legacy = (await reconstruct(legacy_handle.result_id))
-			.canonical;
+		const legacy = parsed(legacy_response);
+		// The text block alone decides; the structuredContent copy no
+		// longer pushes a fitting legacy result into storage.
+		expect(legacy).not.toHaveProperty('result_id');
 		const text_only = {
 			content: [
 				{ type: 'text', text: JSON.stringify(legacy, null, 2) },
 			],
 		};
-		// The old text-only result fit; only the additive copy causes offload.
 		expect(
 			Buffer.byteLength(JSON.stringify(text_only)),
 		).toBeLessThanOrEqual(80000);
-		expect(
-			Buffer.byteLength(
-				JSON.stringify({
-					...text_only,
-					structuredContent: { ok: true, data: legacy },
-				}),
-			),
-		).toBeGreaterThan(80000);
+		if (provider === 'exa')
+			expect(
+				Buffer.byteLength(
+					JSON.stringify({
+						...text_only,
+						structuredContent: { ok: true, data: legacy },
+					}),
+				),
+			).toBeGreaterThan(80000);
 		const response = await call('web_extract', {
 			provider,
 			url,
@@ -466,7 +463,7 @@ it.each(['firecrawl', 'exa'])(
 			delete legacy.content;
 		expect(canonical.result).toEqual(legacy);
 		expect(compact.metadata.provider).toBe(provider);
-		expect(readdirSync(directory)).toHaveLength(2);
+		expect(readdirSync(directory)).toHaveLength(1);
 		expect(fetch_mock).toHaveBeenCalledTimes(2);
 	},
 );
@@ -578,9 +575,12 @@ it('opts into complete full output without changing legacy or duplicating extrac
 		usage: null,
 	});
 	expect(full.metadata.elapsed_ms).toBeGreaterThanOrEqual(0);
-	const { content, ...canonical } = legacy;
-	expect(full.result).toEqual(canonical);
-	expect(full.result.raw_contents[0].content).toBe(content);
+	// Both carry the canonical result, which holds the page once.
+	expect(legacy).not.toHaveProperty('content');
+	expect(full.result).toEqual(legacy);
+	expect(full.result.raw_contents[0].content).toBe(
+		'Fixture evidence [1].',
+	);
 	expect(full).not.toHaveProperty('result_id');
 	expect(readdirSync(directory)).toEqual([]);
 	expect(

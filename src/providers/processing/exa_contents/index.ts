@@ -124,6 +124,8 @@ export class ExaContentsProvider implements ProcessingProvider {
 				timeout_ms: config.processing.exa_contents.timeout,
 				schema: exa_contents_response_schema,
 				operation: 'extract contents',
+				// A batch with failed URLs is returned but not replayed.
+				cache_if: (result) => !result.metadata.failed_urls,
 			},
 			(data) => {
 				const controls = sanitize_exa_control_metadata(data);

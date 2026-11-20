@@ -499,3 +499,130 @@ describe('retry_with_backoff', () => {
 		expect(fn).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe('retry_with_backoff against the total budget', () => {
+	const rate_limit = (reset_in_ms: number) =>
+		new ProviderError(
+			ErrorType.RATE_LIMIT,
+			'Rate limit exceeded for test_provider',
+			'test_provider',
+			{
+				status: 429,
+				reset_time: new Date(Date.now() + reset_in_ms),
+			},
+		);
+
+	it('reports a rate limit at once when its wait outlasts the budget', async () => {
+		vi.useFakeTimers();
+		const limited = rate_limit(20_000);
+		const fn = vi.fn(() => Promise.reject(limited));
+		let settled = false;
+		const pending = retry_with_backoff(fn, {
+			timeout_ms: 400,
+		}).catch((error) => {
+			settled = true;
+			return error;
+		});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).toBe(true);
+		expect(await pending).toBe(limited);
+		expect(fn).toHaveBeenCalledTimes(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('reports a backoff at once when it outlasts what is left of the budget', async () => {
+		vi.useFakeTimers();
+		vi.spyOn(Math, 'random').mockReturnValue(1);
+		const fn = vi.fn(() => Promise.reject(network_error()));
+		let settled = false;
+		const pending = retry_with_backoff(fn, {
+			initial_delay: 400,
+			timeout_ms: 1000,
+			max_retries: 2,
+		}).catch((error) => {
+			settled = true;
+			return error;
+		});
+		// The first 400 ms wait fits; the second, 800 ms, does not fit
+		// in the 600 ms that are left when it would start.
+		await vi.advanceTimersByTimeAsync(400);
+		expect(fn).toHaveBeenCalledTimes(2);
+		expect(settled).toBe(true);
+		expect(await pending).toMatchObject({
+			message: 'Network request failed',
+		});
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('still waits for a Retry-After that fits the budget', async () => {
+		vi.useFakeTimers();
+		const fn = vi
+			.fn<() => Promise<string>>()
+			.mockRejectedValueOnce(rate_limit(200))
+			.mockResolvedValueOnce('ok');
+		const pending = retry_with_backoff(fn, { timeout_ms: 1000 });
+		await vi.advanceTimersByTimeAsync(199);
+		expect(fn).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(pending).resolves.toBe('ok');
+		expect(fn).toHaveBeenCalledTimes(2);
+	});
+
+	it('fails a 429 whose Retry-After outlasts the budget without waiting', async () => {
+		vi.useFakeTimers();
+		const fetch_mock = vi.fn(
+			async () =>
+				new Response('{}', {
+					status: 429,
+					headers: {
+						'retry-after': '20',
+						'content-type': 'application/json',
+					},
+				}),
+		);
+		vi.stubGlobal('fetch', fetch_mock);
+		let settled = false;
+		const pending = retry_with_backoff(
+			() => http_json('test_provider', 'https://api.example.com'),
+			{ timeout_ms: 400 },
+		).catch((error: unknown) => {
+			settled = true;
+			return error;
+		});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).toBe(true);
+		expect(await pending).toMatchObject({
+			type: ErrorType.RATE_LIMIT,
+			details: { status: 429, reset_time: expect.any(Date) },
+		});
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
+	});
+
+	it('waits for an X-RateLimit-Reset before retrying a 429', async () => {
+		vi.useFakeTimers();
+		vi.spyOn(Math, 'random').mockReturnValue(0.5);
+		const fetch_mock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response('{}', {
+					status: 429,
+					headers: {
+						'x-ratelimit-reset': '1',
+						'x-ratelimit-remaining': '0',
+						'content-type': 'application/json',
+					},
+				}),
+			)
+			.mockResolvedValueOnce(new Response('{"ok":true}'));
+		vi.stubGlobal('fetch', fetch_mock);
+		const pending = retry_with_backoff(
+			() => http_json('test_provider', 'https://api.example.com'),
+			{ timeout_ms: 5000 },
+		);
+		await vi.advanceTimersByTimeAsync(999);
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(pending).resolves.toEqual({ ok: true });
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+	});
+});

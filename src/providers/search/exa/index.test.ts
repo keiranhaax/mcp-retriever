@@ -396,21 +396,22 @@ describe('ExaSearchProvider', () => {
 			),
 		);
 
-		const results = await new ExaSearchProvider().search({
+		const [first, second] = await new ExaSearchProvider().search({
 			query: 'notices',
 		});
 
-		for (const result of results) {
-			expect(result.metadata?.provider_warnings).toEqual([
-				'contents.livecrawl was ignored',
-			]);
-			expect(result.metadata?.provider_notices).toEqual([
-				'site: operator matched nothing and was dropped',
-				'Results came from cache',
-				JSON.stringify({ code: 'x', detail: 'no message field' }),
-				'y'.repeat(500),
-			]);
-		}
+		expect(first.metadata?.provider_warnings).toEqual([
+			'contents.livecrawl was ignored',
+		]);
+		expect(first.metadata?.provider_notices).toEqual([
+			'site: operator matched nothing and was dropped',
+			'Results came from cache',
+			JSON.stringify({ code: 'x', detail: 'no message field' }),
+			'y'.repeat(500),
+		]);
+		// They describe the request, so they are not repeated.
+		expect(second.metadata?.provider_warnings).toBeUndefined();
+		expect(second.metadata?.provider_notices).toBeUndefined();
 	});
 
 	it('caps the number of surfaced notices', async () => {
@@ -566,5 +567,89 @@ describe('ExaSearchProvider', () => {
 			message: 'Malformed exa response',
 		});
 		expect(fetch_mock).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(['deep-lite', 'deep', 'deep-reasoning'])(
+		'runs a %s search once, on the deep-research budget',
+		async (search_type) => {
+			vi.spyOn(Math, 'random').mockReturnValue(0);
+			const timeout = vi.spyOn(AbortSignal, 'timeout');
+			fetch_mock.mockImplementation(
+				async () => new Response('bad gateway', { status: 502 }),
+			);
+			await expect(
+				new ExaSearchProvider().search({ query: 'q', search_type }),
+			).rejects.toMatchObject({ details: { status: 502 } });
+			expect(fetch_mock).toHaveBeenCalledTimes(1);
+			expect(timeout).toHaveBeenCalledWith(
+				config.ai_response.exa_deep_research.timeout,
+			);
+			expect(timeout).not.toHaveBeenCalledWith(
+				config.search.exa.timeout,
+			);
+		},
+	);
+
+	it.each([undefined, 'auto', 'fast', 'instant', 'lite'])(
+		'keeps one retry and the search budget for search_type %s',
+		async (search_type) => {
+			vi.spyOn(Math, 'random').mockReturnValue(0);
+			const timeout = vi.spyOn(AbortSignal, 'timeout');
+			fetch_mock.mockImplementation(
+				async () => new Response('bad gateway', { status: 502 }),
+			);
+			await expect(
+				new ExaSearchProvider().search({ query: 'q', search_type }),
+			).rejects.toMatchObject({ details: { status: 502 } });
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+			expect(timeout).toHaveBeenCalledWith(config.search.exa.timeout);
+		},
+	);
+
+	it('puts request-level data on the first result only', async () => {
+		fetch_mock.mockResolvedValue(
+			new Response(
+				JSON.stringify({
+					requestId: 'r1',
+					searchType: 'deep',
+					costDollars: { total: 0.01 },
+					results: Array.from({ length: 10 }, (_, i) => ({
+						id: 'i' + i,
+						title: 't' + i,
+						url: 'https://e.com/' + i,
+						text: 'x',
+						author: 'a' + i,
+						publishedDate: '2026-01-01',
+						highlights: ['h' + i],
+					})),
+					output: { content: 'Z'.repeat(3000), grounding: [] },
+				}),
+			),
+		);
+		const results = await new ExaSearchProvider().search({
+			query: 'q',
+			search_type: 'deep',
+			output_schema: { type: 'text' },
+		});
+		expect(results).toHaveLength(10);
+		expect(results[0].metadata).toMatchObject({
+			id: 'i0',
+			requestId: 'r1',
+			resolvedSearchType: 'deep',
+			costDollars: { total: 0.01 },
+			output: { content: 'Z'.repeat(3000) },
+		});
+		for (const [index, result] of results.slice(1).entries()) {
+			expect(result.metadata).toEqual({
+				id: 'i' + (index + 1),
+				author: 'a' + (index + 1),
+				publishedDate: '2026-01-01',
+				highlights: ['h' + (index + 1)],
+			});
+		}
+		expect(JSON.stringify(results).length).toBeLessThan(6000);
+		expect(get_response_metadata(results)).toMatchObject({
+			request_id: 'r1',
+		});
 	});
 });

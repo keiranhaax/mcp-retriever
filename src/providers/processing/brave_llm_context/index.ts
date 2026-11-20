@@ -309,7 +309,7 @@ export class BraveLlmContextProvider {
 
 				const combined_content = raw_contents
 					.map((r) => r.content)
-					.join('\n\n---\n\n');
+					.join('\n\n');
 
 				const word_count = combined_content
 					.split(/\s+/)

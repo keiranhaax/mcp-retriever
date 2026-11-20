@@ -62,6 +62,11 @@ def main():
         for key in PROVIDER_ENV
         if os.environ.get(key) or (key == "RETRIEVER_TOOL_GROUPS" and key in os.environ)
     }
+    # Like start-server.sh: a local .env may name the Brave key
+    # BRAVE_SEARCH_API_KEY, but the server reads BRAVE_API_KEY.
+    brave_key = os.environ.get("BRAVE_API_KEY") or os.environ.get("BRAVE_SEARCH_API_KEY")
+    if brave_key:
+        server_env["BRAVE_API_KEY"] = brave_key
     # The image's providers are the ones configured here; a per-user
     # credentials file stays out unless the operator names one.
     server_env.setdefault("RETRIEVER_CREDENTIALS_FILE", "none")

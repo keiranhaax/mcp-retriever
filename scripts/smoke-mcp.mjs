@@ -217,7 +217,7 @@ try {
 		new Set(legacy.map((t) => t.name)).size,
 		toolNames.length,
 	);
-	checks.push('legacy-and-modern-19-tools');
+	checks.push(`legacy-and-modern-${toolNames.length}-tools`);
 	assert.deepEqual(
 		legacy
 			.filter((t) => t.outputSchema !== undefined)

@@ -1,5 +1,6 @@
 import { provider_family } from '../common/provider_family.js';
 import { ErrorType, ProviderError } from '../common/types.js';
+import { config } from '../config/env.js';
 
 /**
  * Short in-memory cooldown after a call ends, retries exhausted, in a
@@ -10,8 +11,10 @@ import { ErrorType, ProviderError } from '../common/types.js';
  *
  * A rate limit belongs to the credential, so it cools every provider of
  * the credential family (Brave search, news, media, LLM context and
- * answers together). A 5xx is one endpoint's fault and cools only the
- * `category:provider` pair provider health tracks.
+ * answers together). Brave answers set up with a key of its own
+ * (BRAVE_ANSWERS_API_KEY) is its own credential here. A 5xx is one
+ * endpoint's fault and cools only the `category:provider` pair
+ * provider health tracks.
  */
 
 export type CooldownCategory =
@@ -21,8 +24,15 @@ export type CooldownCategory =
 
 const make_key = (category: CooldownCategory, provider: string) =>
 	`${category}:${provider}`;
+// The keys are compared in this process's memory and never logged.
+const credential = (provider: string) =>
+	provider === 'brave_answers' &&
+	config.ai_response.brave_answers.api_key !==
+		config.search.brave.api_key
+		? provider
+		: provider_family(provider);
 const family_key = (provider: string) =>
-	`family:${provider_family(provider)}`;
+	`family:${credential(provider)}`;
 
 const DEFAULT_COOLDOWN_MS = 60_000;
 const MAX_COOLDOWN_MS = 15 * 60_000;

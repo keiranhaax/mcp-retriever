@@ -18,6 +18,10 @@ import {
 	register_brave_media_search,
 } from './brave_media_search.js';
 import {
+	initialize_brave_llm_context,
+	register_brave_llm_context,
+} from './brave_llm_context.js';
+import {
 	initialize_github_search,
 	register_github_search,
 } from './github_search.js';
@@ -28,6 +32,7 @@ import {
 const keys = [
 	config.search.brave_news,
 	config.search.brave_media,
+	config.processing.brave_llm_context,
 	config.search.github,
 	config.processing.firecrawl_scrape,
 	config.processing.exa_contents,
@@ -104,6 +109,23 @@ describe('numeric public tool contracts', () => {
 			min: 1,
 			max: 100,
 		},
+		...(
+			[
+				['count', 1, 50],
+				['maximum_number_of_urls', 1, 50],
+				['maximum_number_of_tokens', 1024, 32768],
+				['maximum_number_of_snippets', 1, 256],
+				['maximum_number_of_tokens_per_url', 512, 8192],
+				['maximum_number_of_snippets_per_url', 1, 100],
+			] as const
+		).map(([field, min, max]) => ({
+			initialize: initialize_brave_llm_context,
+			register: register_brave_llm_context,
+			input: { query: 'test' },
+			field,
+			min,
+			max,
+		})),
 	])(
 		'validates $field bounds for $input',
 		async ({ initialize, register, input, field, min, max }) => {

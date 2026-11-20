@@ -45,6 +45,21 @@ jobs:
       - name: Verify isolated MCP stack
         run: pnpm run test:smoke
 
+      - name: Verify tool groups in cold processes
+        run: node scripts/smoke-tool-groups.mjs
+
+      - name: Verify tool groups through the guard
+        run: node scripts/smoke-group-http.mjs
+
+      - name: Verify the search workflow
+        run: node scripts/smoke-search-workflow.mjs
+
+      - name: Verify the P1b fixture smoke
+        run: node src/server/fixtures/evolution-p1b/smoke.mjs
+
+      - name: Verify the P2 fixture smoke
+        run: node src/server/fixtures/evolution-p2/smoke.mjs
+
   launchers:
     runs-on: ubuntu-latest
 

@@ -1,7 +1,9 @@
 import * as v from 'valibot';
 import { handle_provider_error } from '../../../common/errors.js';
 import {
+	firecrawl_credits,
 	make_firecrawl_request,
+	record_firecrawl_credits,
 	validate_firecrawl_response,
 } from '../../../common/firecrawl_utils.js';
 import { retry_with_backoff } from '../../../common/retry.js';
@@ -33,6 +35,7 @@ const firecrawl_actions_response_schema = v.object({
 			metadata: v.optional(v.record(v.string(), v.unknown())),
 		}),
 	),
+	creditsUsed: v.optional(v.unknown()),
 	error: v.optional(v.string()),
 });
 
@@ -99,6 +102,8 @@ export class FirecrawlActionsProvider implements ProcessingProvider {
 				this.name,
 			);
 
+			// What the response reports; an empty page was billed too.
+			let credits: number | undefined;
 			try {
 				// Define actions based on extract_depth
 				// For basic, we'll just scroll down once to load more content
@@ -143,6 +148,9 @@ export class FirecrawlActionsProvider implements ProcessingProvider {
 					this.name,
 					'Error performing actions',
 				);
+				credits =
+					firecrawl_credits(actions_data) ??
+					firecrawl_credits(actions_data.data);
 
 				// Check if we have data
 				if (!actions_data.data) {
@@ -217,7 +225,7 @@ export class FirecrawlActionsProvider implements ProcessingProvider {
 					.split(/\s+/)
 					.filter(Boolean).length;
 
-				return {
+				const result: ProcessingResult = {
 					content: actions_description,
 					raw_contents,
 					metadata: {
@@ -231,8 +239,15 @@ export class FirecrawlActionsProvider implements ProcessingProvider {
 					},
 					source_provider: this.name,
 				};
+				record_firecrawl_credits(result, this.name, credits);
+				return result;
 			} catch (error) {
-				handle_provider_error(error, this.name, 'perform actions');
+				try {
+					handle_provider_error(error, this.name, 'perform actions');
+				} catch (typed) {
+					record_firecrawl_credits(typed, this.name, credits);
+					throw typed;
+				}
 			}
 		};
 
