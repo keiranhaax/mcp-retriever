@@ -104,7 +104,14 @@ describe('setup_handlers', () => {
 			resources.result.resources.map(
 				(resource: { name: string }) => resource.name,
 			),
-		).toEqual(['provider-status']);
+		).toEqual(['provider-status', 'usage-guide']);
+		const guide = await request('resources/read', {
+			uri: 'skill://retriever-research/SKILL.md',
+		});
+		expect(guide.result.contents[0].mimeType).toBe('text/markdown');
+		expect(guide.result.contents[0].text).toMatch(
+			/^---\nname: retriever-research\n/,
+		);
 		const read = await request('resources/read', {
 			uri: 'retriever://search/fixture/info',
 		});
@@ -133,7 +140,7 @@ describe('setup_handlers', () => {
 
 		expect(
 			resources.map((resource) => resource.definition.name),
-		).toEqual(['provider-status', 'provider-info']);
+		).toEqual(['provider-status', 'usage-guide', 'provider-info']);
 
 		const provider_status = resources.find(
 			(resource) => resource.definition.name === 'provider-status',

@@ -10,6 +10,7 @@ import {
 } from './provider_health.js';
 import { get_provider_metrics_snapshot } from './provider_metrics.js';
 import { get_spend_snapshot } from './spend_caps.js';
+import { usage_guide_markdown } from './usage_guide.generated.js';
 
 type McpErrorClass = new (code: number, message: string) => Error;
 let mcp_error: Promise<McpErrorClass> | undefined;
@@ -95,6 +96,25 @@ export const setup_handlers = (server: McpServer<GenericSchema>) => {
 				],
 			};
 		},
+	);
+
+	// Usage guide, the same text as skills/retriever-research/SKILL.md
+	server.resource(
+		{
+			name: 'usage-guide',
+			description:
+				'How to choose tools and providers, page large results, and avoid repeating paid jobs',
+			uri: 'skill://retriever-research/SKILL.md',
+		},
+		async () => ({
+			contents: [
+				{
+					uri: 'skill://retriever-research/SKILL.md',
+					mimeType: 'text/markdown',
+					text: usage_guide_markdown,
+				},
+			],
+		}),
 	);
 
 	// Provider Info Resource Template

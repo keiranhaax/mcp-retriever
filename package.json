@@ -68,6 +68,7 @@
 		"version": "changeset version && node scripts/sync-server-json.mjs",
 		"release": "pnpm run build && changeset publish",
 		"sync-server-json": "node scripts/sync-server-json.mjs",
+		"sync-skill": "node scripts/sync-skill.mjs",
 		"publish-mcp": "pnpm run sync-server-json && mcp-publisher publish"
 	},
 	"dependencies": {
