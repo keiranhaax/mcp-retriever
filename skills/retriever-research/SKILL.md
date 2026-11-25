@@ -18,7 +18,7 @@ tool's input schema is the authority on its providers and options.
   crawling and no fallback to another provider.
 - `web_search`: find pages. Brave for search operators, Exa for
   semantic or deep search, Tavily for factual results, Context.dev for
-  highlights, You.com as a fast fallback.
+  highlights, You.com as a fast fallback, SearXNG when configured.
 - `web_search_fused`: 2 or 3 named providers in parallel, merged by
   reciprocal rank fusion. Reports each provider's outcome, with its
   usage when the provider reports one, and returns partial results if
@@ -26,8 +26,9 @@ tool's input schema is the authority on its providers and options.
 - `web_read`: read 1 to 20 known URLs. Returns source text, not
   synthesis.
 - `web_extract`: provider-specific processing of known URLs, such as
-  Firecrawl scrape, summarize and actions, Exa contents and similar
-  pages, Tavily extract, Context.dev highlights or markdown.
+  Firecrawl scrape, summarize, crawl, map, extract, actions and
+  search, Exa contents and similar pages, Tavily extract, Context.dev
+  highlights or markdown.
 - `web_map`: list a site's URLs with Firecrawl without reading them.
   Read the ones you pick with `web_read`.
 - `web_crawl`: read many pages of one site with Firecrawl, up to 20,
@@ -89,13 +90,15 @@ tool's input schema is the authority on its providers and options.
 
 ## Cost and retries
 
-- `web_crawl` and `firecrawl_agent` create paid jobs. Never repeat the
-  start call to retry.
+- `web_crawl`, `firecrawl_agent`, `web_extract`
+  (`provider: firecrawl`, `mode: crawl`), and `context_web_extract`
+  (`mode: crawl_markdown`) create paid crawl or agent jobs. Never
+  repeat the start call to retry.
 - `firecrawl_agent`: check or stop a job with `action: status` or
   `action: cancel` and its `job_id`.
-- `web_crawl` waits for its own job and has no status or cancel
-  action. If it fails or times out, report the error instead of
-  starting another crawl.
+- `web_crawl` (and `web_extract` in Firecrawl `crawl` mode) waits for
+  its own job and has no status or cancel action. If it fails or times
+  out, report the error instead of starting another crawl.
 - `ai_search` with provider `tavily_research` can return a
   `request_id`. Resume it with `action: status` and that `request_id`,
   without a `query`.
