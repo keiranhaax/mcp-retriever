@@ -85,6 +85,16 @@ excluded path never excludes its whole host. For Exa, Context.dev and
 You.com, top-level `site:` and `-site:` operators move into those
 lists; Brave, Tavily and SearXNG read them from the query.
 
+## Guidance for agents
+
+The server ships its own usage guide: which tool and provider to pick,
+how to page large results, and how to avoid repeating paid jobs. Any
+client can read it as the resource
+`skill://retriever-research/SKILL.md`. Its source is
+[`skills/retriever-research/SKILL.md`](https://github.com/keiranhaax/mcp-retriever/blob/main/skills/retriever-research/SKILL.md).
+Every client also receives short server instructions that point at the
+guide, over stdio and through the HTTP guard.
+
 ## Documentation
 
 - [Configuration](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/configuration.md):
