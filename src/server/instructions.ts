@@ -1,9 +1,10 @@
 /**
- * Sent in the initialize result and server/discover, and loaded by
- * clients into every session. The full guide is the resource
- * skill://retriever-research/SKILL.md. The text is static because tmcp
- * needs it at construction, before tools register, so it says that
- * only configured tools are listed instead of naming them.
+ * Loaded by clients into every session. tmcp sends it in the
+ * initialize result, and the patched proxy copies it into its own
+ * initialize and server/discover answers. The full guide is the
+ * resource skill://retriever-research/SKILL.md. The text is static
+ * because tmcp needs it at construction, before tools register, so it
+ * says that only configured tools are listed instead of naming them.
  */
 export const server_instructions = [
 	'mcp-retriever: web search, page reading, crawling, GitHub search and cited answers across several providers. Only the tools the operator enabled and configured are listed. Use the ones present, and name the provider where a tool takes one.',
