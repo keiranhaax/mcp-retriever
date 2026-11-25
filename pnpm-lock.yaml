@@ -29,7 +29,7 @@ overrides:
 
 patchedDependencies:
   '@tmcp/transport-stdio@0.4.3': 616e49a58b11a4daa70f67e5bd97cffb36ad8dc5117a3a5c4a0ca8f8fa51347d
-  mcp-proxy@6.7.3: c5c76bd9429a83f335291a97f1fb78ed20465f28dfcb872d0e0418da55b44f5e
+  mcp-proxy@6.7.3: cfebe32512d444befdfa4f8906bf17cbb94165b0d7d5ec7e7883a21acfcf58a6
   tmcp@1.19.4: cacb5fe5995acf4f2f888ebc2ce94fb0a5b9dc4740ed0db5d52deff5009163a1
 
 importers:
@@ -44,7 +44,7 @@ importers:
         version: 0.4.3(patch_hash=616e49a58b11a4daa70f67e5bd97cffb36ad8dc5117a3a5c4a0ca8f8fa51347d)(tmcp@1.19.4(patch_hash=cacb5fe5995acf4f2f888ebc2ce94fb0a5b9dc4740ed0db5d52deff5009163a1)(typescript@6.0.2))
       mcp-proxy:
         specifier: 6.7.3
-        version: 6.7.3(patch_hash=c5c76bd9429a83f335291a97f1fb78ed20465f28dfcb872d0e0418da55b44f5e)
+        version: 6.7.3(patch_hash=cfebe32512d444befdfa4f8906bf17cbb94165b0d7d5ec7e7883a21acfcf58a6)
       octokit:
         specifier: ^5.0.5
         version: 5.0.5
@@ -3160,7 +3160,7 @@ snapshots:
 
   math-intrinsics@1.1.0: {}
 
-  mcp-proxy@6.7.3(patch_hash=c5c76bd9429a83f335291a97f1fb78ed20465f28dfcb872d0e0418da55b44f5e):
+  mcp-proxy@6.7.3(patch_hash=cfebe32512d444befdfa4f8906bf17cbb94165b0d7d5ec7e7883a21acfcf58a6):
     dependencies:
       '@modelcontextprotocol/client': 2.3.1
       '@modelcontextprotocol/server': 2.3.1

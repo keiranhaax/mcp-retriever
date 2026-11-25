@@ -1,5 +1,5 @@
 diff --git a/dist/bin/mcp-proxy.mjs b/dist/bin/mcp-proxy.mjs
-index 364006db2a5f41a58fcda6d95a83233c34e2ff94..9d5db0668953dc279789a4b58a431605bf12e6d2 100755
+index 364006db2a5f41a58fcda6d95a83233c34e2ff94..20da676e9d33501ccd2a4275df7866ca394f6d7b 100755
 --- a/dist/bin/mcp-proxy.mjs
 +++ b/dist/bin/mcp-proxy.mjs
 @@ -14,6 +14,7 @@ import { fileURLToPath } from "url";
@@ -56,7 +56,7 @@ index 364006db2a5f41a58fcda6d95a83233c34e2ff94..9d5db0668953dc279789a4b58a431605
  				this.onEvent?.({
  					error,
  					type: "error"
-@@ -5247,6 +5267,14 @@ const proxy = async () => {
+@@ -5247,12 +5267,20 @@ const proxy = async () => {
  		capabilities: {},
  		versionNegotiation: resolveVersionNegotiation(argv.upstreamProtocol)
  	});
@@ -71,6 +71,13 @@ index 364006db2a5f41a58fcda6d95a83233c34e2ff94..9d5db0668953dc279789a4b58a431605
  	await connect(client, argv.connectionTimeout);
  	const serverVersion = client.getServerVersion();
  	const serverCapabilities = client.getServerCapabilities();
+ 	console.info("starting server on port %d", argv.port);
+ 	const createServer = async () => {
+-		const server$1 = new Server(serverVersion, { capabilities: serverCapabilities });
++		const server$1 = new Server(serverVersion, { capabilities: serverCapabilities, instructions: client.getInstructions() });
+ 		await proxyServer({
+ 			client,
+ 			requestTimeout: argv.requestTimeout,
 @@ -5271,6 +5299,23 @@ const proxy = async () => {
  		keepAliveTimeout: argv.keepAliveTimeout,
  		maxBodySize: argv.maxBodySize === 0 ? false : argv.maxBodySize,
@@ -310,7 +317,7 @@ index 557f2cfe7ef3b91213efcc59af7489789ba50910..e0777c6c03eef959bae44dffad86d3c4
            error,
            type: "error",
 diff --git a/src/bin/mcp-proxy.ts b/src/bin/mcp-proxy.ts
-index 9ac84cf0a3c736dcdfea4a1b1a3f5f8cdfaa3101..622f2a5e36d3c12140a73e57ad4ce9455bc6888b 100644
+index 9ac84cf0a3c736dcdfea4a1b1a3f5f8cdfaa3101..d58c44309df3678b288abf3de26c283b1494a756 100644
 --- a/src/bin/mcp-proxy.ts
 +++ b/src/bin/mcp-proxy.ts
 @@ -278,6 +278,16 @@ const proxy = async () => {
@@ -330,7 +337,15 @@ index 9ac84cf0a3c736dcdfea4a1b1a3f5f8cdfaa3101..622f2a5e36d3c12140a73e57ad4ce945
    await connect(client, argv.connectionTimeout);
  
    const serverVersion = client.getServerVersion() as {
-@@ -314,6 +324,23 @@ const proxy = async () => {
+@@ -292,6 +302,7 @@ const proxy = async () => {
+   const createServer = async () => {
+     const server = new Server(serverVersion, {
+       capabilities: serverCapabilities,
++      instructions: client.getInstructions(),
+     });
+ 
+     await proxyServer({
+@@ -314,6 +325,23 @@ const proxy = async () => {
      keepAliveTimeout: argv.keepAliveTimeout,
      maxBodySize: argv.maxBodySize === 0 ? false : argv.maxBodySize,
      modern: argv.modern,
@@ -354,7 +369,7 @@ index 9ac84cf0a3c736dcdfea4a1b1a3f5f8cdfaa3101..622f2a5e36d3c12140a73e57ad4ce945
      // A 2026-07-28 client asks for resource updates through its listen filter,
      // not `resources/subscribe`, so this is the only place those URIs surface.
      onListenSubscriptions: (uris) =>
-@@ -363,6 +390,7 @@ const proxy = async () => {
+@@ -363,6 +391,7 @@ const proxy = async () => {
  
    return {
      close: async () => {
