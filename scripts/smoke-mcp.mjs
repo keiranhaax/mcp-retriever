@@ -207,6 +207,10 @@ try {
 	});
 	assert.equal(initialized.response.status, 200);
 	assert.equal(initialized.data.result.protocolVersion, '2025-11-25');
+	assert.match(
+		initialized.data.result.instructions ?? '',
+		/^mcp-retriever:/,
+	);
 	const legacy = (await rpc('tools/list')).data.result.tools;
 	const modern = (await rpc('tools/list', {}, true)).data.result
 		.tools;
@@ -370,10 +374,29 @@ try {
 		}
 	}
 	checks.push('structured-errors-before-network-both-protocols');
+	const discover = (await rpc('server/discover', {}, true)).data
+		.result;
+	assert.equal(discover.resultType, 'complete');
 	assert.equal(
-		(await rpc('server/discover', {}, true)).data.result.resultType,
-		'complete',
+		discover.instructions,
+		initialized.data.result.instructions,
 	);
+	assert.match(
+		discover.instructions,
+		/retriever:\/\/providers\/status\.$/,
+	);
+	for (const modernEra of [true, false]) {
+		const guide = await rpc(
+			'resources/read',
+			{ uri: 'skill://retriever-research/SKILL.md' },
+			modernEra,
+		);
+		assert.match(
+			guide.data.result.contents[0].text,
+			/^---\nname: retriever-research\n/,
+		);
+	}
+	checks.push('instructions-and-guide-through-proxy');
 	const templates = (await rpc('resources/templates/list', {}, true))
 		.data.result.resourceTemplates;
 	assert(

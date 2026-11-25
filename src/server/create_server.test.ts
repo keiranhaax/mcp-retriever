@@ -11,6 +11,7 @@ import {
 } from 'vitest';
 import { config } from '../config/env.js';
 import { create_server } from './create_server.js';
+import { server_instructions } from './instructions.js';
 
 const original_key = config.search.brave.api_key;
 let result_dir: string;
@@ -88,5 +89,20 @@ describe('advertised capabilities', () => {
 		expect(capabilities.resources).toBeDefined();
 		expect(capabilities.tools).not.toHaveProperty('listChanged');
 		expect(capabilities.resources).not.toHaveProperty('listChanged');
+	});
+
+	it('sends the server instructions on initialize', async () => {
+		const server = create_server({ name: 'audit', version: '1' });
+		const response = (await server.receive({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'initialize',
+			params: {
+				protocolVersion: '2025-11-25',
+				capabilities: {},
+				clientInfo: { name: 'instructions-audit', version: '1' },
+			},
+		})) as { result: { instructions?: string } };
+		expect(response.result.instructions).toBe(server_instructions);
 	});
 });
