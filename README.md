@@ -92,8 +92,9 @@ how to page large results, and how to avoid repeating paid jobs. Any
 client can read it as the resource
 `skill://retriever-research/SKILL.md`. Its source is
 [`skills/retriever-research/SKILL.md`](https://github.com/keiranhaax/mcp-retriever/blob/main/skills/retriever-research/SKILL.md).
-Every client also receives short server instructions that point at the
-guide, over stdio and through the HTTP guard.
+The server also sends short instructions that point at the guide: in
+its `initialize` result, over stdio and through the HTTP guard, and in
+its `server/discover` answer through the guard.
 
 ## Documentation
 

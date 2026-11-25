@@ -156,12 +156,16 @@ in the session scratchpad, not installed):
 
 Size of the port, counted in this branch:
 
-- Registration: two `server.tool` call sites in
-  `src/server/tools/define_tool.ts` (every tool goes through
-  `define_presented_tool` or `define_legacy_tool`), two resources and
-  one template in `src/server/handlers.ts`, the server in
+- Registration: seven `server.tool` call sites. Two are in
+  `src/server/tools/define_tool.ts` (`define_presented_tool` and
+  `define_legacy_tool`, which most tools use). Five modules register
+  their tools directly: `ai_search.ts`, `firecrawl_agent.ts`,
+  `result_read.ts`, `search_and_read.ts` and `web_search_fused.ts` in
+  `src/server/tools/`. Add two resources and one template in
+  `src/server/handlers.ts`, the server in
   `src/server/create_server.ts` and the stdio start in `src/index.ts`.
-  17 source files import `tmcp` or `@tmcp/*`, most only for types.
+  17 source files import `tmcp` or `@tmcp/*` statically, most only for
+  types.
 - Tests: 16 test files import `tmcp`, including the stdio, proxy and
   protocol audit tests that pin the edge.
 - The HTTP side: the SDK's `createMcpHandler` would replace
@@ -192,12 +196,22 @@ today, up to its timeout) and `ai_search` with `tavily_research`
   restart or the guard's memory watchdog (`GUARD_MAX_TREE_RSS_MB`)
   restarts the whole tree, so nothing may live only in memory.
 - **What:** task id, tool, provider, the provider's own job or request
-  id, creation and update times, status, and the result as a
-  `result_store` handle. The provider keeps the job; the task maps to
-  it, so `tasks/get` after a restart asks the provider again.
-- **How long:** `result_store` keeps results 24 hours by default
-  (`RETRIEVER_RESULT_TTL_MS`, at most 7 days), above the hour Claude
-  Code asks for. `ttlMs` reports the longest run plus that retention.
+  id, creation and update times, status, and, once finished, the
+  result in a file the task owns. The provider keeps the job; the task
+  maps to it, so `tasks/get` after a restart asks the provider again.
+- **How long:** a finished result must stay readable for as long as
+  `ttlMs` promises, and at least the hour Claude Code asks for. The
+  shared `result_store` cannot promise that: an operator can set
+  `RETRIEVER_RESULT_TTL_MS` below an hour, and `prune_to_fit` deletes
+  the oldest results, expired or not, when the store reaches
+  `RETRIEVER_RESULT_STORE_MAX_BYTES`. So the task keeps its result in
+  its own file beside the task record, outside the result store's
+  expiry and pruning, under a separate size cap, for at least one
+  hour. `ttlMs` reports the longest run plus that retention, and the
+  server removes the task and its result together only after `ttlMs`
+  has passed; `tasks/get` then answers `-32602`. A result over the
+  task cap fails the task with an error, so a task never points at a
+  result that is gone.
 - **Who:** results are private to the server's single trust boundary,
   as stored results are today; task ids must be unguessable, like
   result ids.
@@ -257,11 +271,12 @@ Task list for Keiran to approve or decline, in order:
    served end to end.
 2. **Spike, isolated worktree, time-boxed to one session:** a native
    SDK 2.4.x server behind the existing guard through
-   `createMcpHandler`. Port `define_tool.ts` and `handlers.ts`, attach
-   `SkillsExtension` with the embedded guide, prove `tools/list`
-   byte-equal to the discovery fixtures, and count which of the 16
-   `tmcp` test files and which edge tests must be rewritten. Output: a
-   sized migration plan, nothing deployed.
+   `createMcpHandler`. Port all seven `server.tool` call sites
+   (`define_tool.ts` and the five modules that register directly) and
+   `handlers.ts`, attach `SkillsExtension` with the embedded guide,
+   prove `tools/list` byte-equal to the discovery fixtures, and count
+   which of the 16 `tmcp` test files and which edge tests must be
+   rewritten. Output: a sized migration plan, nothing deployed.
 3. **If the spike holds:** tasks for `firecrawl_agent` first (the
    provider already keeps the job), then `ai_search` with
    `tavily_research`, then `web_crawl`, with the task file from
