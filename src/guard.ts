@@ -5,13 +5,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-	create_guard_server,
-	default_guard_config,
 	default_work_limit,
 	ensure_port_free,
 	parse_guard_integer,
-	wait_for_ready,
-} from './server/http_guard.js';
+} from './server/guard_preflight.js';
 import { proxy_environment } from './guard_env.js';
 import {
 	parse_tree_rss_limit,
@@ -167,9 +164,21 @@ process.on('exit', () => {
 	if (!child_exited) child.kill('SIGTERM');
 });
 
+// The HTTP edge is loaded only now: node:http alone takes about 35 ms
+// to load and nothing needs it before the proxy is up, so its load
+// overlaps the proxy's own start-up instead of delaying the spawn.
 // Ready means the proxy answers /ready, which pings the stdio server.
-wait_for_ready(upstream_host, upstream_port, '/ready', 15_000)
-	.then(() => {
+import('./server/http_guard.js')
+	.then(async (edge) => {
+		await edge.wait_for_ready(
+			upstream_host,
+			upstream_port,
+			'/ready',
+			15_000,
+		);
+		return edge;
+	})
+	.then(({ create_guard_server, default_guard_config }) => {
 		const server = create_guard_server(
 			default_guard_config({
 				upstream_host,

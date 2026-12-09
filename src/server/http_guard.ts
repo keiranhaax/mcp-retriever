@@ -6,7 +6,6 @@ import {
 	type Server,
 	type ServerResponse,
 } from 'node:http';
-import { createServer as create_tcp_server } from 'node:net';
 
 /**
  * Narrow HTTP security boundary that sits in front of mcp-proxy.
@@ -81,65 +80,11 @@ export const default_guard_config = (
 	...overrides,
 });
 
-/** Positive, finite integer settings; unlike ports, byte counts may exceed 65535. */
-export const parse_guard_integer = (
-	raw: string | undefined,
-	fallback: number,
-	name: string,
-	maximum = Number.MAX_SAFE_INTEGER,
-): number => {
-	if (raw === undefined) return fallback;
-	const value = Number(raw);
-	if (
-		!/^\d+$/.test(raw) ||
-		!Number.isSafeInteger(value) ||
-		value < 1 ||
-		value > maximum
-	) {
-		throw new Error(
-			`guard: ${name} must be a positive integer no greater than ${maximum}`,
-		);
-	}
-	return value;
-};
-
-/**
- * Default size of the guard's work lane: the number of requests the
- * stdio server admits (RETRIEVER_MAX_INFLIGHT, default 16, at most
- * 256). Above it, extra requests would pass the guard only to be
- * refused downstream with a JSON-RPC "Server busy" error instead of a
- * 429 with Retry-After.
- */
-export const default_work_limit = (
-	env: Record<string, string | undefined>,
-): number =>
-	parse_guard_integer(
-		env.RETRIEVER_MAX_INFLIGHT,
-		16,
-		'RETRIEVER_MAX_INFLIGHT',
-		256,
-	);
-
-/** Fails when something already listens on host:port. */
-export const ensure_port_free = (
-	host: string,
-	port: number,
-): Promise<void> =>
-	new Promise((resolve, reject) => {
-		const probe = create_tcp_server();
-		probe.once('error', (error: NodeJS.ErrnoException) =>
-			reject(
-				error.code === 'EADDRINUSE'
-					? new Error(
-							`upstream port ${host}:${port} is already in use; stop the process holding it (an orphaned mcp-proxy?) or set GUARD_UPSTREAM_PORT`,
-						)
-					: error,
-			),
-		);
-		probe.listen({ host, port, exclusive: true }, () =>
-			probe.close(() => resolve()),
-		);
-	});
+export {
+	default_work_limit,
+	ensure_port_free,
+	parse_guard_integer,
+} from './guard_preflight.js';
 
 const probe_status = (
 	host: string,
@@ -162,6 +107,15 @@ const probe_status = (
 	});
 
 /**
+ * Pause between readiness probes. The proxy listens and answers 200
+ * in the same instant, about 700 ms after the spawn, so the guard
+ * becomes ready up to one pause later: a 100 ms pause cost 50 ms on
+ * average. A refused connection is cheap, and a proxy that is up
+ * answers at once, so a short pause adds almost no load.
+ */
+const READY_PROBE_PAUSE_MS = 20;
+
+/**
  * Polls the proxy's readiness route until it answers 200. A bare TCP
  * accept is not enough: a foreign or stuck listener accepts too.
  */
@@ -182,7 +136,9 @@ export const wait_for_ready = async (
 			Math.min(1_000, remaining),
 		);
 		if (status === 200) return;
-		await new Promise((resolve) => setTimeout(resolve, 100));
+		await new Promise((resolve) =>
+			setTimeout(resolve, READY_PROBE_PAUSE_MS),
+		);
 	}
 	throw new Error(`upstream did not become ready in time (${path})`);
 };

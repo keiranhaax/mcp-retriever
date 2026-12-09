@@ -9,6 +9,7 @@ import {
 import { merge_response_metadata } from './response_metadata.js';
 import { ProcessingResult, ProviderError } from './types.js';
 import { is_valid_url } from './validation.js';
+import { count_words } from './word_count.js';
 
 /**
  * Opt-in recovery for pages a provider reports gone. The only host this
@@ -262,9 +263,6 @@ type ArchivedItem = Item & { archived: ArchivedMarker };
 
 const unique = (items: string[]) => [...new Set(items)];
 
-const word_count = (text: string) =>
-	text.split(/\s+/).filter(Boolean).length;
-
 /** Adds the summary and keeps the provider usage of `parts`. */
 const annotate = (
 	result: ProcessingResult,
@@ -476,7 +474,7 @@ export const with_archive_fallback = async (
 				...rest,
 				urls_processed: urls.length,
 				successful_extractions: items.length,
-				word_count: word_count(content),
+				word_count: count_words(content),
 				...(failed_urls.length ? { failed_urls } : {}),
 				...(archived_documents.length
 					? { documents: archived_documents }
@@ -540,7 +538,7 @@ export const with_archive_fallback = async (
 		raw_contents,
 		metadata: {
 			...live_metadata,
-			word_count: word_count(content),
+			word_count: count_words(content),
 			...(failed_urls.length ? { failed_urls } : {}),
 			successful_extractions: raw_contents.length,
 			...(documents.length ? { documents } : {}),

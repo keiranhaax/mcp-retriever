@@ -150,21 +150,47 @@ export interface ResultChunk extends StoredResult {
 	next_byte_offset?: number;
 }
 
-export const cleanup_expired_results = (now = Date.now()): number => {
-	const result_dir = ensure_result_dir();
+interface StoredFile {
+	path: string;
+	size: number;
+	mtime_ms: number;
+}
+
+// One pass over the result directory: stat each result file once and,
+// when `now` is given, delete the ones past the TTL. Returns the files
+// that remain, in directory order, and how many were deleted.
+//
+// Nothing is kept between calls on purpose. Other server processes share
+// this directory and add or delete files at any time, and a file's mtime
+// is what expiry and eviction read: anyone may change it (touch, an
+// operator, a test aging a file). A cached size or mtime could therefore
+// go stale without any signal, so every call stats every file once.
+const scan_results = (result_dir: string, now?: number) => {
 	const ttl_ms = get_result_ttl_ms();
+	const live: StoredFile[] = [];
 	let removed = 0;
+	// join(result_dir, name) for every name, with the directory part
+	// normalized once. A result file name is a plain base name, so
+	// normalizing it again changes nothing.
+	const prefix = join(result_dir, 'x').slice(0, -1);
 
 	for (const entry of readdirSync(result_dir, {
 		withFileTypes: true,
 	})) {
 		if (!entry.isFile() || !is_result_file(entry.name)) continue;
-		const path = join(result_dir, entry.name);
+		const path = prefix + entry.name;
 		try {
-			if (now - statSync(path).mtimeMs > ttl_ms) {
+			const stats = statSync(path);
+			if (now !== undefined && now - stats.mtimeMs > ttl_ms) {
 				unlinkSync(path);
 				forget_result(path);
 				removed++;
+			} else {
+				live.push({
+					path,
+					size: stats.size,
+					mtime_ms: stats.mtimeMs,
+				});
 			}
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
@@ -172,27 +198,20 @@ export const cleanup_expired_results = (now = Date.now()): number => {
 		}
 	}
 
-	return removed;
+	return { live, removed };
 };
 
-const prune_to_fit = (result_dir: string, required_bytes: number) => {
-	const max_store_bytes = get_max_store_bytes();
-	if (required_bytes > max_store_bytes) {
-		throw storage_error(
-			`Result exceeds the configured ${max_store_bytes}-byte total storage quota`,
-		);
-	}
+export const cleanup_expired_results = (now = Date.now()): number =>
+	scan_results(ensure_result_dir(), now).removed;
 
-	const files = readdirSync(result_dir, { withFileTypes: true })
-		.filter((entry) => entry.isFile() && is_result_file(entry.name))
-		.map((entry) => {
-			const path = join(result_dir, entry.name);
-			const stats = statSync(path);
-			return { path, size: stats.size, mtime_ms: stats.mtimeMs };
-		})
-		.sort((left, right) => left.mtime_ms - right.mtime_ms);
-
+const prune_to_fit = (
+	files: StoredFile[],
+	required_bytes: number,
+	max_store_bytes: number,
+) => {
 	let total_bytes = files.reduce((sum, file) => sum + file.size, 0);
+	if (total_bytes + required_bytes <= max_store_bytes) return;
+	files.sort((left, right) => left.mtime_ms - right.mtime_ms);
 	for (const file of files) {
 		if (total_bytes + required_bytes <= max_store_bytes) break;
 		try {
@@ -207,8 +226,8 @@ const prune_to_fit = (result_dir: string, required_bytes: number) => {
 };
 
 export const store_result = (content: string): StoredResult => {
-	cleanup_expired_results();
 	const result_dir = ensure_result_dir();
+	let { live } = scan_results(result_dir, Date.now());
 	const content_bytes = Buffer.byteLength(content, 'utf8');
 	const max_result_bytes = get_max_result_bytes();
 	if (content_bytes > MAX_LOGICAL_BYTES) {
@@ -216,24 +235,42 @@ export const store_result = (content: string): StoredResult => {
 			`Result exceeds the ${MAX_LOGICAL_BYTES}-byte logical limit`,
 		);
 	}
-	let bytes = Buffer.from(content, 'utf8');
+	let compressed: Buffer | undefined;
+	let stored_bytes = content_bytes;
 	let extension = 'txt';
 	if (content_bytes > get_result_storage_limit()) {
 		const header = Buffer.alloc(8);
 		COMPRESSED_MAGIC.copy(header);
 		header.writeUInt32LE(content_bytes, 4);
-		bytes = Buffer.concat([header, gzipSync(bytes, { level: 1 })]);
+		compressed = Buffer.concat([
+			header,
+			gzipSync(Buffer.from(content, 'utf8'), { level: 1 }),
+		]);
+		stored_bytes = compressed.length;
 		extension = 'omr';
 	}
-	if (bytes.length > max_result_bytes) {
+	if (stored_bytes > max_result_bytes) {
 		throw storage_error(
 			`Result exceeds the configured ${max_result_bytes}-byte storage limit`,
 		);
 	}
-	prune_to_fit(result_dir, bytes.length);
+	const max_store_bytes = get_max_store_bytes();
+	if (stored_bytes > max_store_bytes) {
+		throw storage_error(
+			`Result exceeds the configured ${max_store_bytes}-byte total storage quota`,
+		);
+	}
+	// Nothing slow runs between the listing at the top and this point,
+	// except compression. That can take long enough for another process
+	// to add files, so list again before evicting, as the old code did.
+	if (compressed) live = scan_results(result_dir).live;
+	prune_to_fit(live, stored_bytes, max_store_bytes);
 	const result_id = randomUUID();
 	const path = join(result_dir, `${result_id}.${extension}`);
-	writeFileSync(path, bytes, {
+	// A string with an explicit utf8 encoding takes Node's single-call
+	// write and lands the same bytes as Buffer.from(content, 'utf8').
+	writeFileSync(path, compressed ?? content, {
+		encoding: 'utf8',
 		flag: 'wx',
 		mode: 0o600,
 	});

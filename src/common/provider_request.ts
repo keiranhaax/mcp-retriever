@@ -34,8 +34,7 @@ export const plain_input_error = (
 ) => new ProviderError(ErrorType.INVALID_INPUT, message, provider);
 
 /** Whitespace-separated words, the count providers report. */
-export const count_words = (text: string) =>
-	text.split(/\s+/).filter(Boolean).length;
+export { count_words } from './word_count.js';
 
 /**
  * One JSON request to a provider with the policy every simple provider

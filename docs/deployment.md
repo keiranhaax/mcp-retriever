@@ -163,6 +163,12 @@ from older source reports its own version even after `package.json`
 changes; `-dirty` marks a build from modified tracked files, and the
 commit is `unknown` without Git (for example in the Docker build).
 
+`vp pack` splits the guard into `dist/guard.js` and chunks whose names
+carry a content hash (the guard loads its HTTP code after it has
+spawned the proxy), so replace `dist/` as a whole: a `guard.js` copied
+alone from another build stops at start-up with
+`guard: Cannot find module ...`.
+
 The launcher takes the GitHub token (`GH_TOKEN`, else `GITHUB_TOKEN`,
 else `GITHUB_API_KEY`) from `/home/ubuntu/copilot-api/.env`, or from
 the file `RETRIEVER_GITHUB_ENV_FILE` names, and no other variable from

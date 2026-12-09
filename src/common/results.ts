@@ -3,6 +3,7 @@ import {
 	store_result,
 } from './result_store.js';
 import { ErrorType, ProviderError } from './types.js';
+import { count_words } from './word_count.js';
 import { create_error_response, retention_error } from './errors.js';
 import { get_job_failure, set_job_failure } from './job_state.js';
 import {
@@ -13,6 +14,9 @@ import {
 const CHARS_PER_TOKEN = 4;
 const MAX_SAFE_TOKENS = 20000;
 const MAX_SAFE_BYTES = MAX_SAFE_TOKENS * CHARS_PER_TOKEN;
+const MAX_SECTION_BYTES = 4000;
+const MAX_TITLE_BYTES = 256;
+const RULE = '='.repeat(80);
 
 export interface Section {
 	title: string;
@@ -59,29 +63,54 @@ export const canonical_result = (result: unknown): unknown => {
 	return result;
 };
 
+const LONE_SURROGATE = /[\u{D800}-\u{DFFF}]/u;
+
 const byte_prefix = (value: string, max_bytes: number): string => {
+	// A UTF-16 unit takes at most 3 bytes, so a short string is returned
+	// as it is unless it holds a lone surrogate: the copy below changes
+	// nothing else, and a longer string is cut only past max_bytes.
+	if (value.length * 3 <= max_bytes && !LONE_SURROGATE.test(value))
+		return value;
 	const bytes = Buffer.from(value);
 	let end = Math.min(bytes.length, max_bytes);
 	while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
 	return bytes.toString('utf8', 0, end);
 };
 
-const format_as_text = (
+const section_cost = (section: Section): number =>
+	Buffer.byteLength(JSON.stringify(section, null, 2)) + 32;
+// No entry costs less than an empty title on line 1.
+const MIN_SECTION_COST = section_cost({ title: '', line: 1 });
+
+// Where the title starts when the line at start opens with one to
+// three '#' and a space, else -1.
+const heading_title_start = (text: string, start: number): number => {
+	let end = start;
+	while (end - start < 3 && text.charCodeAt(end) === 35) end++;
+	return end > start && text.charCodeAt(end) === 32 ? end + 1 : -1;
+};
+
+export const format_as_text = (
 	result: Record<string, unknown>,
 	json: string,
 ): FormatResult => {
-	const lines: string[] = [];
+	const pieces: string[] = [];
 	const sections: Section[] = [];
 	let current_line = 1;
 	let section_bytes = 0;
 	let sections_truncated = false;
 	const add_section = (title: string) => {
-		const bounded_title = byte_prefix(title, 256);
+		// Once even the cheapest entry would not fit, every later one is
+		// dropped the same way, so its cost need not be worked out.
+		if (section_bytes + MIN_SECTION_COST > MAX_SECTION_BYTES) {
+			sections_truncated = true;
+			return;
+		}
+		const bounded_title = byte_prefix(title, MAX_TITLE_BYTES);
 		if (bounded_title !== title) sections_truncated = true;
 		const section = { title: bounded_title, line: current_line };
-		const bytes =
-			Buffer.byteLength(JSON.stringify(section, null, 2)) + 32;
-		if (section_bytes + bytes > 4000) {
+		const bytes = section_cost(section);
+		if (section_bytes + bytes > MAX_SECTION_BYTES) {
 			sections_truncated = true;
 			return;
 		}
@@ -93,12 +122,30 @@ const format_as_text = (
 		if (line.startsWith('URL: ')) add_section(line);
 		else if (/^#{1,3} /.test(line))
 			add_section(line.slice(line.indexOf(' ') + 1));
-		lines.push(line);
+		pieces.push(line);
 		current_line++;
 	};
 
+	// Adds content as the lines it holds, the way add_line would for
+	// each, but keeps it whole in the text and looks closely only at a
+	// line that can open a section.
 	const add_content = (content: string) => {
-		for (const line of content.split('\n')) add_line(line);
+		for (let start = 0; ; ) {
+			const newline = content.indexOf('\n', start);
+			const stop = newline < 0 ? content.length : newline;
+			const first = content.charCodeAt(start);
+			if (first === 85 && content.startsWith('URL: ', start))
+				add_section(content.slice(start, stop));
+			else if (first === 35) {
+				const title_start = heading_title_start(content, start);
+				if (title_start >= 0)
+					add_section(content.slice(title_start, stop));
+			}
+			current_line++;
+			if (newline < 0) break;
+			start = newline + 1;
+		}
+		pieces.push(content);
 	};
 
 	const raw_contents = result.raw_contents as
@@ -110,9 +157,9 @@ const format_as_text = (
 	// the canonical JSON only.
 	if (raw_contents?.length) {
 		for (const item of raw_contents) {
-			add_line('='.repeat(80));
+			add_line(RULE);
 			add_line(`URL: ${item.url}`);
-			add_line('='.repeat(80));
+			add_line(RULE);
 			if (item.content) {
 				add_content(item.content);
 			}
@@ -123,10 +170,10 @@ const format_as_text = (
 
 	if (result.metadata) {
 		add_line('');
-		add_line('='.repeat(80));
+		add_line(RULE);
 		add_section('METADATA');
 		add_line('METADATA');
-		add_line('='.repeat(80));
+		add_line(RULE);
 		add_content(JSON.stringify(result.metadata, null, 2));
 	}
 
@@ -138,11 +185,34 @@ const format_as_text = (
 	add_content(json);
 
 	return {
-		text: lines.join('\n'),
+		text: pieces.join('\n'),
 		sections,
 		sections_truncated,
 		total_lines: current_line - 1,
 	};
+};
+
+// The MCP text block that carries json: {"content":[{"type":"text",
+// "text":"<json, escaped>"}]}. The bytes around the escaped text.
+const TEXT_BLOCK_BYTES = Buffer.byteLength(
+	JSON.stringify({ content: [{ type: 'text', text: '' }] }),
+);
+
+// Whether json fits MAX_SAFE_BYTES as the text of an MCP text block.
+// Escaping never shrinks a string and every UTF-16 unit takes at least
+// one UTF-8 byte, so a long json cannot fit; a unit takes at most six
+// (a \u00XX escape), so a short one always does. Only the sizes between
+// are measured, by building the block.
+export const fits_text_block = (json: string): boolean => {
+	if (json.length + TEXT_BLOCK_BYTES > MAX_SAFE_BYTES) return false;
+	if (json.length * 6 + TEXT_BLOCK_BYTES <= MAX_SAFE_BYTES)
+		return true;
+	return (
+		Buffer.byteLength(
+			JSON.stringify({ content: [{ type: 'text', text: json }] }),
+			'utf8',
+		) <= MAX_SAFE_BYTES
+	);
 };
 
 /**
@@ -160,15 +230,7 @@ export const handle_large_result = <T>(
 	const char_count = json.length;
 
 	// MCP carries this JSON as text inside another JSON envelope.
-	const payload = JSON.stringify({
-		content: [{ type: 'text', text: json }],
-	});
-	if (
-		!options.force_storage &&
-		Buffer.byteLength(payload, 'utf8') <= MAX_SAFE_BYTES
-	) {
-		return result;
-	}
+	if (!options.force_storage && fits_text_block(json)) return result;
 
 	// Do not construct a second, optional view for already-oversized JSON.
 	// Compression stores the exact canonical JSON, not a lossy projection.
@@ -396,9 +458,7 @@ export const aggregate_url_results = (
 		.map((result) => result.content)
 		.join('\n\n');
 
-	const word_count = combined_content
-		.split(/\s+/)
-		.filter(Boolean).length;
+	const word_count = count_words(combined_content);
 
 	const title = successful_results[0]?.metadata?.title;
 
