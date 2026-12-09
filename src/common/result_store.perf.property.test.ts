@@ -32,22 +32,24 @@ import { ErrorType, ProviderError } from './types.js';
 
 // Differential test for the single-pass scan in result_store.ts.
 //
-// store_result used to list the result directory twice (expiry, then
-// eviction) and statSync every file both times. It now lists once and
-// reuses that listing. The functions below are the old ones, kept as
-// the oracle; the new module is driven through the same operations on a
-// second directory and the two directories must stay identical.
+// store_result lists the result directory twice, once to delete
+// expired files and again right before evicting, and the scan, the
+// eviction and the write were rewritten for speed. The functions below
+// are the old ones, kept as the oracle; the new module is driven through
+// the same operations on a second directory and the two directories
+// must stay identical.
 //
 // Two server processes share each directory. They are two separate
 // instances of the module (vi.resetModules), so state kept inside the
 // module between calls would show up as a difference. A third party
 // adds, deletes and touches files between calls, the clock moves so
-// files expire between calls, and sometimes a file is added while a
-// result is being compressed, the one slow step of a write.
+// files expire between calls, and sometimes a file is added during a
+// write: right after its first listing, or while it compresses.
 
 const hooks = vi.hoisted(() => ({
 	ids: [] as string[],
 	during_compression: undefined as (() => void) | undefined,
+	after_listing: undefined as (() => void) | undefined,
 }));
 
 // A fixed id per write, so both directories get identical file names
@@ -69,9 +71,22 @@ vi.mock('node:zlib', async (original) => {
 		},
 	};
 });
-vi.mock('node:fs', async (original) => ({
-	...(await original<typeof import('node:fs')>()),
-}));
+// after_listing runs once, right after the next directory listing.
+vi.mock('node:fs', async (original) => {
+	const actual = await original<typeof import('node:fs')>();
+	return {
+		...actual,
+		readdirSync: ((
+			...args: Parameters<typeof actual.readdirSync>
+		) => {
+			const entries = actual.readdirSync(...args);
+			const hook = hooks.after_listing;
+			hooks.after_listing = undefined;
+			hook?.();
+			return entries;
+		}) as typeof actual.readdirSync,
+	};
+});
 
 type ResultStore = typeof import('./result_store.js');
 
@@ -251,6 +266,7 @@ afterEach(() => {
 	vi.useRealTimers();
 	hooks.ids = [];
 	hooks.during_compression = undefined;
+	hooks.after_listing = undefined;
 	for (const name of settings) {
 		const value = saved.get(name);
 		if (value === undefined) delete process.env[name];
@@ -274,7 +290,11 @@ type Op =
 			kind: 'store';
 			process: number;
 			text: string;
-			race?: { size: number; age: number };
+			race?: {
+				size: number;
+				age: number;
+				at: 'listing' | 'compression';
+			};
 	  }
 	| { kind: 'cleanup'; process: number; ahead: number }
 	| { kind: 'advance'; step: number }
@@ -337,6 +357,10 @@ const op_arb: fc.Arbitrary<Op> = fc.oneof(
 				fc.record({
 					size: fc.integer({ min: 1, max: 200 }),
 					age: span,
+					at: fc.constantFrom(
+						'listing' as const,
+						'compression' as const,
+					),
 				}),
 				{ nil: undefined, freq: 4 },
 			),
@@ -447,6 +471,7 @@ const coverage = {
 	expired_removed: 0,
 	evicted: 0,
 	raced: 0,
+	raced_after_listing: 0,
 };
 
 const run_scenario = (config: Config, ops: Op[]) => {
@@ -510,9 +535,11 @@ const run_scenario = (config: Config, ops: Op[]) => {
 					store: (text: string) => unknown,
 				) => {
 					hooks.ids = [id];
-					hooks.during_compression = op.race
+					const race = op.race
 						? () => {
 								coverage.raced++;
+								if (op.race!.at === 'listing')
+									coverage.raced_after_listing++;
 								add_file(
 									dir,
 									race_name,
@@ -521,11 +548,14 @@ const run_scenario = (config: Config, ops: Op[]) => {
 								);
 							}
 						: undefined;
+					if (op.race?.at === 'listing') hooks.after_listing = race;
+					else hooks.during_compression = race;
 					try {
 						return attempt(() => in_dir(dir, () => store(op.text)));
 					} finally {
 						hooks.ids = [];
 						hooks.during_compression = undefined;
+						hooks.after_listing = undefined;
 					}
 				};
 				const expected = run(old_dir, old_store_result);
@@ -637,7 +667,7 @@ const run_scenario = (config: Config, ops: Op[]) => {
 	}
 };
 
-describe('single-pass scan against the two-pass original', () => {
+describe('result store scan against the step 4 original', () => {
 	it('keeps two processes and a third party on one directory identical', () => {
 		expect(processes[0]).not.toBe(processes[1]);
 		fc.assert(
@@ -655,9 +685,10 @@ describe('single-pass scan against the two-pass original', () => {
 		expect(coverage.expired_removed).toBeGreaterThan(0);
 		expect(coverage.evicted).toBeGreaterThan(0);
 		expect(coverage.raced).toBeGreaterThan(0);
+		expect(coverage.raced_after_listing).toBeGreaterThan(0);
 	}, 120_000);
 
-	it('lists the directory and stats each result file once per write', () => {
+	it('lists the directory twice per write and stats each result file once per listing', () => {
 		const dir = join(work_dir, 'once');
 		mkdirSync(dir, { mode: 0o700 });
 		process.env.RETRIEVER_RESULT_DIR = dir;
@@ -671,9 +702,11 @@ describe('single-pass scan against the two-pass original', () => {
 		const stat = vi.spyOn(fs, 'statSync');
 		try {
 			processes[0].store_result('new');
-			expect(list).toHaveBeenCalledTimes(1);
-			// Each existing file once, then the file just written.
-			expect(stat).toHaveBeenCalledTimes(files + 1);
+			// Once before expiry, once right before eviction.
+			expect(list).toHaveBeenCalledTimes(2);
+			// Each existing file once per listing, then the file just
+			// written.
+			expect(stat).toHaveBeenCalledTimes(2 * files + 1);
 		} finally {
 			list.mockRestore();
 			stat.mockRestore();

@@ -227,7 +227,7 @@ const prune_to_fit = (
 
 export const store_result = (content: string): StoredResult => {
 	const result_dir = ensure_result_dir();
-	let { live } = scan_results(result_dir, Date.now());
+	scan_results(result_dir, Date.now());
 	const content_bytes = Buffer.byteLength(content, 'utf8');
 	const max_result_bytes = get_max_result_bytes();
 	if (content_bytes > MAX_LOGICAL_BYTES) {
@@ -260,11 +260,13 @@ export const store_result = (content: string): StoredResult => {
 			`Result exceeds the configured ${max_store_bytes}-byte total storage quota`,
 		);
 	}
-	// Nothing slow runs between the listing at the top and this point,
-	// except compression. That can take long enough for another process
-	// to add files, so list again before evicting, as the old code did.
-	if (compressed) live = scan_results(result_dir).live;
-	prune_to_fit(live, stored_bytes, max_store_bytes);
+	// Another process may have added files since the listing at the top,
+	// so list again right before evicting, as the old code did.
+	prune_to_fit(
+		scan_results(result_dir).live,
+		stored_bytes,
+		max_store_bytes,
+	);
 	const result_id = randomUUID();
 	const path = join(result_dir, `${result_id}.${extension}`);
 	// A string with an explicit utf8 encoding takes Node's single-call
