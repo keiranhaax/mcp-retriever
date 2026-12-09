@@ -3,7 +3,10 @@ import {
 	handle_provider_error,
 	input_error,
 } from '../../../common/errors.js';
-import { provider_json_request } from '../../../common/provider_request.js';
+import {
+	provider_json_request,
+	terminal_error,
+} from '../../../common/provider_request.js';
 import {
 	aggregate_url_results,
 	type ProcessedUrlResult,
@@ -186,11 +189,10 @@ export class ContextHighlightsProvider implements ProcessingProvider {
 			// Every page was read and none held any markdown: the read
 			// worked and found nothing, which no retry changes.
 			if (results.every((item) => item.metadata?.no_content === true))
-				throw new ProviderError(
-					ErrorType.PROVIDER_ERROR,
+				throw terminal_error(
 					'No content extracted from URL',
 					this.name,
-					{ retryable: false, cause: 'no_content' },
+					{ cause: 'no_content' },
 				);
 
 			const result = aggregate_url_results(
@@ -341,7 +343,3 @@ export class ContextHighlightsProvider implements ProcessingProvider {
 		};
 	}
 }
-
-export const __private__ = {
-	build_scrape_body,
-};

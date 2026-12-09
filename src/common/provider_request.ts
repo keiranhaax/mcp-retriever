@@ -8,6 +8,34 @@ import {
 import { parse_provider_response } from './provider_response.js';
 import { mark_response_cached } from './response_metadata.js';
 import { retry_with_backoff } from './retry.js';
+import { ErrorType, ProviderError } from './types.js';
+
+/**
+ * The answer was understood and no retry changes it: an empty result, a
+ * job that failed, a response that broke the contract.
+ */
+export const terminal_error = (
+	message: string,
+	provider: string,
+	details: Record<string, unknown> = {},
+) =>
+	new ProviderError(ErrorType.PROVIDER_ERROR, message, provider, {
+		retryable: false,
+		...details,
+	});
+
+/**
+ * A rejected argument. Unlike `input_error` it carries no details, so
+ * the message is not marked public.
+ */
+export const plain_input_error = (
+	message: string,
+	provider: string,
+) => new ProviderError(ErrorType.INVALID_INPUT, message, provider);
+
+/** Whitespace-separated words, the count providers report. */
+export const count_words = (text: string) =>
+	text.split(/\s+/).filter(Boolean).length;
 
 /**
  * One JSON request to a provider with the policy every simple provider

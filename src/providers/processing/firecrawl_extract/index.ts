@@ -1,4 +1,8 @@
 import * as v from 'valibot';
+import {
+	count_words,
+	terminal_error,
+} from '../../../common/provider_request.js';
 import { handle_provider_error } from '../../../common/errors.js';
 import {
 	firecrawl_credits,
@@ -7,19 +11,15 @@ import {
 	make_firecrawl_request,
 	poll_firecrawl_job,
 	record_firecrawl_credits,
+	single_firecrawl_url,
 	validate_firecrawl_response,
 } from '../../../common/firecrawl_utils.js';
 import { retry_with_backoff } from '../../../common/retry.js';
 import {
-	ErrorType,
 	ProcessingProvider,
 	ProcessingResult,
-	ProviderError,
 } from '../../../common/types.js';
-import {
-	validate_api_key,
-	validate_processing_urls,
-} from '../../../common/validation.js';
+import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
 import {
 	get_request_signal,
@@ -53,11 +53,10 @@ const extract_timeout_error = (
 	provider_name: string,
 	job_id: string,
 ) =>
-	new ProviderError(
-		ErrorType.PROVIDER_ERROR,
+	terminal_error(
 		'Extraction did not finish in time; the job may still finish at the provider but cannot be resumed through this tool',
 		provider_name,
-		{ retryable: false, cause: 'timeout', public: true, job_id },
+		{ cause: 'timeout', public: true, job_id },
 	);
 
 export class FirecrawlExtractProvider implements ProcessingProvider {
@@ -74,15 +73,7 @@ export class FirecrawlExtractProvider implements ProcessingProvider {
 		const query =
 			typeof options?.query === 'string' ? options.query.trim() : '';
 		// Extract works with a single URL at a time
-		const urls = validate_processing_urls(url, this.name);
-		if (urls.length !== 1) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
-				'This mode requires exactly one URL',
-				this.name,
-			);
-		}
-		const extract_url = urls[0];
+		const extract_url = single_firecrawl_url(url, this.name);
 
 		const extract_request = async () => {
 			const api_key = validate_api_key(
@@ -166,11 +157,10 @@ export class FirecrawlExtractProvider implements ProcessingProvider {
 
 				// Verify we have data
 				if (status_data.data === undefined) {
-					throw new ProviderError(
-						ErrorType.PROVIDER_ERROR,
+					throw terminal_error(
 						'No data extracted from URL',
 						this.name,
-						{ retryable: false, cause: 'no_content', job_id },
+						{ cause: 'no_content', job_id },
 					);
 				}
 
@@ -193,9 +183,7 @@ export class FirecrawlExtractProvider implements ProcessingProvider {
 						: `Extracted Data from ${extract_url}`;
 
 				// Count words in the formatted content
-				const word_count = formatted_content
-					.split(/\s+/)
-					.filter(Boolean).length;
+				const word_count = count_words(formatted_content);
 
 				const result: ProcessingResult = {
 					content: formatted_content,

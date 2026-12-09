@@ -1,4 +1,8 @@
 import * as v from 'valibot';
+import {
+	terminal_error,
+	plain_input_error,
+} from './provider_request.js';
 import { http_json } from './http.js';
 import {
 	commit_cached_response,
@@ -16,6 +20,7 @@ import {
 } from './retry.js';
 import { with_job_control_lane } from './resource_limits.js';
 import { ErrorType, ProviderError } from './types.js';
+import { validate_processing_urls } from './validation.js';
 import {
 	combine_request_signal,
 	get_request_signal,
@@ -62,6 +67,21 @@ export const validate_firecrawl_formats = (
 			{ retryable: false },
 		);
 	}
+};
+
+/** The one starting URL of a mode that works on a single target. */
+export const single_firecrawl_url = (
+	url: string | string[],
+	provider: string,
+): string => {
+	const urls = validate_processing_urls(url, provider);
+	if (urls.length !== 1) {
+		throw plain_input_error(
+			'This mode requires exactly one URL',
+			provider,
+		);
+	}
+	return urls[0];
 };
 
 /**
@@ -232,14 +252,12 @@ export const firecrawl_job_timeout_error = (
 	job_id?: string,
 	options: { budget_expired?: boolean } = {},
 ) =>
-	new ProviderError(
-		ErrorType.PROVIDER_ERROR,
+	terminal_error(
 		options.budget_expired
 			? 'Operation timed out'
 			: 'Job timed out - try again later or with a smaller scope',
 		provider_name,
 		{
-			retryable: false,
 			cause: options.budget_expired ? 'timeout' : 'poll_exhausted',
 			...(job_id !== undefined ? { job_id } : {}),
 		},

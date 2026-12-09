@@ -47,15 +47,11 @@ export class LinkupProvider implements SearchProvider {
 			outputType: 'sourcedAnswer',
 		};
 
-		if (params.include_domains && params.include_domains.length > 0) {
+		if (params.include_domains?.length)
 			request_body.includeDomains = params.include_domains;
-		}
-		if (params.exclude_domains && params.exclude_domains.length > 0) {
+		if (params.exclude_domains?.length)
 			request_body.excludeDomains = params.exclude_domains;
-		}
-		if (params.limit) {
-			request_body.maxResults = params.limit;
-		}
+		if (params.limit) request_body.maxResults = params.limit;
 
 		return provider_json_request(
 			this.name,
@@ -89,22 +85,16 @@ export class LinkupProvider implements SearchProvider {
 					},
 				];
 
-				if (data.sources && data.sources.length > 0) {
-					const source_results = data.sources.map(
-						(source, index) => ({
-							title: source.name ?? source.url,
-							url: source.url,
-							snippet: source.snippet || 'Source reference',
-							score: 0.9 - index * 0.01,
-							source_provider: this.name,
-							metadata: {
-								type: 'source',
-								favicon: source.favicon,
-							},
-						}),
-					);
-					results.push(...source_results);
-				}
+				results.push(
+					...(data.sources ?? []).map((source, index) => ({
+						title: source.name ?? source.url,
+						url: source.url,
+						snippet: source.snippet || 'Source reference',
+						score: 0.9 - index * 0.01,
+						source_provider: this.name,
+						metadata: { type: 'source', favicon: source.favicon },
+					})),
+				);
 
 				return results;
 			},

@@ -5,8 +5,15 @@ import { input_error } from '../../common/errors.js';
 import { is_api_key_valid } from '../../common/validation.js';
 import { config } from '../../config/env.js';
 import { GitHubSearchProvider } from '../../providers/search/github/index.js';
-import { define_legacy_tool } from './define_tool.js';
+import {
+	define_legacy_tool,
+	read_only_annotations,
+} from './define_tool.js';
 import { tool_descriptions } from './descriptions.js';
+import {
+	optional_described,
+	optional_integer,
+} from './tool_inputs.js';
 
 let provider: GitHubSearchProvider | undefined;
 
@@ -30,12 +37,7 @@ export const register_github_search = (
 		{
 			name: 'github_search',
 			description: tool_descriptions.github_search,
-			annotations: {
-				readOnlyHint: true,
-				destructiveHint: false,
-				idempotentHint: true,
-				openWorldHint: true,
-			},
+			annotations: read_only_annotations,
 			category: 'search',
 			provider: 'github',
 			schema: v.object({
@@ -46,26 +48,18 @@ export const register_github_search = (
 					v.maxLength(4096),
 					v.description('Search query'),
 				),
-				search_type: v.optional(
-					v.pipe(
-						v.picklist(['code', 'repositories', 'users']),
-						v.description('What to search for (default: code)'),
-					),
+				search_type: optional_described(
+					v.picklist(['code', 'repositories', 'users']),
+					'What to search for (default: code)',
 				),
-				limit: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(100),
-						v.description('Maximum number of results (default: 10)'),
-					),
+				limit: optional_integer(
+					1,
+					100,
+					'Maximum number of results (default: 10)',
 				),
-				sort: v.optional(
-					v.pipe(
-						v.picklist(['stars', 'forks', 'updated']),
-						v.description('Sort order (repositories only)'),
-					),
+				sort: optional_described(
+					v.picklist(['stars', 'forks', 'updated']),
+					'Sort order (repositories only)',
 				),
 			}),
 		},

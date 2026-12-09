@@ -1,4 +1,7 @@
+import * as v from 'valibot';
 import { input_error } from '../../../common/errors.js';
+import { provider_json_request } from '../../../common/provider_request.js';
+import { config } from '../../../config/env.js';
 
 /**
  * Shared checks for Brave's news, image and video parameters. Brave
@@ -48,3 +51,80 @@ export const validate_brave_filters = (
 			provider,
 		);
 };
+
+/** Fields Brave returns on news, image and video results alike. */
+export const brave_result_fields = {
+	title: v.optional(v.string()),
+	url: v.pipe(
+		v.string(),
+		v.check((value) => value.trim().length > 0),
+	),
+	description: v.optional(v.string()),
+	age: v.optional(v.string()),
+	page_age: v.optional(v.string()),
+	meta_url: v.optional(
+		v.object({
+			hostname: v.optional(v.string()),
+			favicon: v.optional(v.string()),
+		}),
+	),
+	thumbnail: v.optional(v.object({ src: v.optional(v.string()) })),
+};
+
+export const validate_integer_range = (
+	name: string,
+	value: number | undefined,
+	min: number,
+	max: number,
+	provider: string,
+): void => {
+	if (
+		value !== undefined &&
+		(!Number.isInteger(value) || value < min || value > max)
+	)
+		throw input_error(
+			`${name} must be an integer between ${min} and ${max}`,
+			provider,
+		);
+};
+
+/** Copies the options that are set onto the query, in key order. */
+export const set_query_params = <Key extends string>(
+	params: URLSearchParams,
+	options: { [K in Key]?: string | number | boolean },
+	keys: Key[],
+): void => {
+	for (const key of keys) {
+		const value = options[key];
+		if (value || value === 0) params.set(key, String(value));
+	}
+};
+
+export const brave_request = <
+	TSchema extends v.GenericSchema,
+	TResult,
+>(
+	provider: string,
+	url: string,
+	request: {
+		api_key: string;
+		timeout_ms: number;
+		schema: TSchema;
+		operation: string;
+	},
+	map: (data: v.InferOutput<TSchema>) => TResult,
+): Promise<TResult> =>
+	provider_json_request(
+		provider,
+		{
+			url: `${config.search.brave.base_url}${url}`,
+			headers: {
+				Accept: 'application/json',
+				'X-Subscription-Token': request.api_key,
+			},
+			timeout_ms: request.timeout_ms,
+			schema: request.schema,
+			operation: request.operation,
+		},
+		map,
+	);

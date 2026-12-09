@@ -74,10 +74,10 @@ export class ExaAnswerProvider implements SearchProvider {
 					},
 				];
 
-				if (data.citations && data.citations.length > 0) {
-					const limit = params.limit ?? data.citations.length;
-					const citation_results = data.citations
-						.slice(0, limit)
+				const citations = data.citations ?? [];
+				results.push(
+					...citations
+						.slice(0, params.limit ?? citations.length)
 						.map((citation, index) => ({
 							title: citation.title ?? citation.url,
 							url: citation.url,
@@ -89,9 +89,8 @@ export class ExaAnswerProvider implements SearchProvider {
 								publishedDate: citation.publishedDate,
 								type: 'citation',
 							},
-						}));
-					results.push(...citation_results);
-				}
+						})),
+				);
 
 				set_response_metadata(results, controls, this.name);
 				return results;

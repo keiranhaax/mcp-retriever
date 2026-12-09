@@ -64,29 +64,24 @@ export class BraveAnswersProvider implements SearchProvider {
 				max_retries: 0,
 			},
 			(response) => {
-				const results: SearchResult[] = [];
-
-				if (response.choices?.length > 0) {
-					const answer = response.choices[0].message.content;
-
-					results.push({
+				// The schema guarantees at least one choice.
+				const results: SearchResult[] = [
+					{
 						title: 'Brave AI Answer',
 						url: 'https://search.brave.com',
-						snippet: answer,
+						snippet: response.choices[0].message.content,
 						score: 1.0,
 						source_provider: this.name,
 						metadata: {
 							model: response.model,
 							usage: response.usage,
 						},
-					});
-				}
+					},
+				];
 
-				if (params.limit && params.limit > 0) {
-					return results.slice(0, params.limit);
-				}
-
-				return results;
+				return params.limit && params.limit > 0
+					? results.slice(0, params.limit)
+					: results;
 			},
 		);
 	}

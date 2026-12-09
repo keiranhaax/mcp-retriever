@@ -4,8 +4,16 @@ import * as v from 'valibot';
 import { is_api_key_valid } from '../../common/validation.js';
 import { config } from '../../config/env.js';
 import { BraveNewsSearchProvider } from '../../providers/search/brave_news/index.js';
-import { define_legacy_tool } from './define_tool.js';
+import {
+	define_legacy_tool,
+	read_only_annotations,
+} from './define_tool.js';
 import { tool_descriptions } from './descriptions.js';
+import {
+	optional_boolean,
+	optional_described,
+	optional_integer,
+} from './tool_inputs.js';
 
 let provider: BraveNewsSearchProvider | null = null;
 
@@ -31,76 +39,31 @@ export const register_brave_news_search = (
 		{
 			name: 'brave_news_search',
 			description: tool_descriptions.brave_news_search,
-			annotations: {
-				readOnlyHint: true,
-				destructiveHint: false,
-				idempotentHint: true,
-				openWorldHint: true,
-			},
+			annotations: read_only_annotations,
 			category: 'search',
 			provider: 'brave_news',
 			schema: v.object({
 				query: v.pipe(v.string(), v.description('News search query')),
-				count: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(50),
-						v.description('Number of results (1-50)'),
-					),
+				count: optional_integer(1, 50, 'Number of results (1-50)'),
+				offset: optional_integer(0, 9, 'Page offset for pagination'),
+				country: optional_described(
+					v.string(),
+					'2-letter country code',
 				),
-				offset: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(0),
-						v.maxValue(9),
-						v.description('Page offset for pagination'),
-					),
+				search_lang: optional_described(
+					v.string(),
+					'Search language code',
 				),
-				country: v.optional(
-					v.pipe(v.string(), v.description('2-letter country code')),
+				safesearch: optional_described(
+					v.picklist(['off', 'moderate', 'strict']),
+					'SafeSearch level',
 				),
-				search_lang: v.optional(
-					v.pipe(v.string(), v.description('Search language code')),
-				),
-				safesearch: v.optional(
-					v.pipe(
-						v.picklist(['off', 'moderate', 'strict']),
-						v.description('SafeSearch level'),
-					),
-				),
-				freshness: v.optional(
-					v.pipe(v.string(), v.description('Freshness filter')),
-				),
-				extra_snippets: v.optional(
-					v.pipe(
-						v.boolean(),
-						v.description('Include additional excerpts per result'),
-					),
+				freshness: optional_described(v.string(), 'Freshness filter'),
+				extra_snippets: optional_boolean(
+					'Include additional excerpts per result',
 				),
 			}),
 		},
-		async ({
-			query,
-			count,
-			offset,
-			country,
-			search_lang,
-			safesearch,
-			freshness,
-			extra_snippets,
-		}) =>
-			provider!.search({
-				query,
-				count,
-				offset,
-				country,
-				search_lang,
-				safesearch,
-				freshness,
-				extra_snippets,
-			}),
+		async (input) => provider!.search(input),
 	);
 };

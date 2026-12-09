@@ -41,7 +41,6 @@ export const configured_tool_groups = (
 	const groups = raw.split(',').map((group) => group.trim());
 	if (
 		raw.length > 256 ||
-		!groups.length ||
 		groups.some(
 			(group) =>
 				!(capability_groups as readonly string[]).includes(group),

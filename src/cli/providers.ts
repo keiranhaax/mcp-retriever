@@ -104,6 +104,11 @@ const bearer = (key: string) => ({
 	Accept: 'application/json',
 });
 
+const bearer_check =
+	(url: string): ProviderSpec['check'] =>
+	async (value, _values, fetcher) =>
+		(await probe(fetcher, url, { headers: bearer(value) })).result;
+
 /** Accepts only http(s) origins without credentials or paths. */
 export const normalize_origin = (raw: string): string => {
 	let url: URL;
@@ -186,12 +191,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
 		unlocks: 'search, extraction and research',
 		signup: 'https://app.tavily.com',
 		check_cost: 'free',
-		check: async (value, _values, fetcher) =>
-			(
-				await probe(fetcher, 'https://api.tavily.com/usage', {
-					headers: bearer(value),
-				})
-			).result,
+		check: bearer_check('https://api.tavily.com/usage'),
 	},
 	{
 		id: 'brave',
@@ -279,14 +279,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
 		unlocks: 'sourced answers',
 		signup: 'https://app.linkup.so',
 		check_cost: 'free',
-		check: async (value, _values, fetcher) =>
-			(
-				await probe(
-					fetcher,
-					'https://api.linkup.so/v1/credits/balance',
-					{ headers: bearer(value) },
-				)
-			).result,
+		check: bearer_check('https://api.linkup.so/v1/credits/balance'),
 	},
 	{
 		id: 'you',
@@ -296,14 +289,9 @@ export const PROVIDERS: readonly ProviderSpec[] = [
 		unlocks: 'web search fallback',
 		signup: 'https://you.com',
 		check_cost: 'one billable You.com search',
-		check: async (value, _values, fetcher) =>
-			(
-				await probe(
-					fetcher,
-					'https://api.you.com/v1/search?query=mcp&count=1',
-					{ headers: bearer(value) },
-				)
-			).result,
+		check: bearer_check(
+			'https://api.you.com/v1/search?query=mcp&count=1',
+		),
 	},
 	{
 		id: 'context_dev',

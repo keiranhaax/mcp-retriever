@@ -73,8 +73,7 @@ export const register_provider = (
 	category: ProviderCategory,
 	provider: string,
 ) => {
-	const state = ensure_state(category, provider);
-	state.registered = true;
+	ensure_state(category, provider);
 };
 
 /** Optional per-call facts recorded into the metrics counters. */
@@ -130,15 +129,12 @@ export const mark_provider_success = (
 
 const map_error_to_status = (
 	error: ProviderError,
-): ProviderRuntimeStatus => {
-	if (error.type === ErrorType.ENTITLEMENT_REQUIRED) {
-		return 'entitlement_required';
-	}
-	if (error.type === ErrorType.ENDPOINT_NOT_FOUND) {
-		return 'endpoint_missing';
-	}
-	return 'provider_error';
-};
+): ProviderRuntimeStatus =>
+	error.type === ErrorType.ENTITLEMENT_REQUIRED
+		? 'entitlement_required'
+		: error.type === ErrorType.ENDPOINT_NOT_FOUND
+			? 'endpoint_missing'
+			: 'provider_error';
 
 // Bounded walk down `cause` for a system failure code such as
 // ECONNREFUSED or UND_ERR_CONNECT_TIMEOUT; never a message.

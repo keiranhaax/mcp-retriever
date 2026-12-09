@@ -259,6 +259,25 @@ export const check_origin = (
 	return { ok: true };
 };
 
+interface Message {
+	jsonrpc?: unknown;
+	id?: unknown;
+	method?: unknown;
+	params?: { requestId?: unknown; _meta?: unknown } | null;
+}
+
+/**
+ * The JSON in `body`, or undefined when it does not parse. Any
+ * JSON value can arrive, so callers read it defensively.
+ */
+const parse_message = (body: Buffer): Message | undefined => {
+	try {
+		return JSON.parse(body.toString('utf8'));
+	} catch {
+		return undefined;
+	}
+};
+
 export interface BodyClassification {
 	modern_envelope: boolean;
 	id: string | number | null;
@@ -267,40 +286,23 @@ export interface BodyClassification {
 
 /** Detects modern envelopes and disallowed multi-message bodies. */
 export const classify_body = (body: Buffer): BodyClassification => {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(body.toString('utf8'));
-	} catch {
-		return { modern_envelope: false, id: null };
-	}
+	const parsed = parse_message(body);
 	if (Array.isArray(parsed))
 		return { modern_envelope: false, id: null, batch: true };
 	if (parsed === null || typeof parsed !== 'object')
 		return { modern_envelope: false, id: null };
-	const record = parsed as Record<string, unknown>;
 	const id =
-		typeof record.id === 'string' || typeof record.id === 'number'
-			? record.id
+		typeof parsed.id === 'string' || typeof parsed.id === 'number'
+			? parsed.id
 			: null;
-	const params = record.params;
-	if (
-		params === null ||
-		typeof params !== 'object' ||
-		Array.isArray(params)
-	)
-		return { modern_envelope: false, id };
-	const meta = (params as Record<string, unknown>)._meta;
-	if (
-		meta === null ||
-		typeof meta !== 'object' ||
-		Array.isArray(meta)
-	)
-		return { modern_envelope: false, id };
+	const meta = parsed.params?._meta;
 	return {
-		modern_envelope: Object.prototype.hasOwnProperty.call(
-			meta,
-			modern_protocol_version_key,
-		),
+		modern_envelope:
+			Boolean(meta) &&
+			Object.prototype.hasOwnProperty.call(
+				meta,
+				modern_protocol_version_key,
+			),
 		id,
 	};
 };
@@ -517,28 +519,19 @@ const has_api_key = (
 
 const listen_method = 'subscriptions/listen';
 
-const body_method = (body: Buffer): unknown => {
-	try {
-		return JSON.parse(body.toString('utf8'))?.method;
-	} catch {
-		return undefined;
-	}
-};
+const body_method = (body: Buffer): unknown =>
+	parse_message(body)?.method;
 
 const is_cancellation = (body: Buffer): boolean => {
 	if (body.length > 8192) return false;
-	try {
-		const message = JSON.parse(body.toString('utf8'));
-		return (
-			message?.jsonrpc === '2.0' &&
-			message.method === 'notifications/cancelled' &&
-			message.id === undefined &&
-			(typeof message.params?.requestId === 'string' ||
-				typeof message.params?.requestId === 'number')
-		);
-	} catch {
-		return false;
-	}
+	const message = parse_message(body);
+	return (
+		message?.jsonrpc === '2.0' &&
+		message.method === 'notifications/cancelled' &&
+		message.id === undefined &&
+		(typeof message.params?.requestId === 'string' ||
+			typeof message.params?.requestId === 'number')
+	);
 };
 
 const handle_request = async (

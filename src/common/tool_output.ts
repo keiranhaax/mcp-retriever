@@ -2,28 +2,13 @@ import * as v from 'valibot';
 import type { PublicErrorMetadata } from './errors.js';
 import {
 	create_error_response,
+	PUBLIC_ERROR_KINDS,
 	public_error_metadata,
 } from './errors.js';
 
 /** The public error classification, as carried by every envelope. */
 export const error_metadata_schema = v.object({
-	kind: v.picklist([
-		'authentication',
-		'entitlement',
-		'rate_limit',
-		'timeout',
-		'cancelled',
-		'endpoint_mismatch',
-		'bad_input',
-		'storage_failure',
-		'request_budget',
-		'queue_full',
-		'spend_cap',
-		'provider_cooldown',
-		'no_content',
-		'no_results',
-		'upstream_failure',
-	]),
+	kind: v.picklist(PUBLIC_ERROR_KINDS),
 	retryable: v.boolean(),
 	provider: v.optional(v.string()),
 	http_status: v.optional(v.number()),

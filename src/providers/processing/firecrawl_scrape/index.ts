@@ -1,4 +1,8 @@
 import * as v from 'valibot';
+import {
+	terminal_error,
+	plain_input_error,
+} from '../../../common/provider_request.js';
 import { is_gone_status } from '../../../common/archive_fallback.js';
 import {
 	handle_provider_error,
@@ -84,11 +88,6 @@ const firecrawl_scrape_response_schema = v.object({
 	error: v.nullish(v.string()),
 });
 
-const normalize_options = (
-	options?: Record<string, unknown>,
-): FirecrawlScrapeOptions =>
-	(options || {}) as FirecrawlScrapeOptions;
-
 const assert_valid_options = (
 	options: FirecrawlScrapeOptions,
 	provider_name: string,
@@ -110,29 +109,25 @@ const assert_valid_options = (
 		options.formats &&
 		(options.question || options.highlights_query)
 	) {
-		throw new ProviderError(
-			ErrorType.INVALID_INPUT,
+		throw plain_input_error(
 			'formats cannot be combined with question or highlights_query',
 			provider_name,
 		);
 	}
 	if (options.question && options.highlights_query) {
-		throw new ProviderError(
-			ErrorType.INVALID_INPUT,
+		throw plain_input_error(
 			'question and highlights_query cannot both be set',
 			provider_name,
 		);
 	}
 	if (options.zeroDataRetention && options.storeInCache === true) {
-		throw new ProviderError(
-			ErrorType.INVALID_INPUT,
+		throw plain_input_error(
 			'storeInCache cannot be true when zeroDataRetention is enabled',
 			provider_name,
 		);
 	}
 	if (options.zeroDataRetention && options.onlyCleanContent) {
-		throw new ProviderError(
-			ErrorType.INVALID_INPUT,
+		throw plain_input_error(
 			'onlyCleanContent is not supported with zeroDataRetention',
 			provider_name,
 		);
@@ -144,8 +139,6 @@ const build_scrape_body = (
 	extract_depth: 'basic' | 'advanced',
 	options: FirecrawlScrapeOptions,
 ): Record<string, unknown> => {
-	assert_valid_options(options, 'firecrawl_scrape');
-
 	const body: Record<string, unknown> = {
 		url,
 		formats: options.formats?.length ? options.formats : ['markdown'],
@@ -278,38 +271,6 @@ const error_status = (error: unknown) => {
 	return typeof status === 'number' ? status : undefined;
 };
 
-const systemic_causes = new Set([
-	'cancelled',
-	'request_budget',
-	'concurrency_limit',
-	'spend_cap',
-	'provider_cooldown',
-]);
-
-/**
- * Failures that every remaining URL would hit the same way: credentials,
- * credits, rate limits, cancellation, local limits, a missing endpoint,
- * or a response that breaks the provider contract. They stop the batch;
- * anything else only fails its own URL.
- */
-const stops_batch = (error: unknown): boolean => {
-	if (!(error instanceof ProviderError)) return false;
-	const details = error_details(error);
-	const status = error_status(error);
-	return (
-		(typeof details.cause === 'string' &&
-			systemic_causes.has(details.cause)) ||
-		error.provider === 'resource_limits' ||
-		error.type === ErrorType.RATE_LIMIT ||
-		error.type === ErrorType.ENDPOINT_NOT_FOUND ||
-		status === 401 ||
-		status === 402 ||
-		status === 429 ||
-		details.cause === 'invalid_json' ||
-		typeof details.issue_count === 'number'
-	);
-};
-
 const is_rate_limit = (error: unknown) =>
 	error instanceof ProviderError &&
 	(error.type === ErrorType.RATE_LIMIT ||
@@ -338,6 +299,25 @@ const is_local_limit = (error: unknown) => {
 	return (
 		error.provider === 'resource_limits' ||
 		(typeof cause === 'string' && local_causes.has(cause))
+	);
+};
+
+/**
+ * Failures that every remaining URL would hit the same way: credentials,
+ * credits, rate limits, cancellation, local limits, a missing endpoint,
+ * or a response that breaks the provider contract. They stop the batch;
+ * anything else only fails its own URL.
+ */
+const stops_batch = (error: unknown): boolean => {
+	if (!(error instanceof ProviderError)) return false;
+	const status = error_status(error);
+	return (
+		is_local_limit(error) ||
+		is_rate_limit(error) ||
+		is_malformed(error) ||
+		error.type === ErrorType.ENDPOINT_NOT_FOUND ||
+		status === 401 ||
+		status === 402
 	);
 };
 
@@ -425,12 +405,10 @@ const all_failed_error = (
 	const gone_urls = outcomes
 		.filter((outcome) => outcome.gone)
 		.map((outcome) => outcome.item.url);
-	return new ProviderError(
-		ErrorType.PROVIDER_ERROR,
+	return terminal_error(
 		'Failed to extract content from all URLs',
 		provider_name,
 		{
-			retryable: false,
 			cause: 'no_content',
 			...(gone_urls.length ? { gone_urls } : {}),
 		},
@@ -450,7 +428,7 @@ export class FirecrawlScrapeProvider implements ProcessingProvider {
 		const urls = validate_processing_urls(url, this.name);
 		// A URL listed twice is scraped and billed once.
 		const targets = [...new Set(urls)];
-		const scrape_options = normalize_options(options);
+		const scrape_options = (options || {}) as FirecrawlScrapeOptions;
 		assert_valid_options(scrape_options, this.name);
 
 		const scrape_request = async () => {
@@ -515,11 +493,10 @@ export class FirecrawlScrapeProvider implements ProcessingProvider {
 						);
 
 						if (!data.data) {
-							throw new ProviderError(
-								ErrorType.PROVIDER_ERROR,
+							throw terminal_error(
 								'No data returned from API',
 								this.name,
-								{ retryable: false, cause: 'no_content' },
+								{ cause: 'no_content' },
 							);
 						}
 
@@ -546,12 +523,10 @@ export class FirecrawlScrapeProvider implements ProcessingProvider {
 						const { content, promoted } = extract_content(document);
 
 						if (!content && !is_no_match(document)) {
-							throw new ProviderError(
-								ErrorType.PROVIDER_ERROR,
+							throw terminal_error(
 								'No content extracted from URL',
 								this.name,
 								{
-									retryable: false,
 									cause: 'no_content',
 									...(gone ? { gone_urls: [single_url] } : {}),
 								},
@@ -725,7 +700,3 @@ export class FirecrawlScrapeProvider implements ProcessingProvider {
 		return retry_with_backoff(scrape_request, { max_retries: 0 });
 	}
 }
-
-export const __private__ = {
-	build_scrape_body,
-};

@@ -56,6 +56,17 @@ const research_poll_schema = v.object({
 	),
 });
 
+// A research task that cannot continue; resending it would pay again.
+const research_error = (message: string) =>
+	new ProviderError(
+		ErrorType.PROVIDER_ERROR,
+		message,
+		'tavily_research',
+		{
+			retryable: false,
+		},
+	);
+
 export class TavilyResearchProvider implements SearchProvider {
 	name = 'tavily_research';
 	description =
@@ -257,12 +268,7 @@ export class TavilyResearchProvider implements SearchProvider {
 							false,
 						).state === 'unknown'
 					) {
-						throw new ProviderError(
-							ErrorType.PROVIDER_ERROR,
-							'Research task failed',
-							this.name,
-							{ retryable: false },
-						);
+						throw research_error('Research task failed');
 					}
 				}
 				const poll_interval = 5000;
@@ -304,12 +310,7 @@ export class TavilyResearchProvider implements SearchProvider {
 							poll_data,
 						);
 						if (poll_result.request_id !== request_id) {
-							throw new ProviderError(
-								ErrorType.PROVIDER_ERROR,
-								'Mismatched research task ID',
-								this.name,
-								{ retryable: false },
-							);
+							throw research_error('Mismatched research task ID');
 						}
 					} catch (error) {
 						throw_if_aborted(signal);
@@ -349,12 +350,7 @@ export class TavilyResearchProvider implements SearchProvider {
 							false,
 						).state === 'unknown'
 					) {
-						throw new ProviderError(
-							ErrorType.PROVIDER_ERROR,
-							'Unknown research task status',
-							this.name,
-							{ retryable: false },
-						);
+						throw research_error('Unknown research task status');
 					}
 					last_response = poll_result;
 					if (has_evidence(poll_result)) {
@@ -374,11 +370,8 @@ export class TavilyResearchProvider implements SearchProvider {
 					if (poll_result.status === 'completed') {
 						if (!poll_result.content) {
 							last_status = 'unknown';
-							throw new ProviderError(
-								ErrorType.PROVIDER_ERROR,
+							throw research_error(
 								'Research completed but no content returned',
-								this.name,
-								{ retryable: false },
 							);
 						}
 
@@ -389,12 +382,7 @@ export class TavilyResearchProvider implements SearchProvider {
 						poll_result.status === 'failed' ||
 						poll_result.status === 'error'
 					) {
-						throw new ProviderError(
-							ErrorType.PROVIDER_ERROR,
-							'Research task failed',
-							this.name,
-							{ retryable: false },
-						);
+						throw research_error('Research task failed');
 					}
 					if (params.request_id) return pending_result();
 				}

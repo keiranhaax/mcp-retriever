@@ -8,6 +8,7 @@ import {
 	RESULT_READ_LIMIT,
 	RESULT_READ_MAX_BYTES,
 } from '../../common/result_store.js';
+import { optional_integer } from './tool_inputs.js';
 
 export const register_result_read = (
 	server: McpServer<GenericSchema>,
@@ -34,36 +35,20 @@ export const register_result_read = (
 						'Opaque result ID returned by an Retriever tool',
 					),
 				),
-				offset: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(Number.MAX_SAFE_INTEGER),
-						v.description('One-based line offset (default: 1)'),
-					),
+				offset: optional_integer(
+					1,
+					Number.MAX_SAFE_INTEGER,
+					'One-based line offset (default: 1)',
 				),
-				byte_offset: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(0),
-						v.maxValue(Number.MAX_SAFE_INTEGER),
-						v.description(
-							'UTF-8 byte offset within the selected line; pass next_byte_offset unchanged (default: 0)',
-						),
-					),
+				byte_offset: optional_integer(
+					0,
+					Number.MAX_SAFE_INTEGER,
+					'UTF-8 byte offset within the selected line; pass next_byte_offset unchanged (default: 0)',
 				),
-				limit: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(RESULT_READ_LIMIT),
-						v.description(
-							`Maximum lines to return (default: 200, max: ${RESULT_READ_LIMIT})`,
-						),
-					),
+				limit: optional_integer(
+					1,
+					RESULT_READ_LIMIT,
+					`Maximum lines to return (default: 200, max: ${RESULT_READ_LIMIT})`,
 				),
 			}),
 		},

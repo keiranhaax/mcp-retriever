@@ -50,11 +50,8 @@ const optional_port = (name: string, fallback: number): number => {
 };
 
 const listen_host = require_env('GUARD_LISTEN_HOST');
-const listen_port = optional_port('GUARD_LISTEN_PORT', NaN);
-if (Number.isNaN(listen_port)) {
-	console.error('guard: missing required env GUARD_LISTEN_PORT');
-	process.exit(1);
-}
+require_env('GUARD_LISTEN_PORT');
+const listen_port = optional_port('GUARD_LISTEN_PORT', 0);
 const upstream_host = process.env.GUARD_UPSTREAM_HOST ?? '127.0.0.1';
 const upstream_port = optional_port('GUARD_UPSTREAM_PORT', 8002);
 const allowed_hosts = require_env('GUARD_ALLOWED_HOSTS')

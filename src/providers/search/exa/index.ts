@@ -147,12 +147,6 @@ export const EXA_REQUEST_LEVEL_KEYS = [
 	'provider_notices',
 ] as const;
 
-const build_contents = (params: BaseSearchParams) => {
-	return params.contents
-		? { ...params.contents }
-		: { text: { maxCharacters: 1500 } };
-};
-
 const build_search_body = (
 	params: BaseSearchParams,
 ): ExaSearchRequest => {
@@ -161,7 +155,9 @@ const build_search_body = (
 		query: sanitize_query(params.query),
 		type: params.search_type ?? 'auto',
 		numResults: params.limit ?? 10,
-		contents: build_contents(params),
+		contents: params.contents
+			? { ...params.contents }
+			: { text: { maxCharacters: 1500 } },
 	};
 
 	if (params.include_domains?.length)

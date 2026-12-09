@@ -7,7 +7,6 @@ import {
 	require_one,
 } from '../../common/context_dev.js';
 import { public_error_metadata } from '../../common/errors.js';
-import { ErrorType, ProviderError } from '../../common/types.js';
 import {
 	is_api_key_valid,
 	validate_processing_domain,
@@ -16,9 +15,10 @@ import {
 import { config } from '../../config/env.js';
 import {
 	define_legacy_tool,
-	type ToolAnnotations,
+	read_only_annotations,
 } from './define_tool.js';
 import { tool_descriptions } from './descriptions.js';
+import { invalid_input } from './tool_inputs.js';
 
 const bounded_integer = (max: number) =>
 	v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(max));
@@ -59,14 +59,6 @@ export const initialize_context_dev = (): boolean => {
 // the other providers, rather than by tool name.
 export const get_available = () => (enabled ? [provider_name] : []);
 
-// Every Context.dev tool is a read-only lookup against the same API.
-const read_only: ToolAnnotations = {
-	readOnlyHint: true,
-	destructiveHint: false,
-	idempotentHint: true,
-	openWorldHint: true,
-};
-
 const optional_query = (values: Record<string, unknown>) => {
 	const out: Record<string, unknown> = {};
 	for (const [key, value] of Object.entries(values)) {
@@ -93,7 +85,7 @@ const register_context_web_extract = (
 		{
 			name: 'context_web_extract',
 			description: tool_descriptions.context_web_extract,
-			annotations: read_only,
+			annotations: read_only_annotations,
 			category: 'processing',
 			provider: provider_name,
 			// A crawl or a search costs more than one page.
@@ -172,62 +164,29 @@ const register_context_web_extract = (
 			let result: unknown;
 			if (domain !== undefined)
 				validate_processing_domain(domain, 'context_web_extract');
-			if (mode === 'markdown') {
+			// The page modes read one public URL.
+			const page_url = () => {
 				if (!url)
-					throw new ProviderError(
-						ErrorType.INVALID_INPUT,
+					throw invalid_input(
 						'url is required',
 						'context_web_extract',
 					);
+				return public_url(url, 'context_web_extract');
+			};
+			if (
+				mode === 'markdown' ||
+				mode === 'html' ||
+				mode === 'images'
+			) {
 				result = await context_dev_get(
-					'/web/scrape/markdown',
-					optional_query({
-						url: public_url(url, 'context_web_extract'),
-						timeoutMS,
-						maxAgeMs,
-					}),
-				);
-			} else if (mode === 'html') {
-				if (!url)
-					throw new ProviderError(
-						ErrorType.INVALID_INPUT,
-						'url is required',
-						'context_web_extract',
-					);
-				result = await context_dev_get(
-					'/web/scrape/html',
-					optional_query({
-						url: public_url(url, 'context_web_extract'),
-						timeoutMS,
-						maxAgeMs,
-					}),
-				);
-			} else if (mode === 'images') {
-				if (!url)
-					throw new ProviderError(
-						ErrorType.INVALID_INPUT,
-						'url is required',
-						'context_web_extract',
-					);
-				result = await context_dev_get(
-					'/web/scrape/images',
-					optional_query({
-						url: public_url(url, 'context_web_extract'),
-						timeoutMS,
-						maxAgeMs,
-					}),
+					`/web/scrape/${mode}`,
+					optional_query({ url: page_url(), timeoutMS, maxAgeMs }),
 				);
 			} else if (mode === 'crawl_markdown') {
-				if (!url)
-					throw new ProviderError(
-						ErrorType.INVALID_INPUT,
-						'url is required',
-						'context_web_extract',
-					);
 				result = await context_dev_post(
 					'/web/crawl',
 					optional_query({
-						url: public_url(url, 'context_web_extract'),
+						url: page_url(),
 						timeoutMS,
 						maxAgeMs,
 						maxPages: limit,
@@ -235,8 +194,7 @@ const register_context_web_extract = (
 				);
 			} else if (mode === 'sitemap') {
 				if (!domain)
-					throw new ProviderError(
-						ErrorType.INVALID_INPUT,
+					throw invalid_input(
 						'domain is required',
 						'context_web_extract',
 					);
@@ -248,8 +206,7 @@ const register_context_web_extract = (
 				require_one('context_web_extract', { domain, url });
 				const topic = query?.trim();
 				if (topic && (topic.length < 2 || topic.length > 200))
-					throw new ProviderError(
-						ErrorType.INVALID_INPUT,
+					throw invalid_input(
 						'query must be 2-200 characters when mapping a site',
 						'context_web_extract',
 					);
@@ -281,8 +238,7 @@ const register_context_web_extract = (
 			} else {
 				const search_query = query?.trim();
 				if (!search_query || search_query.length > 500)
-					throw new ProviderError(
-						ErrorType.INVALID_INPUT,
+					throw invalid_input(
 						'query is required (1-500 characters)',
 						'context_web_extract',
 					);
@@ -329,6 +285,15 @@ const register_context_web_extract = (
 	);
 };
 
+// Endpoint and query parameter of each brand lookup.
+const brand_lookups = {
+	domain: ['/brand/retrieve', 'domain'],
+	company_name: ['/brand/retrieve-by-name', 'name'],
+	email: ['/brand/retrieve-by-email', 'email'],
+	stock_ticker: ['/brand/retrieve-by-ticker', 'ticker'],
+	simplified_domain: ['/brand/retrieve-simplified', 'domain'],
+} as const;
+
 const register_context_brand_intel = (
 	server: McpServer<GenericSchema>,
 ) => {
@@ -337,7 +302,7 @@ const register_context_brand_intel = (
 		{
 			name: 'context_brand_intel',
 			description: tool_descriptions.context_brand_intel,
-			annotations: read_only,
+			annotations: read_only_annotations,
 			category: 'processing',
 			provider: provider_name,
 			schema: v.object({
@@ -359,24 +324,7 @@ const register_context_brand_intel = (
 				lookup_type === 'simplified_domain'
 			)
 				validate_processing_domain(value, 'context_brand_intel');
-			const path =
-				lookup_type === 'domain'
-					? '/brand/retrieve'
-					: lookup_type === 'company_name'
-						? '/brand/retrieve-by-name'
-						: lookup_type === 'email'
-							? '/brand/retrieve-by-email'
-							: lookup_type === 'stock_ticker'
-								? '/brand/retrieve-by-ticker'
-								: '/brand/retrieve-simplified';
-			const key =
-				lookup_type === 'company_name'
-					? 'name'
-					: lookup_type === 'email'
-						? 'email'
-						: lookup_type === 'stock_ticker'
-							? 'ticker'
-							: 'domain';
+			const [path, key] = brand_lookups[lookup_type];
 			return context_dev_get(
 				path,
 				optional_query({ [key]: value, timeoutMS, maxAgeMs }),
@@ -393,7 +341,7 @@ const register_context_styleguide = (
 		{
 			name: 'context_styleguide',
 			description: tool_descriptions.context_styleguide,
-			annotations: read_only,
+			annotations: read_only_annotations,
 			category: 'processing',
 			provider: provider_name,
 			schema: v.object({
@@ -464,7 +412,7 @@ const register_context_classify = (
 		{
 			name: 'context_classify',
 			description: tool_descriptions.context_classify,
-			annotations: read_only,
+			annotations: read_only_annotations,
 			category: 'processing',
 			provider: provider_name,
 			schema: v.object({
@@ -490,8 +438,7 @@ const register_context_classify = (
 		}) => {
 			require_one('context_classify', { domain, name });
 			if ((minResults ?? 1) > (maxResults ?? 20)) {
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'minResults must not exceed maxResults',
 					'context_classify',
 				);
@@ -550,7 +497,7 @@ const register_context_transaction_identify = (
 		{
 			name: 'context_transaction_identify',
 			description: tool_descriptions.context_transaction_identify,
-			annotations: read_only,
+			annotations: read_only_annotations,
 			category: 'processing',
 			provider: provider_name,
 			schema: v.object({
@@ -592,8 +539,7 @@ const news_epoch_ms = (
 	const text = value.trim();
 	const ms = Date.parse(text);
 	if (!Number.isFinite(ms))
-		throw new ProviderError(
-			ErrorType.INVALID_INPUT,
+		throw invalid_input(
 			`${field} must be an ISO 8601 date or timestamp`,
 			'context_news',
 		);
@@ -609,7 +555,7 @@ const register_context_news = (server: McpServer<GenericSchema>) => {
 		{
 			name: 'context_news',
 			description: tool_descriptions.context_news,
-			annotations: read_only,
+			annotations: read_only_annotations,
 			category: 'processing',
 			provider: provider_name,
 			schema: v.object({
@@ -678,23 +624,20 @@ const register_context_news = (server: McpServer<GenericSchema>) => {
 				isin,
 			});
 			if (article_type && source_domain)
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'Use only one of: article_type, source_domain',
 					'context_news',
 				);
 			const natural_language = Boolean(query?.trim());
 			if (natural_language && sort === 'newest')
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'Natural-language news is ordered by relevance; sort=newest needs a company identifier',
 					'context_news',
 				);
 			const from = news_epoch_ms(date_from, 'date_from', false);
 			const to = news_epoch_ms(date_to, 'date_to', true);
 			if (from !== undefined && to !== undefined && from > to)
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'date_from must not be after date_to',
 					'context_news',
 				);
@@ -703,14 +646,12 @@ const register_context_news = (server: McpServer<GenericSchema>) => {
 			for (const entry of source_domain ?? [])
 				validate_processing_domain(entry, 'context_news');
 			if (isin?.trim() && !news_isin.test(isin.trim()))
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'isin must be a 12-character ISIN',
 					'context_news',
 				);
 			if (ticker?.trim() && !news_ticker.test(ticker.trim()))
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'ticker contains unsupported characters',
 					'context_news',
 				);
@@ -749,19 +690,20 @@ const register_context_news = (server: McpServer<GenericSchema>) => {
 	);
 };
 
+const context_tools = {
+	context_web_extract: register_context_web_extract,
+	context_brand_intel: register_context_brand_intel,
+	context_styleguide: register_context_styleguide,
+	context_classify: register_context_classify,
+	context_transaction_identify: register_context_transaction_identify,
+	context_news: register_context_news,
+};
+
 export const register_context_dev_tools = (
 	server: McpServer<GenericSchema>,
 	allow: (name: string) => boolean = () => true,
 ) => {
 	if (!enabled) return;
-	if (allow('context_web_extract'))
-		register_context_web_extract(server);
-	if (allow('context_brand_intel'))
-		register_context_brand_intel(server);
-	if (allow('context_styleguide'))
-		register_context_styleguide(server);
-	if (allow('context_classify')) register_context_classify(server);
-	if (allow('context_transaction_identify'))
-		register_context_transaction_identify(server);
-	if (allow('context_news')) register_context_news(server);
+	for (const [name, register] of Object.entries(context_tools))
+		if (allow(name)) register(server);
 };

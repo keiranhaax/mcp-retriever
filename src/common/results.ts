@@ -90,24 +90,15 @@ const format_as_text = (
 	};
 
 	const add_line = (line: string) => {
-		if (line.startsWith('URL: ')) {
-			add_section(line);
-		} else if (line.startsWith('# ')) {
-			add_section(line.slice(2));
-		} else if (line.startsWith('## ')) {
-			add_section(line.slice(3));
-		} else if (line.startsWith('### ')) {
-			add_section(line.slice(4));
-		}
+		if (line.startsWith('URL: ')) add_section(line);
+		else if (/^#{1,3} /.test(line))
+			add_section(line.slice(line.indexOf(' ') + 1));
 		lines.push(line);
 		current_line++;
 	};
 
 	const add_content = (content: string) => {
-		const content_lines = content.split('\n');
-		for (const line of content_lines) {
-			add_line(line);
-		}
+		for (const line of content.split('\n')) add_line(line);
 	};
 
 	const raw_contents = result.raw_contents as

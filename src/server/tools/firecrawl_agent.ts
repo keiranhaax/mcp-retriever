@@ -1,13 +1,6 @@
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
-import { public_error_metadata } from '../../common/errors.js';
-import { request_metadata } from '../../common/response_metadata.js';
-import { ErrorType, ProviderError } from '../../common/types.js';
-import {
-	present_job_result,
-	present_job_error,
-} from '../../common/results.js';
 import { is_api_key_valid } from '../../common/validation.js';
 import { config } from '../../config/env.js';
 import {
@@ -18,7 +11,14 @@ import {
 } from '../../providers/processing/firecrawl_agent/index.js';
 import { mark_provider_error } from '../provider_health.js';
 import { tool_descriptions } from './descriptions.js';
+import { job_tool_failure, job_tool_result } from './job_tool.js';
 import { run_provider_call } from './provider_call.js';
+import {
+	invalid_input,
+	optional_boolean,
+	optional_described,
+	optional_integer,
+} from './tool_inputs.js';
 
 let provider: FirecrawlAgentProvider | null = null;
 
@@ -82,30 +82,17 @@ export const register_firecrawl_agent = (
 						),
 					),
 				),
-				wait_for_completion: v.optional(
-					v.pipe(
-						v.boolean(),
-						v.description(
-							'Opt into a bounded wait on start. Default false; status never creates a new job.',
-						),
-					),
+				wait_for_completion: optional_boolean(
+					'Opt into a bounded wait on start. Default false; status never creates a new job.',
 				),
-				model: v.optional(
-					v.pipe(
-						v.picklist(['spark-2', 'spark-1-mini', 'spark-1-pro']),
-						v.description('Firecrawl agent model'),
-					),
+				model: optional_described(
+					v.picklist(['spark-2', 'spark-1-mini', 'spark-1-pro']),
+					'Firecrawl agent model',
 				),
-				max_credits: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(ceiling),
-						v.description(
-							'Maximum credits to spend; positive integer. Defaults to 100, or the operator ceiling if lower; not the provider default.',
-						),
-					),
+				max_credits: optional_integer(
+					1,
+					ceiling,
+					'Maximum credits to spend; positive integer. Defaults to 100, or the operator ceiling if lower; not the provider default.',
 				),
 			}),
 		},
@@ -118,37 +105,14 @@ export const register_firecrawl_agent = (
 			wait_for_completion,
 		}) => {
 			const started = performance.now();
-			const fail = (error: unknown) => {
-				const metadata = {
-					...request_metadata(
-						error,
-						'firecrawl_agent',
-						action,
-						performance.now() - started,
-					),
-					error: public_error_metadata(error),
-				};
-				const error_response = present_job_error(
+			const fail = (error: unknown) =>
+				job_tool_failure(
 					error,
 					'firecrawl_agent',
-					metadata,
+					'firecrawl_agent',
+					action,
+					started,
 				);
-				return {
-					_meta: {
-						retriever: {
-							...metadata,
-							local_completeness: error_response.local_completeness,
-						},
-					},
-					content: [
-						{
-							type: 'text' as const,
-							text: error_response.text,
-						},
-					],
-					isError: true,
-				};
-			};
 			const credits =
 				max_credits ?? firecrawl_agent_default_credits(ceiling);
 			try {
@@ -162,8 +126,7 @@ export const register_firecrawl_agent = (
 							max_credits === undefined &&
 							wait_for_completion === undefined;
 				if (!valid)
-					throw new ProviderError(
-						ErrorType.INVALID_INPUT,
+					throw invalid_input(
 						'start requires prompt only; status/cancel require job_id only',
 						'firecrawl_agent',
 					);
@@ -203,32 +166,12 @@ export const register_firecrawl_agent = (
 			}
 			// The call is recorded; rendering is local from here on.
 			try {
-				const metadata = request_metadata(
-					call.result,
+				return job_tool_result(
+					call,
+					'firecrawl_agent',
 					'firecrawl_agent',
 					action,
-					call.elapsed_ms,
 				);
-				const presented = present_job_result(
-					call.result,
-					'firecrawl_agent',
-					'firecrawl_agent',
-					metadata,
-				);
-				return {
-					_meta: {
-						retriever: {
-							...metadata,
-							local_completeness: presented.local_completeness,
-						},
-					},
-					content: [
-						{
-							type: 'text' as const,
-							text: presented.text,
-						},
-					],
-				};
 			} catch (error) {
 				return fail(error);
 			}

@@ -76,14 +76,13 @@ export const default_context = (
 const say = (ctx: CliContext, line = '') =>
 	ctx.io.output.write(`${line}\n`);
 
+const failed = (result: CheckResult) =>
+	result.status === 'invalid' ||
+	result.status === 'unreachable' ||
+	result.status === 'no_credits';
+
 const status_icon = (result: CheckResult): 'ok' | 'warn' | 'fail' =>
-	result.status === 'ok'
-		? 'ok'
-		: result.status === 'invalid' ||
-			  result.status === 'unreachable' ||
-			  result.status === 'no_credits'
-			? 'fail'
-			: 'warn';
+	result.status === 'ok' ? 'ok' : failed(result) ? 'fail' : 'warn';
 
 const report_check = (
 	ctx: CliContext,
@@ -636,13 +635,7 @@ const test_all = async (
 			values,
 			paid,
 		);
-		if (
-			result &&
-			(result.status === 'invalid' ||
-				result.status === 'no_credits' ||
-				result.status === 'unreachable')
-		)
-			failures += 1;
+		if (result && failed(result)) failures += 1;
 	}
 	return failures ? 1 : 0;
 };

@@ -15,7 +15,10 @@ import {
 	filter_by_domains,
 } from '../../common/search_operators.js';
 import { is_api_key_valid } from '../../common/validation.js';
-import { define_presented_tool } from './define_tool.js';
+import {
+	define_presented_tool,
+	read_only_annotations,
+} from './define_tool.js';
 import { tool_descriptions } from './descriptions.js';
 
 // Concrete provider imports
@@ -35,6 +38,13 @@ import {
 	searxng_base_url,
 } from '../../providers/search/searxng/index.js';
 import { YouSearchProvider } from '../../providers/search/you/index.js';
+import {
+	invalid_input,
+	optional_described,
+	optional_domain_list,
+	optional_integer,
+	optional_text,
+} from './tool_inputs.js';
 
 export type WebSearchProviderName =
 	| 'tavily'
@@ -154,12 +164,7 @@ export const register_web_search = (
 		{
 			name: 'web_search',
 			description: tool_descriptions.web_search,
-			annotations: {
-				readOnlyHint: true,
-				destructiveHint: false,
-				idempotentHint: true,
-				openWorldHint: true,
-			},
+			annotations: read_only_annotations,
 			category: 'search',
 			provider: (input) => input.provider,
 			// An Exa deep search costs far more than a fast one, so each
@@ -181,94 +186,55 @@ export const register_web_search = (
 					v.picklist(provider_names),
 					v.description('Search provider to use'),
 				),
-				limit: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(100),
-						v.description(
-							'Maximum results. Tavily max 20 (more is rejected); Brave and You return at most 20, SearXNG at most 50; Exa and Context.dev max 100. Defaults are provider-specific.',
-						),
-					),
+				limit: optional_integer(
+					1,
+					100,
+					'Maximum results. Tavily max 20 (more is rejected); Brave and You return at most 20, SearXNG at most 50; Exa and Context.dev max 100. Defaults are provider-specific.',
 				),
-				include_domains: v.optional(
-					v.pipe(
-						v.array(v.pipe(v.string(), v.maxLength(253))),
-						v.maxLength(50),
-						v.description('Only return results from these domains'),
-					),
+				include_domains: optional_domain_list(
+					'Only return results from these domains',
 				),
-				exclude_domains: v.optional(
-					v.pipe(
-						v.array(v.pipe(v.string(), v.maxLength(253))),
-						v.maxLength(50),
-						v.description('Exclude results from these domains'),
-					),
+				exclude_domains: optional_domain_list(
+					'Exclude results from these domains',
 				),
-				search_type: v.optional(
-					v.pipe(
-						v.picklist([
-							'instant',
-							'fast',
-							'auto',
-							'lite',
-							'deep-lite',
-							'deep',
-							'deep-reasoning',
-						]),
-						v.description(
-							'Exa search type. Default auto. lite is cheapest and cache-only with a restricted parameter set; instant, fast and deep-reasoning are legacy. Only used when provider is exa.',
-						),
-					),
+				search_type: optional_described(
+					v.picklist([
+						'instant',
+						'fast',
+						'auto',
+						'lite',
+						'deep-lite',
+						'deep',
+						'deep-reasoning',
+					]),
+					'Exa search type. Default auto. lite is cheapest and cache-only with a restricted parameter set; instant, fast and deep-reasoning are legacy. Only used when provider is exa.',
 				),
-				category: v.optional(
-					v.pipe(
-						v.picklist([
-							'company',
-							'people',
-							'publication',
-							'news',
-							'personal site',
-							'financial report',
-						]),
-						v.description(
-							'Exa category filter. Only used when provider is exa.',
-						),
-					),
+				category: optional_described(
+					v.picklist([
+						'company',
+						'people',
+						'publication',
+						'news',
+						'personal site',
+						'financial report',
+					]),
+					'Exa category filter. Only used when provider is exa.',
 				),
-				user_location: v.optional(
-					v.pipe(
-						v.string(),
-						v.description(
-							'Two-letter Exa user location country code, such as US.',
-						),
-					),
+				user_location: optional_described(
+					v.string(),
+					'Two-letter Exa user location country code, such as US.',
 				),
-				contents: v.optional(
-					v.pipe(
-						v.record(v.string(), v.any()),
-						v.description(
-							'Exa contents options. Only used when provider is exa.',
-						),
-					),
+				contents: optional_described(
+					v.record(v.string(), v.any()),
+					'Exa contents options. Only used when provider is exa.',
 				),
-				output_schema: v.optional(
-					v.pipe(
-						v.record(v.string(), v.any()),
-						v.description(
-							'Exa JSON output schema for synthesized output.',
-						),
-					),
+				output_schema: optional_described(
+					v.record(v.string(), v.any()),
+					'Exa JSON output schema for synthesized output.',
 				),
-				system_prompt: v.optional(
-					v.pipe(
-						v.string(),
-						v.maxLength(10000),
-						v.description(
-							'Exa system prompt for synthesized output.',
-						),
-					),
+				system_prompt: optional_text(
+					10000,
+					'Exa system prompt for synthesized output.',
 				),
 				additional_queries: v.optional(
 					v.pipe(
@@ -304,8 +270,7 @@ export const register_web_search = (
 					(value) => value !== undefined,
 				)
 			) {
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'Tavily search controls require provider=tavily',
 					'web_search',
 					{ retryable: false },
@@ -335,8 +300,7 @@ export const register_web_search = (
 				limit !== undefined &&
 				limit > 20
 			) {
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'Tavily supports at most 20 results',
 					'tavily',
 					{ retryable: false },

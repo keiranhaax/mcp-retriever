@@ -225,6 +225,8 @@ export const configured_spend_caps = (): SpendCap[] => {
 
 const day_key = (now: Date) => now.toISOString().slice(0, 10);
 const month_key = (now: Date) => now.toISOString().slice(0, 7);
+const period_key = (period: SpendPeriod, now: Date) =>
+	period === 'daily' ? day_key(now) : month_key(now);
 
 export const period_reset = (period: SpendPeriod, now: Date): Date =>
 	period === 'daily'
@@ -241,6 +243,8 @@ export const period_reset = (period: SpendPeriod, now: Date): Date =>
 
 const is_amount = (value: unknown): value is number =>
 	typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+const amount_of = (value: unknown) => (is_amount(value) ? value : 0);
 
 const fresh_totals = (period: string): PeriodTotals => ({
 	period,
@@ -271,29 +275,25 @@ const warn_once = (what: string, error: unknown) => {
 	console.warn(`Spend ledger ${what} failed (${code})`);
 };
 
+const fields = (value: unknown): Record<string, unknown> =>
+	value && typeof value === 'object'
+		? (value as Record<string, unknown>)
+		: {};
+
 const read_totals = (value: unknown): PeriodTotals | undefined => {
-	if (!value || typeof value !== 'object') return undefined;
-	const { period, usd, credits } = value as Record<string, unknown>;
+	const { period, usd, credits } = fields(value);
 	if (
 		typeof period !== 'string' ||
 		!/^\d{4}-\d{2}(-\d{2})?$/.test(period)
 	)
 		return undefined;
-	return {
-		period,
-		usd: is_amount(usd) ? usd : 0,
-		credits: is_amount(credits) ? credits : 0,
-	};
+	return { period, usd: amount_of(usd), credits: amount_of(credits) };
 };
 
 const read_reservation = (
 	value: unknown,
 ): JobReservation | undefined => {
-	if (!value || typeof value !== 'object') return undefined;
-	const { usd, credits, day, month } = value as Record<
-		string,
-		unknown
-	>;
+	const { usd, credits, day, month } = fields(value);
 	if (
 		typeof day !== 'string' ||
 		!/^\d{4}-\d{2}-\d{2}$/.test(day) ||
@@ -302,8 +302,8 @@ const read_reservation = (
 	)
 		return undefined;
 	return {
-		usd: is_amount(usd) ? usd : 0,
-		credits: is_amount(credits) ? credits : 0,
+		usd: amount_of(usd),
+		credits: amount_of(credits),
 		day,
 		month,
 	};
@@ -316,30 +316,20 @@ const parse_ledger = (text: string): Ledger | undefined => {
 	} catch {
 		return undefined;
 	}
-	if (!raw || typeof raw !== 'object') return undefined;
-	const { version, providers, jobs } = raw as Record<string, unknown>;
+	const { version, providers, jobs } = fields(raw);
 	if (version !== 1 || !providers || typeof providers !== 'object')
 		return undefined;
 	const ledger = empty_ledger();
-	for (const [provider, totals] of Object.entries(
-		providers as Record<string, unknown>,
-	)) {
+	for (const [provider, totals] of Object.entries(providers)) {
 		if (!ACCOUNT_PATTERN.test(provider)) continue;
-		if (!totals || typeof totals !== 'object') continue;
-		const day = read_totals((totals as Record<string, unknown>).day);
-		const month = read_totals(
-			(totals as Record<string, unknown>).month,
-		);
+		const day = read_totals(fields(totals).day);
+		const month = read_totals(fields(totals).month);
 		if (!day || !month) continue;
 		ledger.providers[provider] = { day, month };
 	}
 	if (Array.isArray(jobs)) {
 		for (const job of jobs.slice(-MAX_JOB_RECORDS)) {
-			if (!job || typeof job !== 'object') continue;
-			const { id, provider, usd, credits } = job as Record<
-				string,
-				unknown
-			>;
+			const { id, provider, usd, credits, reserved } = fields(job);
 			if (
 				typeof id !== 'string' ||
 				id.length > 200 ||
@@ -347,15 +337,13 @@ const parse_ledger = (text: string): Ledger | undefined => {
 				!ACCOUNT_PATTERN.test(provider)
 			)
 				continue;
-			const reserved = read_reservation(
-				(job as Record<string, unknown>).reserved,
-			);
+			const hold = read_reservation(reserved);
 			ledger.jobs.push({
 				id,
 				provider,
-				usd: is_amount(usd) ? usd : 0,
-				credits: is_amount(credits) ? credits : 0,
-				...(reserved ? { reserved } : {}),
+				usd: amount_of(usd),
+				credits: amount_of(credits),
+				...(hold ? { reserved: hold } : {}),
 			});
 		}
 	}
@@ -566,7 +554,7 @@ const account_totals = (
 	unit: SpendUnit,
 	now: Date,
 ): number => {
-	const key = period === 'daily' ? day_key(now) : month_key(now);
+	const key = period_key(period, now);
 	let total = 0;
 	for (const [provider, totals] of Object.entries(ledger.providers)) {
 		if (!cap_matches(account, provider)) continue;
@@ -585,7 +573,7 @@ const reserved_totals = (
 	unit: SpendUnit,
 	now: Date,
 ): number => {
-	const key = period === 'daily' ? day_key(now) : month_key(now);
+	const key = period_key(period, now);
 	let total = 0;
 	for (const job of ledger.jobs) {
 		if (!job.reserved || !cap_matches(account, job.provider))
@@ -637,6 +625,24 @@ const trim_jobs = (jobs: JobRecord[]) => {
 	}
 };
 
+// Put a job's record last, rebuilt from its previous one; returns
+// that previous record.
+const put_job = (
+	ledger: Ledger,
+	provider: string,
+	id: string,
+	make: (previous?: JobRecord) => Omit<JobRecord, 'id' | 'provider'>,
+) => {
+	const index = ledger.jobs.findIndex(
+		(job) => job.id === id && job.provider === provider,
+	);
+	const previous = index >= 0 ? ledger.jobs[index] : undefined;
+	if (index >= 0) ledger.jobs.splice(index, 1);
+	ledger.jobs.push({ id, provider, ...make(previous) });
+	trim_jobs(ledger.jobs);
+	return previous;
+};
+
 const add_spend = (
 	provider: string,
 	usage: SpendUsage | null | undefined,
@@ -645,31 +651,26 @@ const add_spend = (
 	if (!usage || !configured_spend_caps().length) return;
 	if (!ACCOUNT_PATTERN.test(provider)) return;
 	const reported = is_amount(usage.usd) || is_amount(usage.credits);
-	let usd = is_amount(usage.usd) ? usage.usd : 0;
-	let credits = is_amount(usage.credits) ? usage.credits : 0;
+	let usd = amount_of(usage.usd);
+	let credits = amount_of(usage.credits);
 	if (usd === 0 && credits === 0 && !options.job_id) return;
 	const now = options.now ?? new Date();
 	const ledger = load();
 	if (options.job_id) {
-		const index = ledger.jobs.findIndex(
-			(job) => job.id === options.job_id && job.provider === provider,
+		const previous = put_job(
+			ledger,
+			provider,
+			options.job_id,
+			(before) => ({
+				usd: Math.max(before?.usd ?? 0, usd),
+				credits: Math.max(before?.credits ?? 0, credits),
+				...(before?.reserved && !(options.terminal && reported)
+					? { reserved: before.reserved }
+					: {}),
+			}),
 		);
-		const previous = index >= 0 ? ledger.jobs[index] : undefined;
-		const observed = { usd, credits };
 		usd = Math.max(0, usd - (previous?.usd ?? 0));
 		credits = Math.max(0, credits - (previous?.credits ?? 0));
-		const keep_reservation =
-			previous?.reserved && !(options.terminal && reported);
-		const record: JobRecord = {
-			id: options.job_id,
-			provider,
-			usd: Math.max(previous?.usd ?? 0, observed.usd),
-			credits: Math.max(previous?.credits ?? 0, observed.credits),
-			...(keep_reservation ? { reserved: previous.reserved } : {}),
-		};
-		if (index >= 0) ledger.jobs.splice(index, 1);
-		ledger.jobs.push(record);
-		trim_jobs(ledger.jobs);
 		if (usd === 0 && credits === 0) {
 			save(ledger);
 			return;
@@ -698,28 +699,20 @@ export const reserve_job_spend = (
 		if (!configured_spend_caps().length) return;
 		if (!ACCOUNT_PATTERN.test(provider) || job_id.length > 200)
 			return;
-		const usd = is_amount(bound.usd) ? bound.usd : 0;
-		const credits = is_amount(bound.credits) ? bound.credits : 0;
+		const usd = amount_of(bound.usd);
+		const credits = amount_of(bound.credits);
 		if (usd === 0 && credits === 0) return;
 		const ledger = load();
-		const index = ledger.jobs.findIndex(
-			(job) => job.id === job_id && job.provider === provider,
-		);
-		const previous = index >= 0 ? ledger.jobs[index] : undefined;
-		if (index >= 0) ledger.jobs.splice(index, 1);
-		ledger.jobs.push({
-			id: job_id,
-			provider,
-			usd: previous?.usd ?? 0,
-			credits: previous?.credits ?? 0,
+		put_job(ledger, provider, job_id, (before) => ({
+			usd: before?.usd ?? 0,
+			credits: before?.credits ?? 0,
 			reserved: {
 				usd,
 				credits,
 				day: day_key(now),
 				month: month_key(now),
 			},
-		});
-		trim_jobs(ledger.jobs);
+		}));
 		save(ledger);
 	} catch (error) {
 		warn_once('update', error);
@@ -769,8 +762,6 @@ const estimate_for = (key: string) => {
 	return { usd, credits };
 };
 const waiters = new Set<() => void>();
-
-const amount_of = (value: unknown) => (is_amount(value) ? value : 0);
 
 const pending_totals = (account: string, unit: SpendUnit) => {
 	let total = 0;
@@ -1057,28 +1048,20 @@ export const get_spend_snapshot = (now = new Date()) => {
 	const period_snapshot = (
 		account: string,
 		period: SpendPeriod,
-	): SpendPeriodSnapshot => ({
-		period: period === 'daily' ? day_key(now) : month_key(now),
-		reset_at: period_reset(period, now).toISOString(),
-		usd: account_totals(ledger, account, period, 'usd', now),
-		credits: account_totals(ledger, account, period, 'credits', now),
-		reserved_usd: reserved_totals(
-			ledger,
-			account,
-			period,
-			'usd',
-			now,
-		),
-		reserved_credits: reserved_totals(
-			ledger,
-			account,
-			period,
-			'credits',
-			now,
-		),
-		cap_usd: cap_for(account, period, 'usd'),
-		cap_credits: cap_for(account, period, 'credits'),
-	});
+	): SpendPeriodSnapshot => {
+		const total = (sum: typeof account_totals, unit: SpendUnit) =>
+			sum(ledger, account, period, unit, now);
+		return {
+			period: period_key(period, now),
+			reset_at: period_reset(period, now).toISOString(),
+			usd: total(account_totals, 'usd'),
+			credits: total(account_totals, 'credits'),
+			reserved_usd: total(reserved_totals, 'usd'),
+			reserved_credits: total(reserved_totals, 'credits'),
+			cap_usd: cap_for(account, period, 'usd'),
+			cap_credits: cap_for(account, period, 'credits'),
+		};
+	};
 	const snapshot: Record<string, SpendAccountSnapshot> = {};
 	for (const account of [...accounts].sort()) {
 		const providers = Object.keys(ledger.providers)

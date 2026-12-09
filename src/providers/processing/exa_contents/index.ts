@@ -1,16 +1,19 @@
 import * as v from 'valibot';
 import { is_gone_status } from '../../../common/archive_fallback.js';
-import { provider_json_request } from '../../../common/provider_request.js';
+import {
+	count_words,
+	plain_input_error,
+	provider_json_request,
+	terminal_error,
+} from '../../../common/provider_request.js';
 import {
 	sanitize_exa_control_metadata,
 	sanitize_exa_statuses,
 } from '../../../common/provider_sanitization.js';
 import { set_response_metadata } from '../../../common/response_metadata.js';
 import {
-	ErrorType,
 	ProcessingProvider,
 	ProcessingResult,
-	ProviderError,
 } from '../../../common/types.js';
 import {
 	validate_api_key,
@@ -70,8 +73,7 @@ export class ExaContentsProvider implements ProcessingProvider {
 		const items = Array.isArray(idsOrUrls) ? idsOrUrls : [idsOrUrls];
 
 		if (items.length === 0) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
+			throw plain_input_error(
 				'At least one ID must be provided',
 				this.name,
 			);
@@ -95,8 +97,7 @@ export class ExaContentsProvider implements ProcessingProvider {
 		if (url_like.length > 0)
 			validate_processing_urls(url_like, this.name);
 		if (url_like.length > 0 && url_like.length !== items.length) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
+			throw plain_input_error(
 				'Do not mix Exa result IDs and URLs in one contents request',
 				this.name,
 			);
@@ -170,9 +171,7 @@ export class ExaContentsProvider implements ProcessingProvider {
 						failed_urls.add(result.id ?? result.url);
 						continue;
 					}
-					const word_count = content
-						.split(/\s+/)
-						.filter(Boolean).length;
+					const word_count = count_words(content);
 					total_word_count += word_count;
 
 					// Add to combined content
@@ -210,12 +209,10 @@ export class ExaContentsProvider implements ProcessingProvider {
 				}
 
 				if (raw_contents.length === 0) {
-					throw new ProviderError(
-						ErrorType.PROVIDER_ERROR,
+					throw terminal_error(
 						'No content returned from Exa contents',
 						this.name,
 						{
-							retryable: false,
 							cause: 'no_content',
 							...(gone_urls.length ? { gone_urls } : {}),
 						},

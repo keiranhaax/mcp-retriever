@@ -1,6 +1,10 @@
 import * as v from 'valibot';
 import { is_gone_message } from '../../../common/archive_fallback.js';
-import { provider_json_request } from '../../../common/provider_request.js';
+import {
+	count_words,
+	provider_json_request,
+	terminal_error,
+} from '../../../common/provider_request.js';
 import { set_response_metadata } from '../../../common/response_metadata.js';
 import {
 	ErrorType,
@@ -126,12 +130,10 @@ export class TavilyExtractProvider implements ProcessingProvider {
 				if (data.results.length === 0) {
 					// A deterministic empty extraction must not be retried:
 					// the second paid call returns the same nothing.
-					throw new ProviderError(
-						ErrorType.PROVIDER_ERROR,
+					throw terminal_error(
 						'No content extracted from URL',
 						this.name,
 						{
-							retryable: false,
 							cause: 'no_content',
 							...(gone_urls.length ? { gone_urls } : {}),
 						},
@@ -150,9 +152,7 @@ export class TavilyExtractProvider implements ProcessingProvider {
 					.join('\n\n');
 
 				// Calculate total word count
-				const word_count = combined_content
-					.split(/\s+/)
-					.filter(Boolean).length;
+				const word_count = count_words(combined_content);
 
 				// Include any failed URLs in metadata
 				const failed_urls =

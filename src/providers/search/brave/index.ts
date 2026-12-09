@@ -1,5 +1,4 @@
 import * as v from 'valibot';
-import { provider_json_request } from '../../../common/provider_request.js';
 import {
 	apply_search_operators,
 	build_query_with_operators,
@@ -17,6 +16,7 @@ import {
 } from '../../../common/types.js';
 import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
+import { brave_request } from './params.js';
 
 const brave_search_response_schema = v.object({
 	web: v.optional(
@@ -88,14 +88,11 @@ export class BraveSearchProvider implements SearchProvider {
 			text_decorations: 'false',
 		});
 
-		return provider_json_request(
+		return brave_request(
 			this.name,
+			`/web/search?${query_params}`,
 			{
-				url: `${config.search.brave.base_url}/web/search?${query_params}`,
-				headers: {
-					Accept: 'application/json',
-					'X-Subscription-Token': api_key,
-				},
+				api_key,
 				timeout_ms: config.search.brave.timeout,
 				schema: brave_search_response_schema,
 				operation: 'fetch search results',

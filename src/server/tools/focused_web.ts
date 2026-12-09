@@ -3,20 +3,23 @@ import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
 import { presentation_schema } from '../../common/presentation.js';
 import { input_error } from '../../common/errors.js';
-import { ErrorType, ProviderError } from '../../common/types.js';
 import { validate_processing_urls } from '../../common/validation.js';
 import {
 	define_presented_tool,
 	distinct_urls,
+	read_only_annotations,
 } from './define_tool.js';
-import { get_extract_provider } from './web_extract.js';
+import {
+	default_modes,
+	get_extract_provider,
+	type WebExtractProvider,
+} from './web_extract.js';
+import {
+	invalid_input,
+	optional_described,
+	optional_integer,
+} from './tool_inputs.js';
 
-const read_modes = {
-	tavily: 'extract',
-	exa: 'contents',
-	firecrawl: 'scrape',
-	context: 'highlights',
-} as const;
 const url_schema = v.pipe(
 	v.string(),
 	v.minLength(1),
@@ -28,9 +31,9 @@ export const register_web_read = (
 	server: McpServer<GenericSchema>,
 ) => {
 	const available = (
-		Object.keys(read_modes) as Array<keyof typeof read_modes>
+		Object.keys(default_modes) as WebExtractProvider[]
 	).filter((provider) =>
-		get_extract_provider(provider, read_modes[provider]),
+		get_extract_provider(provider, default_modes[provider]),
 	);
 	if (!available.length) return;
 	define_presented_tool(
@@ -39,12 +42,7 @@ export const register_web_read = (
 			name: 'web_read',
 			description:
 				'Read 1-20 public URLs with basic Tavily extraction, Exa contents, Firecrawl scraping, or Context.dev query highlights (query required). Returns source evidence, not synthesis. No crawl, actions, or advanced provider options.',
-			annotations: {
-				readOnlyHint: true,
-				destructiveHint: false,
-				idempotentHint: true,
-				openWorldHint: true,
-			},
+			annotations: read_only_annotations,
 			category: 'processing',
 			provider: (input) => input.provider,
 			// A list costs per page: the estimate is kept per URL.
@@ -62,20 +60,14 @@ export const register_web_read = (
 						),
 					),
 				),
-				chunks_per_source: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(5),
-						v.description('Tavily only; requires a non-empty query.'),
-					),
+				chunks_per_source: optional_integer(
+					1,
+					5,
+					'Tavily only; requires a non-empty query.',
 				),
-				format: v.optional(
-					v.pipe(
-						v.picklist(['markdown', 'text']),
-						v.description('Tavily only; defaults to markdown.'),
-					),
+				format: optional_described(
+					v.picklist(['markdown', 'text']),
+					'Tavily only; defaults to markdown.',
 				),
 				url: v.union([
 					url_schema,
@@ -92,8 +84,7 @@ export const register_web_read = (
 				provider !== 'tavily' &&
 				(chunks_per_source !== undefined || format !== undefined)
 			)
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'Tavily extraction controls require provider=tavily',
 					'web_read',
 					{ retryable: false },
@@ -112,7 +103,7 @@ export const register_web_read = (
 					'web_read',
 				);
 			validate_processing_urls(url, 'web_read');
-			const operation = read_modes[provider];
+			const operation = default_modes[provider];
 			const selected = get_extract_provider(provider, operation);
 			if (!selected)
 				throw input_error(
@@ -158,11 +149,9 @@ const register_site_tool = (
 			schema: v.strictObject({
 				...presentation_schema.entries,
 				url: url_schema,
-				extract_depth: v.optional(
-					v.pipe(
-						v.picklist(['basic', 'advanced']),
-						v.description('Extraction depth; defaults to basic.'),
-					),
+				extract_depth: optional_described(
+					v.picklist(['basic', 'advanced']),
+					'Extraction depth; defaults to basic.',
 				),
 			}),
 		},

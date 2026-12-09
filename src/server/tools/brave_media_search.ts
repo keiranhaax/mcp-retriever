@@ -4,8 +4,16 @@ import * as v from 'valibot';
 import { is_api_key_valid } from '../../common/validation.js';
 import { config } from '../../config/env.js';
 import { BraveMediaSearchProvider } from '../../providers/search/brave_media/index.js';
-import { define_legacy_tool } from './define_tool.js';
+import {
+	define_legacy_tool,
+	read_only_annotations,
+} from './define_tool.js';
 import { tool_descriptions } from './descriptions.js';
+import {
+	optional_described,
+	optional_integer,
+	optional_text,
+} from './tool_inputs.js';
 
 let provider: BraveMediaSearchProvider | null = null;
 
@@ -31,12 +39,7 @@ export const register_brave_media_search = (
 		{
 			name: 'brave_media_search',
 			description: tool_descriptions.brave_media_search,
-			annotations: {
-				readOnlyHint: true,
-				destructiveHint: false,
-				idempotentHint: true,
-				openWorldHint: true,
-			},
+			annotations: read_only_annotations,
 			category: 'search',
 			provider: 'brave_media',
 			schema: v.object({
@@ -50,76 +53,22 @@ export const register_brave_media_search = (
 					v.picklist(['images', 'videos']),
 					v.description('Media type'),
 				),
-				count: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(200),
-						v.description(
-							'Number of results (images 1-200, default 20; videos 1-50)',
-						),
-					),
+				count: optional_integer(
+					1,
+					200,
+					'Number of results (images 1-200, default 20; videos 1-50)',
 				),
-				offset: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(0),
-						v.maxValue(9),
-						v.description('Page offset for pagination'),
-					),
-				),
-				country: v.optional(
-					v.pipe(
-						v.string(),
-						v.maxLength(3),
-						v.description('2-letter country code'),
-					),
-				),
-				search_lang: v.optional(
-					v.pipe(
-						v.string(),
-						v.maxLength(16),
-						v.description('Search language code'),
-					),
-				),
+				offset: optional_integer(0, 9, 'Page offset for pagination'),
+				country: optional_text(3, '2-letter country code'),
+				search_lang: optional_text(16, 'Search language code'),
 				// Images take off or strict; the handler checks per type.
-				safesearch: v.optional(
-					v.pipe(
-						v.picklist(['off', 'moderate', 'strict']),
-						v.description('SafeSearch level'),
-					),
+				safesearch: optional_described(
+					v.picklist(['off', 'moderate', 'strict']),
+					'SafeSearch level',
 				),
-				freshness: v.optional(
-					v.pipe(
-						v.string(),
-						// pd, pw, pm, py or YYYY-MM-DDtoYYYY-MM-DD.
-						v.maxLength(22),
-						v.description('Freshness filter'),
-					),
-				),
+				freshness: optional_text(22, 'Freshness filter'),
 			}),
 		},
-		async ({
-			query,
-			type,
-			count,
-			offset,
-			country,
-			search_lang,
-			safesearch,
-			freshness,
-		}) =>
-			provider!.search({
-				query,
-				type,
-				count,
-				offset,
-				country,
-				search_lang,
-				safesearch,
-				freshness,
-			}),
+		async (input) => provider!.search(input),
 	);
 };

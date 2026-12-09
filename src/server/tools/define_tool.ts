@@ -76,6 +76,14 @@ interface PresentationInput {
 	output_budget_bytes?: number;
 }
 
+/** Annotations shared by the tools that only read from the web. */
+export const read_only_annotations: ToolAnnotations = {
+	readOnlyHint: true,
+	destructiveHint: false,
+	idempotentHint: true,
+	openWorldHint: true,
+};
+
 /** Distinct values of a URL input, at least 1: the units a read covers. */
 export const distinct_urls = (url: unknown): number =>
 	Array.isArray(url) ? Math.max(1, new Set(url).size) : 1;

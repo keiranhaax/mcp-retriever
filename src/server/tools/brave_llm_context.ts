@@ -4,8 +4,17 @@ import * as v from 'valibot';
 import { is_api_key_valid } from '../../common/validation.js';
 import { config } from '../../config/env.js';
 import { BraveLlmContextProvider } from '../../providers/processing/brave_llm_context/index.js';
-import { define_legacy_tool } from './define_tool.js';
+import {
+	define_legacy_tool,
+	read_only_annotations,
+} from './define_tool.js';
 import { tool_descriptions } from './descriptions.js';
+import {
+	optional_boolean,
+	optional_described,
+	optional_integer,
+	optional_text,
+} from './tool_inputs.js';
 
 let provider: BraveLlmContextProvider | null = null;
 
@@ -37,12 +46,7 @@ export const register_brave_llm_context = (
 		{
 			name: 'brave_llm_context',
 			description: tool_descriptions.brave_llm_context,
-			annotations: {
-				readOnlyHint: true,
-				destructiveHint: false,
-				idempotentHint: true,
-				openWorldHint: true,
-			},
+			annotations: read_only_annotations,
 			category: 'processing',
 			provider: 'brave_llm_context',
 			schema: v.object({
@@ -55,106 +59,49 @@ export const register_brave_llm_context = (
 					),
 				),
 				// The ranges are the ones the provider enforces.
-				count: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(50),
-						v.description('Max search results to consider (1-50).'),
-					),
+				count: optional_integer(
+					1,
+					50,
+					'Max search results to consider (1-50).',
 				),
-				maximum_number_of_urls: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(50),
-						v.description(
-							'Max different URLs to include in context.',
-						),
-					),
+				maximum_number_of_urls: optional_integer(
+					1,
+					50,
+					'Max different URLs to include in context.',
 				),
-				maximum_number_of_tokens: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1024),
-						v.maxValue(32768),
-						v.description(
-							'Approx max tokens in context (max 32768).',
-						),
-					),
+				maximum_number_of_tokens: optional_integer(
+					1024,
+					32768,
+					'Approx max tokens in context (max 32768).',
 				),
-				maximum_number_of_snippets: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(256),
-						v.description(
-							'Max snippets/chunks in context (max 256).',
-						),
-					),
+				maximum_number_of_snippets: optional_integer(
+					1,
+					256,
+					'Max snippets/chunks in context (max 256).',
 				),
-				context_threshold_mode: v.optional(
-					v.pipe(
-						v.picklist(['disabled', 'strict', 'lenient', 'balanced']),
-						v.description('Threshold for including content'),
-					),
+				context_threshold_mode: optional_described(
+					v.picklist(['disabled', 'strict', 'lenient', 'balanced']),
+					'Threshold for including content',
 				),
-				maximum_number_of_tokens_per_url: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(512),
-						v.maxValue(8192),
-						v.description('Approx max tokens per URL (max 8192).'),
-					),
+				maximum_number_of_tokens_per_url: optional_integer(
+					512,
+					8192,
+					'Approx max tokens per URL (max 8192).',
 				),
-				maximum_number_of_snippets_per_url: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(100),
-						v.description('Max snippets per URL (max 100).'),
-					),
+				maximum_number_of_snippets_per_url: optional_integer(
+					1,
+					100,
+					'Max snippets per URL (max 100).',
 				),
-				freshness: v.optional(
-					v.pipe(
-						v.string(),
-						v.maxLength(64),
-						v.description('Freshness filter'),
-					),
+				freshness: optional_text(64, 'Freshness filter'),
+				country: optional_text(64, 'Country code'),
+				search_lang: optional_text(64, 'Search language code'),
+				enable_local: optional_boolean(
+					'Enable Brave local recall explicitly.',
 				),
-				country: v.optional(
-					v.pipe(
-						v.string(),
-						v.maxLength(64),
-						v.description('Country code'),
-					),
-				),
-				search_lang: v.optional(
-					v.pipe(
-						v.string(),
-						v.maxLength(64),
-						v.description('Search language code'),
-					),
-				),
-				enable_local: v.optional(
-					v.pipe(
-						v.boolean(),
-						v.description('Enable Brave local recall explicitly.'),
-					),
-				),
-				goggles: v.optional(
-					v.pipe(
-						v.union([v.string(), v.array(v.string())]),
-						v.description(
-							'Brave Goggles URL or inline definition for reranking.',
-						),
-					),
+				goggles: optional_described(
+					v.union([v.string(), v.array(v.string())]),
+					'Brave Goggles URL or inline definition for reranking.',
 				),
 				loc_lat: v.optional(
 					v.pipe(v.number(), v.minValue(-90), v.maxValue(90)),
@@ -170,48 +117,7 @@ export const register_brave_llm_context = (
 				loc_postal_code: v.optional(location_text),
 			}),
 		},
-		async ({
-			query,
-			count,
-			maximum_number_of_urls,
-			maximum_number_of_tokens,
-			maximum_number_of_snippets,
-			context_threshold_mode,
-			maximum_number_of_tokens_per_url,
-			maximum_number_of_snippets_per_url,
-			freshness,
-			country,
-			search_lang,
-			enable_local,
-			goggles,
-			loc_lat,
-			loc_long,
-			loc_city,
-			loc_state,
-			loc_state_name,
-			loc_country,
-			loc_postal_code,
-		}) =>
-			provider!.get_context(query, {
-				count,
-				maximum_number_of_urls,
-				maximum_number_of_tokens,
-				maximum_number_of_snippets,
-				context_threshold_mode,
-				maximum_number_of_tokens_per_url,
-				maximum_number_of_snippets_per_url,
-				freshness,
-				country,
-				search_lang,
-				enable_local,
-				goggles,
-				loc_lat,
-				loc_long,
-				loc_city,
-				loc_state,
-				loc_state_name,
-				loc_country,
-				loc_postal_code,
-			}),
+		async ({ query, ...options }) =>
+			provider!.get_context(query, options),
 	);
 };

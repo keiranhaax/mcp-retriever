@@ -1,4 +1,8 @@
 import * as v from 'valibot';
+import {
+	count_words,
+	terminal_error,
+} from '../../../common/provider_request.js';
 import { handle_provider_error } from '../../../common/errors.js';
 import {
 	cancel_firecrawl_job,
@@ -9,19 +13,16 @@ import {
 	make_firecrawl_request,
 	poll_firecrawl_job,
 	record_firecrawl_credits,
+	single_firecrawl_url,
 	validate_firecrawl_response,
 } from '../../../common/firecrawl_utils.js';
 import { retry_with_backoff } from '../../../common/retry.js';
 import {
-	ErrorType,
 	ProcessingProvider,
 	ProcessingResult,
 	ProviderError,
 } from '../../../common/types.js';
-import {
-	validate_api_key,
-	validate_processing_urls,
-} from '../../../common/validation.js';
+import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
 import { http_json } from '../../../common/http.js';
 import { parse_provider_response } from '../../../common/provider_response.js';
@@ -148,11 +149,10 @@ const safe_continuation = (
 	try {
 		continuation = new URL(next, status_url);
 	} catch {
-		throw new ProviderError(
-			ErrorType.PROVIDER_ERROR,
+		throw terminal_error(
 			'Invalid crawl continuation URL',
 			provider_name,
-			{ retryable: false, job_id },
+			{ job_id },
 		);
 	}
 	const expected = new URL(status_url);
@@ -163,11 +163,10 @@ const safe_continuation = (
 		continuation.password ||
 		continuation.hash
 	) {
-		throw new ProviderError(
-			ErrorType.PROVIDER_ERROR,
+		throw terminal_error(
 			'Unsafe crawl continuation URL',
 			provider_name,
-			{ retryable: false, job_id },
+			{ job_id },
 		);
 	}
 	return continuation.href;
@@ -205,11 +204,9 @@ const read_continuation = async (
 			'Crawl pagination failed',
 		);
 		if (page.status !== 'completed') {
-			throw new ProviderError(
-				ErrorType.PROVIDER_ERROR,
+			throw terminal_error(
 				'Crawl pagination did not complete',
 				provider_name,
-				{ retryable: false },
 			);
 		}
 		return page;
@@ -228,15 +225,7 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 		extract_depth: 'basic' | 'advanced' = 'basic',
 	): Promise<ProcessingResult> {
 		// Crawl only works with a single URL (the starting point)
-		const urls = validate_processing_urls(url, this.name);
-		if (urls.length !== 1) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
-				'This mode requires exactly one URL',
-				this.name,
-			);
-		}
-		const crawl_url = urls[0];
+		const crawl_url = single_firecrawl_url(url, this.name);
 
 		const crawl_request = async () => {
 			const api_key = validate_api_key(
@@ -342,11 +331,10 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 					['failed', 'cancelled', 'error'].includes(polled.status)
 				) {
 					if (!polled.data?.length) {
-						throw new ProviderError(
-							ErrorType.PROVIDER_ERROR,
+						throw terminal_error(
 							`Job failed: ${polled.status}`,
 							this.name,
-							{ retryable: false, job_id },
+							{ job_id },
 						);
 					}
 					status_data = polled;
@@ -405,12 +393,10 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 						};
 						throw continuation_error;
 					}
-					throw new ProviderError(
-						ErrorType.PROVIDER_ERROR,
-						'Crawl returned no data',
-						this.name,
-						{ retryable: false, cause: 'no_content', job_id },
-					);
+					throw terminal_error('Crawl returned no data', this.name, {
+						cause: 'no_content',
+						job_id,
+					});
 				}
 
 				// Filter out failed pages
@@ -421,11 +407,10 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 				);
 
 				if (successful_pages.length === 0) {
-					throw new ProviderError(
-						ErrorType.PROVIDER_ERROR,
+					throw terminal_error(
 						'All crawled pages failed to extract content',
 						this.name,
-						{ retryable: false, cause: 'no_content', job_id },
+						{ cause: 'no_content', job_id },
 					);
 				}
 
@@ -444,9 +429,7 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 					.join('\n\n');
 
 				// Calculate total word count
-				const word_count = combined_content
-					.split(/\s+/)
-					.filter(Boolean).length;
+				const word_count = count_words(combined_content);
 
 				// Get title from first successful result if available
 				const title_value = successful_pages[0]?.metadata?.title;

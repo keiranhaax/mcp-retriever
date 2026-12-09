@@ -107,19 +107,18 @@ export const retry_with_backoff = async <T>(
 	options_or_max_retries: number | RetryOptions = 1,
 	legacy_initial_delay = 250,
 ): Promise<T> => {
-	const options =
+	const given: RetryOptions =
 		typeof options_or_max_retries === 'number'
 			? {
 					max_retries: options_or_max_retries,
 					initial_delay: legacy_initial_delay,
-					retry_if: is_retryable_error,
 				}
-			: {
-					max_retries: options_or_max_retries.max_retries ?? 1,
-					initial_delay: options_or_max_retries.initial_delay ?? 250,
-					retry_if:
-						options_or_max_retries.retry_if ?? is_retryable_error,
-				};
+			: options_or_max_retries;
+	const options = {
+		max_retries: given.max_retries ?? 1,
+		initial_delay: given.initial_delay ?? 250,
+		retry_if: given.retry_if ?? is_retryable_error,
+	};
 	if (
 		!Number.isInteger(options.max_retries) ||
 		options.max_retries < 0 ||
@@ -137,10 +136,7 @@ export const retry_with_backoff = async <T>(
 			'initial_delay must be finite and non-negative',
 		);
 	}
-	const timeout_ms =
-		typeof options_or_max_retries === 'number'
-			? undefined
-			: options_or_max_retries.timeout_ms;
+	const { timeout_ms } = given;
 	if (
 		timeout_ms !== undefined &&
 		(!Number.isSafeInteger(timeout_ms) ||
@@ -165,11 +161,7 @@ export const retry_with_backoff = async <T>(
 	timer?.unref?.();
 	const deadline =
 		timeout_ms === undefined ? undefined : Date.now() + timeout_ms;
-	const caller_signal = combine_request_signal(
-		typeof options_or_max_retries === 'number'
-			? undefined
-			: options_or_max_retries.signal,
-	);
+	const caller_signal = combine_request_signal(given.signal);
 	const signal =
 		timeout_ms === undefined
 			? caller_signal

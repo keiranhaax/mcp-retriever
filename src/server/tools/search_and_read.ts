@@ -28,21 +28,18 @@ import {
 import { ErrorType, ProviderError } from '../../common/types.js';
 import { is_valid_url } from '../../common/validation.js';
 import { run_provider_call } from './provider_call.js';
+import { defaulted_integer } from './tool_inputs.js';
 import {
 	get_available_providers as search_providers,
 	get_search_provider,
 } from './web_search.js';
 import {
 	get_available_providers as extract_providers,
+	default_modes,
 	get_extract_provider,
+	type WebExtractProvider,
 } from './web_extract.js';
 
-const modes: Record<string, string> = {
-	tavily: 'extract',
-	exa: 'contents',
-	firecrawl: 'scrape',
-	context: 'highlights',
-};
 // Context.dev highlights need a relevance query; its limit is 2000.
 const HIGHLIGHT_QUERY_CHARS = 2000;
 // Matches the per-provider slot limit; more would only queue in http.ts.
@@ -52,29 +49,13 @@ const workflow_output_schema: v.GenericSchema<{
 	data?: unknown;
 	error?: PublicErrorMetadata;
 }> = create_output_schema(search_read_data_schema);
-const integer = (
-	min: number,
-	max: number,
-	value: number,
-	description: string,
-) =>
-	v.optional(
-		v.pipe(
-			v.number(),
-			v.integer(),
-			v.minValue(min),
-			v.maxValue(max),
-			v.description(description),
-		),
-		value,
-	);
 
 export const register_search_and_read = (
 	server: McpServer<v.GenericSchema>,
 ) => {
 	const searches = search_providers();
 	const extracts = extract_providers().filter(
-		(name) => name in modes,
+		(name) => name in default_modes,
 	);
 	if (!searches.length || !extracts.length) return;
 	server.tool(
@@ -93,31 +74,31 @@ export const register_search_and_read = (
 				query: v.pipe(v.string(), v.minLength(1), v.maxLength(5000)),
 				search_provider: v.picklist(searches),
 				extract_provider: v.picklist(extracts),
-				max_sources: integer(
+				max_sources: defaulted_integer(
 					1,
 					5,
 					3,
 					'Maximum unique search hits to attempt reading; default 3.',
 				),
-				search_limit: integer(
+				search_limit: defaulted_integer(
 					1,
 					20,
 					5,
 					'Maximum search hits considered; must be at least max_sources; default 5.',
 				),
-				max_requests: integer(
+				max_requests: defaulted_integer(
 					2,
 					20,
 					8,
 					'Maximum provider HTTP attempts including retries, not credits; default 8.',
 				),
-				timeout_ms: integer(
+				timeout_ms: defaulted_integer(
 					100,
 					60000,
 					30000,
 					'Whole workflow deadline in milliseconds; default 30000.',
 				),
-				output_budget_bytes: integer(
+				output_budget_bytes: defaulted_integer(
 					2048,
 					80000,
 					12000,
@@ -156,7 +137,7 @@ export const register_search_and_read = (
 				const search = get_search_provider(search_provider);
 				const extract = get_extract_provider(
 					extract_provider,
-					modes[extract_provider],
+					default_modes[extract_provider as WebExtractProvider],
 				);
 				if (!search || !extract)
 					throw input_error(

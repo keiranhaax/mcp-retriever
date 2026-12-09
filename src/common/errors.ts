@@ -139,22 +139,25 @@ export class LegacyRetentionError extends ProviderError {
 	}
 }
 
-export type PublicErrorKind =
-	| 'authentication'
-	| 'entitlement'
-	| 'rate_limit'
-	| 'timeout'
-	| 'cancelled'
-	| 'endpoint_mismatch'
-	| 'bad_input'
-	| 'storage_failure'
-	| 'request_budget'
-	| 'queue_full'
-	| 'spend_cap'
-	| 'provider_cooldown'
-	| 'no_content'
-	| 'no_results'
-	| 'upstream_failure';
+export const PUBLIC_ERROR_KINDS = [
+	'authentication',
+	'entitlement',
+	'rate_limit',
+	'timeout',
+	'cancelled',
+	'endpoint_mismatch',
+	'bad_input',
+	'storage_failure',
+	'request_budget',
+	'queue_full',
+	'spend_cap',
+	'provider_cooldown',
+	'no_content',
+	'no_results',
+	'upstream_failure',
+] as const;
+
+export type PublicErrorKind = (typeof PUBLIC_ERROR_KINDS)[number];
 
 export interface PublicErrorMetadata {
 	kind: PublicErrorKind;
@@ -189,6 +192,12 @@ const job_id_schema = v.pipe(v.string(), v.uuid());
 const valid_date = (value: unknown): value is Date =>
 	value instanceof Date && Number.isFinite(value.getTime());
 
+const is_http_status = (value: unknown): value is number =>
+	typeof value === 'number' &&
+	Number.isInteger(value) &&
+	value >= 100 &&
+	value <= 599;
+
 // Only bounded identifiers and classifications cross the public boundary.
 // Never infer a kind from arbitrary messages or serialize upstream details.
 export const public_error_metadata = (
@@ -214,15 +223,8 @@ export const public_error_metadata = (
 			: undefined;
 	if (safe_identifier(error.provider, 64))
 		metadata.provider = error.provider;
-	const status = details?.status;
-	if (
-		typeof status === 'number' &&
-		Number.isInteger(status) &&
-		status >= 100 &&
-		status <= 599
-	) {
-		metadata.http_status = status;
-	}
+	if (is_http_status(details?.status))
+		metadata.http_status = details.status;
 
 	if (
 		details?.cause === 'cancelled' ||
@@ -253,14 +255,8 @@ export const public_error_metadata = (
 		metadata.kind = 'provider_cooldown';
 		if (valid_date(details.retry_time))
 			metadata.retry_at = details.retry_time.toISOString();
-		const trigger_status = details.trigger_status;
-		if (
-			typeof trigger_status === 'number' &&
-			Number.isInteger(trigger_status) &&
-			trigger_status >= 100 &&
-			trigger_status <= 599
-		)
-			metadata.trigger_status = trigger_status;
+		if (is_http_status(details.trigger_status))
+			metadata.trigger_status = details.trigger_status;
 	} else {
 		switch (error.type) {
 			case ErrorType.ENTITLEMENT_REQUIRED:

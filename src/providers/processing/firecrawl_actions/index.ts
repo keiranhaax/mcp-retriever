@@ -1,22 +1,22 @@
 import * as v from 'valibot';
+import {
+	count_words,
+	terminal_error,
+} from '../../../common/provider_request.js';
 import { handle_provider_error } from '../../../common/errors.js';
 import {
 	firecrawl_credits,
 	make_firecrawl_request,
 	record_firecrawl_credits,
+	single_firecrawl_url,
 	validate_firecrawl_response,
 } from '../../../common/firecrawl_utils.js';
 import { retry_with_backoff } from '../../../common/retry.js';
 import {
-	ErrorType,
 	ProcessingProvider,
 	ProcessingResult,
-	ProviderError,
 } from '../../../common/types.js';
-import {
-	validate_api_key,
-	validate_processing_urls,
-} from '../../../common/validation.js';
+import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
 
 const firecrawl_actions_response_schema = v.object({
@@ -39,25 +39,21 @@ const firecrawl_actions_response_schema = v.object({
 	error: v.optional(v.string()),
 });
 
-// Define the action types
-type ActionType =
-	| 'click'
-	| 'write'
-	| 'scroll'
-	| 'wait'
-	| 'executeJavascript'
-	| 'screenshot';
+type Action =
+	| { type: 'wait'; milliseconds: number }
+	| { type: 'scroll'; direction: 'down' }
+	| { type: 'click'; selector: string };
 
-interface Action {
-	type: ActionType;
-	selector?: string;
-	text?: string;
-	x?: number;
-	y?: number;
-	milliseconds?: number;
-	direction?: 'up' | 'down';
-	script?: string;
-}
+const describe_action = (action: Action) => {
+	switch (action.type) {
+		case 'click':
+			return `Click on ${action.selector}`;
+		case 'scroll':
+			return `Scroll ${action.direction}`;
+		case 'wait':
+			return `Wait for ${action.milliseconds}ms`;
+	}
+};
 
 export interface FirecrawlActionsOptions {
 	/** Also request a page screenshot; costs extra latency and credits. */
@@ -86,15 +82,7 @@ export class FirecrawlActionsProvider implements ProcessingProvider {
 			(options as FirecrawlActionsOptions | undefined)?.screenshot ===
 			true;
 		// Actions works with a single URL
-		const urls = validate_processing_urls(url, this.name);
-		if (urls.length !== 1) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
-				'This mode requires exactly one URL',
-				this.name,
-			);
-		}
-		const actions_url = urls[0];
+		const actions_url = single_firecrawl_url(url, this.name);
 
 		const actions_request = async () => {
 			const api_key = validate_api_key(
@@ -154,11 +142,10 @@ export class FirecrawlActionsProvider implements ProcessingProvider {
 
 				// Check if we have data
 				if (!actions_data.data) {
-					throw new ProviderError(
-						ErrorType.PROVIDER_ERROR,
+					throw terminal_error(
 						'No data returned from API',
 						this.name,
-						{ retryable: false, cause: 'no_content' },
+						{ cause: 'no_content' },
 					);
 				}
 
@@ -170,11 +157,10 @@ export class FirecrawlActionsProvider implements ProcessingProvider {
 					!actions_data.data.screenshot &&
 					!actions_data.data.actions?.screenshots?.length
 				) {
-					throw new ProviderError(
-						ErrorType.PROVIDER_ERROR,
+					throw terminal_error(
 						'No content extracted after performing actions',
 						this.name,
-						{ retryable: false, cause: 'no_content' },
+						{ cause: 'no_content' },
 					);
 				}
 
@@ -190,24 +176,10 @@ export class FirecrawlActionsProvider implements ProcessingProvider {
 					`# Content from ${actions_url} after interactions\n\n` +
 					`The following actions were performed before extraction:\n\n` +
 					actions
-						.map((action, index) => {
-							switch (action.type) {
-								case 'click':
-									return `${index + 1}. Click on ${action.selector || `coordinates (${action.x}, ${action.y})`}`;
-								case 'write':
-									return `${index + 1}. Write "${action.text}" ${action.selector ? `into ${action.selector}` : ''}`;
-								case 'scroll':
-									return `${index + 1}. Scroll ${action.direction || 'down'}`;
-								case 'wait':
-									return `${index + 1}. Wait ${action.milliseconds ? `for ${action.milliseconds}ms` : ''}`;
-								case 'executeJavascript':
-									return `${index + 1}. Execute JavaScript`;
-								case 'screenshot':
-									return `${index + 1}. Take screenshot`;
-								default:
-									return `${index + 1}. Perform ${String(action.type)} action`;
-							}
-						})
+						.map(
+							(action, index) =>
+								`${index + 1}. ${describe_action(action)}`,
+						)
 						.join('\n') +
 					'\n\n---\n\n' +
 					content;
@@ -221,9 +193,7 @@ export class FirecrawlActionsProvider implements ProcessingProvider {
 				];
 
 				// Calculate word count
-				const word_count = actions_description
-					.split(/\s+/)
-					.filter(Boolean).length;
+				const word_count = count_words(actions_description);
 
 				const result: ProcessingResult = {
 					content: actions_description,

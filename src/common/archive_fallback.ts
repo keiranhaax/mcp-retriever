@@ -121,8 +121,8 @@ export interface WaybackSnapshot {
 const snapshot_path =
 	/^\/web\/(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:[a-z]{2}_)?\/(https?:\/\/.+)$/;
 
-/** The page a web.archive.org capture URL points at, if it is one. */
-const archived_target = (raw: string): string | undefined => {
+/** The capture-path match of a web.archive.org capture URL, if it is one. */
+const capture_match = (raw: string) => {
 	let parsed: URL;
 	try {
 		parsed = new URL(raw);
@@ -134,8 +134,11 @@ const archived_target = (raw: string): string | undefined => {
 		parsed.hostname !== WAYBACK_HOST
 	)
 		return undefined;
-	return snapshot_path.exec(parsed.pathname + parsed.search)?.[7];
+	return snapshot_path.exec(parsed.pathname + parsed.search);
 };
+
+/** The page a web.archive.org capture URL points at, if it is one. */
+const archived_target = (raw: string) => capture_match(raw)?.[7];
 
 /**
  * Accept only a snapshot on web.archive.org with a parsable timestamp,
@@ -157,18 +160,7 @@ export const parse_wayback_snapshot = (
 		!snapshot.status?.startsWith('2')
 	)
 		return undefined;
-	let parsed: URL;
-	try {
-		parsed = new URL(snapshot.url);
-	} catch {
-		return undefined;
-	}
-	if (
-		(parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
-		parsed.hostname !== WAYBACK_HOST
-	)
-		return undefined;
-	const match = snapshot_path.exec(parsed.pathname + parsed.search);
+	const match = capture_match(snapshot.url);
 	if (!match) return undefined;
 	const [, year, month, day, hour, minute, second, target] = match;
 	const wanted = page_key(url);

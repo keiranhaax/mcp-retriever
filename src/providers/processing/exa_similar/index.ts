@@ -1,12 +1,14 @@
 import * as v from 'valibot';
-import { provider_json_request } from '../../../common/provider_request.js';
+import {
+	plain_input_error,
+	provider_json_request,
+	terminal_error,
+} from '../../../common/provider_request.js';
 import { sanitize_exa_control_metadata } from '../../../common/provider_sanitization.js';
 import { set_response_metadata } from '../../../common/response_metadata.js';
 import {
-	ErrorType,
 	ProcessingProvider,
 	ProcessingResult,
-	ProviderError,
 } from '../../../common/types.js';
 import {
 	validate_api_key,
@@ -59,8 +61,7 @@ export class ExaSimilarProvider implements ProcessingProvider {
 		);
 
 		if (Array.isArray(url) && url.length !== 1) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
+			throw plain_input_error(
 				'This mode requires exactly one URL',
 				this.name,
 			);
@@ -69,11 +70,7 @@ export class ExaSimilarProvider implements ProcessingProvider {
 		const target_url = Array.isArray(url) ? url[0] : url;
 
 		if (!target_url) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
-				'A URL must be provided',
-				this.name,
-			);
+			throw plain_input_error('A URL must be provided', this.name);
 		}
 
 		// Validate URL format
@@ -112,11 +109,10 @@ export class ExaSimilarProvider implements ProcessingProvider {
 				// changes. Thrown before the cache commit; the paid call
 				// still reports its cost.
 				if (data.results.length === 0) {
-					const empty = new ProviderError(
-						ErrorType.PROVIDER_ERROR,
+					const empty = terminal_error(
 						'No similar pages found',
 						this.name,
-						{ retryable: false, cause: 'no_results' },
+						{ cause: 'no_results' },
 					);
 					set_response_metadata(empty, controls, this.name);
 					throw empty;

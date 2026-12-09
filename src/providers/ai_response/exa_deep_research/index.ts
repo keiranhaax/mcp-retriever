@@ -86,9 +86,8 @@ export class ExaDeepResearchProvider implements SearchProvider {
 			outputSchema: params.output_schema ?? default_output_schema,
 		};
 
-		if (params.system_prompt) {
+		if (params.system_prompt)
 			request_body.systemPrompt = params.system_prompt;
-		}
 
 		// A paid synthesis run is never retried automatically.
 		return provider_json_request(
@@ -128,24 +127,22 @@ export class ExaDeepResearchProvider implements SearchProvider {
 					},
 				];
 
-				if (data.results?.length) {
-					results.push(
-						...data.results.map((result, index) => ({
-							title: result.title || 'Source',
-							url: result.url || '',
-							snippet:
-								result.text || result.summary || 'Source reference',
-							score: result.score ?? 0.9 - index * 0.01,
-							source_provider: this.name,
-							metadata: {
-								id: result.id,
-								author: result.author,
-								publishedDate: result.publishedDate,
-								type: 'source',
-							},
-						})),
-					);
-				}
+				results.push(
+					...(data.results ?? []).map((result, index) => ({
+						title: result.title || 'Source',
+						url: result.url || '',
+						snippet:
+							result.text || result.summary || 'Source reference',
+						score: result.score ?? 0.9 - index * 0.01,
+						source_provider: this.name,
+						metadata: {
+							id: result.id,
+							author: result.author,
+							publishedDate: result.publishedDate,
+							type: 'source',
+						},
+					})),
+				);
 
 				set_response_metadata(results, controls, this.name);
 				return results;

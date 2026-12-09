@@ -1,9 +1,11 @@
 import * as v from 'valibot';
+import { terminal_error } from '../../../common/provider_request.js';
 import { handle_provider_error } from '../../../common/errors.js';
 import {
 	firecrawl_credits,
 	make_firecrawl_request,
 	record_firecrawl_credits,
+	single_firecrawl_url,
 	validate_firecrawl_response,
 } from '../../../common/firecrawl_utils.js';
 import {
@@ -12,15 +14,10 @@ import {
 } from '../../../common/response_metadata.js';
 import { retry_with_backoff } from '../../../common/retry.js';
 import {
-	ErrorType,
 	ProcessingProvider,
 	ProcessingResult,
-	ProviderError,
 } from '../../../common/types.js';
-import {
-	validate_api_key,
-	validate_processing_urls,
-} from '../../../common/validation.js';
+import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
 
 const firecrawl_map_response_schema = v.object({
@@ -60,15 +57,7 @@ export class FirecrawlMapProvider implements ProcessingProvider {
 		extract_depth: 'basic' | 'advanced' = 'basic',
 	): Promise<ProcessingResult> {
 		// Map only works with a single URL (the starting point)
-		const urls = validate_processing_urls(url, this.name);
-		if (urls.length !== 1) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
-				'This mode requires exactly one URL',
-				this.name,
-			);
-		}
-		const map_url = urls[0];
+		const map_url = single_firecrawl_url(url, this.name);
 
 		const map_request = async () => {
 			const api_key = validate_api_key(
@@ -107,11 +96,10 @@ export class FirecrawlMapProvider implements ProcessingProvider {
 					: firecrawl_credits(map_data);
 
 				if (!found_links(map_data)) {
-					const empty = new ProviderError(
-						ErrorType.PROVIDER_ERROR,
+					const empty = terminal_error(
 						'No URLs discovered during mapping',
 						this.name,
-						{ retryable: false, cause: 'no_results' },
+						{ cause: 'no_results' },
 					);
 					// The map ran and was charged; the ledger keeps it.
 					record_firecrawl_credits(empty, this.name, credits);

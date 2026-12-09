@@ -128,6 +128,48 @@ export interface SearchParams {
 	}[];
 }
 
+type ListField =
+	| 'include_domains'
+	| 'exclude_domains'
+	| 'exact_phrases'
+	| 'force_include_terms'
+	| 'exclude_terms';
+type ScalarField =
+	| 'file_type'
+	| 'title_filter'
+	| 'url_filter'
+	| 'body_filter'
+	| 'page_filter'
+	| 'language'
+	| 'location'
+	| 'date_before'
+	| 'date_after';
+
+// Repeatable operators collect every value; the rest keep the last.
+const list_fields: Partial<
+	Record<SearchOperator['type'], ListField>
+> = {
+	site: 'include_domains',
+	exclude_site: 'exclude_domains',
+	exact: 'exact_phrases',
+	force_include: 'force_include_terms',
+	exclude_term: 'exclude_terms',
+};
+const scalar_fields: Partial<
+	Record<SearchOperator['type'], ScalarField>
+> = {
+	filetype: 'file_type',
+	ext: 'file_type',
+	intitle: 'title_filter',
+	inurl: 'url_filter',
+	inbody: 'body_filter',
+	inpage: 'page_filter',
+	language: 'language',
+	location: 'location',
+	before: 'date_before',
+	after: 'date_after',
+};
+
 export const apply_search_operators = (
 	parsed_query: ParsedQuery,
 ): SearchParams => {
@@ -138,76 +180,20 @@ export const apply_search_operators = (
 			: {}),
 	};
 
-	for (const operator of parsed_query.operators) {
-		switch (operator.type) {
-			case 'site':
-				params.include_domains = [
-					...(params.include_domains || []),
-					operator.value,
-				];
-				break;
-			case 'exclude_site':
-				params.exclude_domains = [
-					...(params.exclude_domains || []),
-					operator.value,
-				];
-				break;
-			case 'filetype':
-			case 'ext':
-				params.file_type = operator.value;
-				break;
-			case 'intitle':
-				params.title_filter = operator.value;
-				break;
-			case 'inurl':
-				params.url_filter = operator.value;
-				break;
-			case 'inbody':
-				params.body_filter = operator.value;
-				break;
-			case 'inpage':
-				params.page_filter = operator.value;
-				break;
-			case 'language':
-				params.language = operator.value;
-				break;
-			case 'location':
-				params.location = operator.value;
-				break;
-			case 'before':
-				params.date_before = operator.value;
-				break;
-			case 'after':
-				params.date_after = operator.value;
-				break;
-			case 'exact':
-				params.exact_phrases = [
-					...(params.exact_phrases || []),
-					operator.value,
-				];
-				break;
-			case 'force_include':
-				params.force_include_terms = [
-					...(params.force_include_terms || []),
-					operator.value,
-				];
-				break;
-			case 'exclude_term':
-				params.exclude_terms = [
-					...(params.exclude_terms || []),
-					operator.value,
-				];
-				break;
-			case 'boolean':
-				if (!params.boolean_operators) {
-					params.boolean_operators = [];
-				}
-				params.boolean_operators.push({
-					type: operator.value as 'AND' | 'OR' | 'NOT',
-					terms: [],
-				});
-				break;
-		}
+	for (const { type, value } of parsed_query.operators) {
+		const list = Object.hasOwn(list_fields, type)
+			? list_fields[type]
+			: undefined;
+		const scalar = Object.hasOwn(scalar_fields, type)
+			? scalar_fields[type]
+			: undefined;
+		if (list) params[list] = [...(params[list] ?? []), value];
+		else if (scalar) params[scalar] = value;
+		else if (type === 'boolean')
+			(params.boolean_operators ??= []).push({
+				type: value as 'AND' | 'OR' | 'NOT',
+				terms: [],
+			});
 	}
 
 	return params;
@@ -255,88 +241,52 @@ export const build_query_with_operators = (
 			additional_exclude_domains,
 		);
 	}
-	let query = search_params.query;
-	const filters: string[] = [];
-
 	const include_domains = [
 		...(additional_include_domains ?? []),
 		...(search_params.include_domains ?? []),
 	];
-	if (include_domains.length) {
-		const domain_filter = include_domains
-			.map((domain) => `site:${domain}`)
-			.join(' OR ');
-		filters.push(domain_filter);
-	}
-
 	const exclude_domains = [
 		...(additional_exclude_domains ?? []),
 		...(search_params.exclude_domains ?? []),
 	];
-	if (exclude_domains.length) {
-		filters.push(
-			...exclude_domains.map((domain) => `-site:${domain}`),
-		);
-	}
-
-	if (search_params.file_type && !options?.exclude_file_type) {
-		filters.push(`filetype:${search_params.file_type}`);
-	}
-
-	if (search_params.title_filter) {
-		filters.push(`intitle:${search_params.title_filter}`);
-	}
-
-	if (search_params.url_filter) {
-		filters.push(`inurl:${search_params.url_filter}`);
-	}
-
-	if (search_params.body_filter) {
-		filters.push(`inbody:${search_params.body_filter}`);
-	}
-
-	if (search_params.page_filter) {
-		filters.push(`inpage:${search_params.page_filter}`);
-	}
-
-	if (search_params.language) {
-		filters.push(`lang:${search_params.language}`);
-	}
-
-	if (search_params.location) {
-		filters.push(`loc:${search_params.location}`);
-	}
-
-	if (search_params.date_before && !options?.exclude_dates) {
-		filters.push(`before:${search_params.date_before}`);
-	}
-	if (search_params.date_after && !options?.exclude_dates) {
-		filters.push(`after:${search_params.date_after}`);
-	}
-
-	if (search_params.exact_phrases?.length) {
-		filters.push(
-			...search_params.exact_phrases.map((phrase) => `"${phrase}"`),
-		);
-	}
-
-	if (search_params.force_include_terms?.length) {
-		filters.push(
-			...search_params.force_include_terms.map((term) => `+${term}`),
-		);
-	}
-
-	if (search_params.exclude_terms?.length) {
-		filters.push(
-			...search_params.exclude_terms.map((term) => `-${term}`),
-		);
-	}
-
-	if (filters.length > 0) {
-		query = `${query} ${filters.join(' ')}`;
-	}
-
-	return query.trim();
+	const scalar = (field: ScalarField, name: string) =>
+		search_params[field] ? [`${name}:${search_params[field]}`] : [];
+	const filters = [
+		...(include_domains.length
+			? [
+					include_domains
+						.map((domain) => `site:${domain}`)
+						.join(' OR '),
+				]
+			: []),
+		...exclude_domains.map((domain) => `-site:${domain}`),
+		...(options?.exclude_file_type
+			? []
+			: scalar('file_type', 'filetype')),
+		...scalar('title_filter', 'intitle'),
+		...scalar('url_filter', 'inurl'),
+		...scalar('body_filter', 'inbody'),
+		...scalar('page_filter', 'inpage'),
+		...scalar('language', 'lang'),
+		...scalar('location', 'loc'),
+		...(options?.exclude_dates
+			? []
+			: [
+					...scalar('date_before', 'before'),
+					...scalar('date_after', 'after'),
+				]),
+		...(search_params.exact_phrases ?? []).map(
+			(phrase) => `"${phrase}"`,
+		),
+		...(search_params.force_include_terms ?? []).map(
+			(term) => `+${term}`,
+		),
+		...(search_params.exclude_terms ?? []).map((term) => `-${term}`),
+	];
+	const query = search_params.query;
+	return (
+		filters.length ? `${query} ${filters.join(' ')}` : query
+	).trim();
 };
 
 interface Token {

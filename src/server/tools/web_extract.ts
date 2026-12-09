@@ -5,11 +5,7 @@ import { with_archive_fallback } from '../../common/archive_fallback.js';
 import { input_error } from '../../common/errors.js';
 import { firecrawl_format_schema } from '../../common/firecrawl_utils.js';
 import { presentation_schema } from '../../common/presentation.js';
-import {
-	ErrorType,
-	ProcessingProvider,
-	ProviderError,
-} from '../../common/types.js';
+import { ProcessingProvider } from '../../common/types.js';
 import {
 	is_api_key_valid,
 	validate_processing_urls,
@@ -35,6 +31,14 @@ import {
 	tavily_extract_format_schema,
 } from '../../providers/processing/tavily_extract/index.js';
 import { FirecrawlSearchProvider } from '../../providers/processing/firecrawl_search/index.js';
+import {
+	invalid_input,
+	optional_boolean,
+	optional_described,
+	optional_domain_list,
+	optional_integer,
+	optional_text,
+} from './tool_inputs.js';
 
 export type WebExtractProvider =
 	| 'tavily'
@@ -63,89 +67,61 @@ const providers = new Map<ProviderKey, ProcessingProvider>();
 const make_key = (provider: string, mode: string): ProviderKey =>
 	`${provider}:${mode}`;
 
+// What each provider serves: the key whose presence enables it and a
+// factory per mode. Providers register in this order.
+const provider_catalog: Record<
+	WebExtractProvider,
+	{
+		label: string;
+		api_key: () => string | undefined;
+		modes: Partial<Record<WebExtractMode, () => ProcessingProvider>>;
+	}
+> = {
+	tavily: {
+		label: 'tavily_extract',
+		api_key: () => config.processing.tavily_extract.api_key,
+		modes: { extract: () => new TavilyExtractProvider() },
+	},
+	firecrawl: {
+		label: 'firecrawl',
+		api_key: () => config.processing.firecrawl_scrape.api_key,
+		modes: {
+			scrape: () => new FirecrawlScrapeProvider(),
+			summarize: () => new FirecrawlScrapeProvider(),
+			crawl: () => new FirecrawlCrawlProvider(),
+			map: () => new FirecrawlMapProvider(),
+			extract: () => new FirecrawlExtractProvider(),
+			actions: () => new FirecrawlActionsProvider(),
+			search: () => new FirecrawlSearchProvider(),
+		},
+	},
+	exa: {
+		label: 'exa',
+		api_key: () => config.processing.exa_contents.api_key,
+		modes: {
+			contents: () => new ExaContentsProvider(),
+			similar: () => new ExaSimilarProvider(),
+		},
+	},
+	context: {
+		label: 'context',
+		api_key: () => config.processing.context_highlights.api_key,
+		modes: {
+			highlights: () => new ContextHighlightsProvider('highlights'),
+			markdown: () => new ContextHighlightsProvider('markdown'),
+		},
+	},
+};
+
 export const initialize_web_extract = (): boolean => {
 	providers.clear();
-
-	// Tavily
-	if (
-		is_api_key_valid(
-			config.processing.tavily_extract.api_key,
-			'tavily_extract',
-		)
-	)
-		providers.set(
-			make_key('tavily', 'extract'),
-			new TavilyExtractProvider(),
-		);
-
-	// Firecrawl
-	if (
-		is_api_key_valid(
-			config.processing.firecrawl_scrape.api_key,
-			'firecrawl',
-		)
-	) {
-		providers.set(
-			make_key('firecrawl', 'scrape'),
-			new FirecrawlScrapeProvider(),
-		);
-		providers.set(
-			make_key('firecrawl', 'summarize'),
-			new FirecrawlScrapeProvider(),
-		);
-		providers.set(
-			make_key('firecrawl', 'crawl'),
-			new FirecrawlCrawlProvider(),
-		);
-		providers.set(
-			make_key('firecrawl', 'map'),
-			new FirecrawlMapProvider(),
-		);
-		providers.set(
-			make_key('firecrawl', 'extract'),
-			new FirecrawlExtractProvider(),
-		);
-		providers.set(
-			make_key('firecrawl', 'actions'),
-			new FirecrawlActionsProvider(),
-		);
-		providers.set(
-			make_key('firecrawl', 'search'),
-			new FirecrawlSearchProvider(),
-		);
+	for (const [provider, { label, api_key, modes }] of Object.entries(
+		provider_catalog,
+	)) {
+		if (!is_api_key_valid(api_key(), label)) continue;
+		for (const [mode, create] of Object.entries(modes))
+			providers.set(make_key(provider, mode), create());
 	}
-
-	// Exa
-	if (
-		is_api_key_valid(config.processing.exa_contents.api_key, 'exa')
-	) {
-		providers.set(
-			make_key('exa', 'contents'),
-			new ExaContentsProvider(),
-		);
-		providers.set(
-			make_key('exa', 'similar'),
-			new ExaSimilarProvider(),
-		);
-	}
-
-	// Context.dev
-	if (
-		is_api_key_valid(
-			config.processing.context_highlights.api_key,
-			'context',
-		)
-	) {
-		providers.set(
-			make_key('context', 'highlights'),
-			new ContextHighlightsProvider('highlights'),
-		);
-		providers.set(
-			make_key('context', 'markdown'),
-			new ContextHighlightsProvider('markdown'),
-		);
-	}
-
 	return providers.size > 0;
 };
 
@@ -162,11 +138,15 @@ export const get_available_providers = () => {
 	return Array.from(available);
 };
 
-// Default modes per provider
-const default_modes: Record<WebExtractProvider, WebExtractMode> = {
+// The mode a provider runs when none is given. The key order is the
+// order web_read lists its providers in.
+export const default_modes: Record<
+	WebExtractProvider,
+	WebExtractMode
+> = {
 	tavily: 'extract',
-	firecrawl: 'scrape',
 	exa: 'contents',
+	firecrawl: 'scrape',
 	context: 'highlights',
 };
 
@@ -194,22 +174,6 @@ const archive_fallback_modes = new Set([
 	'exa:contents',
 ]);
 
-// Valid modes per provider
-const valid_modes: Record<WebExtractProvider, WebExtractMode[]> = {
-	tavily: ['extract'],
-	firecrawl: [
-		'scrape',
-		'summarize',
-		'crawl',
-		'map',
-		'extract',
-		'actions',
-		'search',
-	],
-	exa: ['contents', 'similar'],
-	context: ['highlights', 'markdown'],
-};
-
 const firecrawl_options_schema = v.object({
 	formats: v.optional(
 		v.pipe(
@@ -220,99 +184,52 @@ const firecrawl_options_schema = v.object({
 			),
 		),
 	),
-	question: v.optional(
-		v.pipe(
-			v.string(),
-			v.maxLength(10000),
-			v.description(
-				'Ask a focused extraction question during scrape.',
-			),
-		),
+	question: optional_text(
+		10000,
+		'Ask a focused extraction question during scrape.',
 	),
-	highlights_query: v.optional(
-		v.pipe(
-			v.string(),
-			v.maxLength(10000),
-			v.description(
-				'Return relevant page highlights for this query.',
-			),
-		),
+	highlights_query: optional_text(
+		10000,
+		'Return relevant page highlights for this query.',
 	),
-	lockdown: v.optional(
-		v.pipe(
-			v.boolean(),
-			v.description(
-				'Use Firecrawl lockdown/cache-only behavior when supported.',
-			),
-		),
+	lockdown: optional_boolean(
+		'Use Firecrawl lockdown/cache-only behavior when supported.',
 	),
-	maxAge: v.optional(
-		v.pipe(
-			v.number(),
-			v.integer(),
-			v.minValue(0),
-			v.maxValue(Number.MAX_SAFE_INTEGER),
-			v.description('Maximum cache age in milliseconds.'),
-		),
+	maxAge: optional_integer(
+		0,
+		Number.MAX_SAFE_INTEGER,
+		'Maximum cache age in milliseconds.',
 	),
-	minAge: v.optional(
-		v.pipe(
-			v.number(),
-			v.integer(),
-			v.minValue(0),
-			v.maxValue(Number.MAX_SAFE_INTEGER),
-			v.description('Minimum cache age in milliseconds.'),
-		),
+	minAge: optional_integer(
+		0,
+		Number.MAX_SAFE_INTEGER,
+		'Minimum cache age in milliseconds.',
 	),
-	storeInCache: v.optional(
-		v.pipe(
-			v.boolean(),
-			v.description(
-				'Allow Firecrawl to store the scrape result in cache.',
-			),
-		),
+	storeInCache: optional_boolean(
+		'Allow Firecrawl to store the scrape result in cache.',
 	),
-	zeroDataRetention: v.optional(
-		v.pipe(
-			v.boolean(),
-			v.description('Request zero data retention where supported.'),
-		),
+	zeroDataRetention: optional_boolean(
+		'Request zero data retention where supported.',
 	),
-	redactPII: v.optional(
-		v.pipe(
-			v.boolean(),
-			v.description('Redact personally identifiable information.'),
-		),
+	redactPII: optional_boolean(
+		'Redact personally identifiable information.',
 	),
-	onlyMainContent: v.optional(
-		v.pipe(
-			v.boolean(),
-			v.description('Prefer main article or page content.'),
-		),
+	onlyMainContent: optional_boolean(
+		'Prefer main article or page content.',
 	),
-	onlyCleanContent: v.optional(
-		v.pipe(
-			v.boolean(),
-			v.description('Return cleaned page content when supported.'),
-		),
+	onlyCleanContent: optional_boolean(
+		'Return cleaned page content when supported.',
 	),
-	removeBase64Images: v.optional(
-		v.pipe(
-			v.boolean(),
-			v.description('Remove base64 images to avoid huge payloads.'),
-		),
+	removeBase64Images: optional_boolean(
+		'Remove base64 images to avoid huge payloads.',
 	),
 });
 
 const firecrawl_search_options_schema = v.object({
-	limit: v.optional(
-		v.pipe(
-			v.number(),
-			v.integer(),
-			v.minValue(1),
-			v.maxValue(100),
-			v.description('Maximum Firecrawl search results.'),
-		),
+	limit: optional_integer(
+		1,
+		100,
+		'Maximum Firecrawl search results.',
 	),
 	sources: v.optional(
 		v.pipe(
@@ -330,78 +247,41 @@ const firecrawl_search_options_schema = v.object({
 			),
 		),
 	),
-	includeDomains: v.optional(
-		v.pipe(
-			v.array(v.pipe(v.string(), v.maxLength(253))),
-			v.maxLength(50),
-			v.description('Only search these domains.'),
-		),
+	includeDomains: optional_domain_list('Only search these domains.'),
+	excludeDomains: optional_domain_list(
+		'Exclude these domains from results.',
 	),
-	excludeDomains: v.optional(
-		v.pipe(
-			v.array(v.pipe(v.string(), v.maxLength(253))),
-			v.maxLength(50),
-			v.description('Exclude these domains from results.'),
-		),
+	tbs: optional_text(200, 'Firecrawl time filter string.'),
+	location: optional_text(500, 'Search location hint.'),
+	country: optional_text(2, 'Search country code.'),
+	ignoreInvalidURLs: optional_boolean(
+		'Skip invalid URLs in search results.',
 	),
-	tbs: v.optional(
-		v.pipe(
-			v.string(),
-			v.maxLength(200),
-			v.description('Firecrawl time filter string.'),
-		),
-	),
-	location: v.optional(
-		v.pipe(
-			v.string(),
-			v.maxLength(500),
-			v.description('Search location hint.'),
-		),
-	),
-	country: v.optional(
-		v.pipe(
-			v.string(),
-			v.maxLength(2),
-			v.description('Search country code.'),
-		),
-	),
-	ignoreInvalidURLs: v.optional(
-		v.pipe(
-			v.boolean(),
-			v.description('Skip invalid URLs in search results.'),
-		),
-	),
-	scrapeOptions: v.optional(
-		v.pipe(
-			v.object({
-				formats: v.optional(
-					v.pipe(
-						v.array(firecrawl_format_schema),
-						v.maxLength(10),
-						v.description(
-							'Formats to scrape for each Firecrawl search hit.',
-						),
+	scrapeOptions: optional_described(
+		v.object({
+			formats: v.optional(
+				v.pipe(
+					v.array(firecrawl_format_schema),
+					v.maxLength(10),
+					v.description(
+						'Formats to scrape for each Firecrawl search hit.',
 					),
 				),
-				onlyMainContent: v.optional(
-					v.pipe(
-						v.boolean(),
-						v.description('Scrape only main content for each hit.'),
-					),
-				),
-				redactPII: v.optional(
-					v.pipe(
-						v.boolean(),
-						v.description(
-							'Redact PII in scraped search-hit content.',
-						),
-					),
-				),
-			}),
-			v.description(
-				'Optional scrape settings applied to Firecrawl search results. Basic depth returns snippets without scraping; advanced depth or explicit formats scrape each hit (one scrape credit per result).',
 			),
-		),
+			onlyMainContent: v.optional(
+				v.pipe(
+					v.boolean(),
+					v.description('Scrape only main content for each hit.'),
+				),
+			),
+			redactPII: v.optional(
+				v.pipe(
+					v.boolean(),
+					v.description('Redact PII in scraped search-hit content.'),
+				),
+			),
+		}),
+		'Optional scrape settings applied to Firecrawl search results. Basic depth returns snippets without scraping; advanced depth or explicit formats scrape each hit (one scrape credit per result).',
 	),
 });
 
@@ -442,16 +322,10 @@ export const register_web_extract = (
 					: distinct_urls(input.url),
 			schema: v.object({
 				...presentation_schema.entries,
-				chunks_per_source: v.optional(
-					v.pipe(
-						v.number(),
-						v.integer(),
-						v.minValue(1),
-						v.maxValue(5),
-						v.description(
-							'Tavily extract only. Maximum 1-5 returned chunks per source; requires a non-empty query. This limits provider content, not local presentation.',
-						),
-					),
+				chunks_per_source: optional_integer(
+					1,
+					5,
+					'Tavily extract only. Maximum 1-5 returned chunks per source; requires a non-empty query. This limits provider content, not local presentation.',
 				),
 				format: v.optional(
 					v.pipe(
@@ -461,19 +335,15 @@ export const register_web_extract = (
 						),
 					),
 				),
-				url: v.optional(
-					v.pipe(
-						v.union([
-							v.pipe(v.string(), v.maxLength(4096)),
-							v.pipe(
-								v.array(v.pipe(v.string(), v.maxLength(4096))),
-								v.maxLength(20),
-							),
-						]),
-						v.description(
-							'URL, Exa result ID, or array of up to 20 values. Required for all modes except Firecrawl search.',
+				url: optional_described(
+					v.union([
+						v.pipe(v.string(), v.maxLength(4096)),
+						v.pipe(
+							v.array(v.pipe(v.string(), v.maxLength(4096))),
+							v.maxLength(20),
 						),
-					),
+					]),
+					'URL, Exa result ID, or array of up to 20 values. Required for all modes except Firecrawl search.',
 				),
 				query: v.optional(
 					v.pipe(
@@ -491,47 +361,31 @@ export const register_web_extract = (
 						'Provider to use: Firecrawl for scrape/summarize/crawl/map/extract/actions/search, Exa for contents/similar, Tavily for extraction, Context for highlights/markdown.',
 					),
 				),
-				mode: v.optional(
-					v.pipe(
-						v.picklist([
-							'extract',
-							'summarize',
-							'scrape',
-							'crawl',
-							'map',
-							'actions',
-							'search',
-							'contents',
-							'similar',
-							'highlights',
-							'markdown',
-						]),
-						v.description(
-							'Provider mode. firecrawl supports scrape/summarize/crawl/map/extract/actions/search; exa supports contents/similar; tavily supports extract; context supports highlights (needs query) and markdown. Defaults to provider default.',
-						),
-					),
+				mode: optional_described(
+					v.picklist([
+						'extract',
+						'summarize',
+						'scrape',
+						'crawl',
+						'map',
+						'actions',
+						'search',
+						'contents',
+						'similar',
+						'highlights',
+						'markdown',
+					]),
+					'Provider mode. firecrawl supports scrape/summarize/crawl/map/extract/actions/search; exa supports contents/similar; tavily supports extract; context supports highlights (needs query) and markdown. Defaults to provider default.',
 				),
-				extract_depth: v.optional(
-					v.pipe(
-						v.picklist(['basic', 'advanced']),
-						v.description('Extraction depth (default: basic)'),
-					),
+				extract_depth: optional_described(
+					v.picklist(['basic', 'advanced']),
+					'Extraction depth (default: basic)',
 				),
-				screenshot: v.optional(
-					v.pipe(
-						v.boolean(),
-						v.description(
-							'Firecrawl actions only. Also return a page screenshot after the interactions; costs extra credits and adds a large payload. Default false.',
-						),
-					),
+				screenshot: optional_boolean(
+					'Firecrawl actions only. Also return a page screenshot after the interactions; costs extra credits and adds a large payload. Default false.',
 				),
-				archive_fallback: v.optional(
-					v.pipe(
-						v.boolean(),
-						v.description(
-							'Tavily extract, Firecrawl scrape/summarize and Exa contents only. When the provider reports a page gone (HTTP 404/410 or equivalent), look up the closest Wayback Machine snapshot on archive.org and read it with the same provider; recovered pages are listed under metadata.archived with the snapshot timestamp. Default false.',
-						),
-					),
+				archive_fallback: optional_boolean(
+					'Tavily extract, Firecrawl scrape/summarize and Exa contents only. When the provider reports a page gone (HTTP 404/410 or equivalent), look up the closest Wayback Machine snapshot on archive.org and read it with the same provider; recovered pages are listed under metadata.archived with the snapshot timestamp. Default false.',
 				),
 				firecrawl_options: v.optional(
 					v.pipe(
@@ -568,8 +422,7 @@ export const register_web_extract = (
 				provider !== 'tavily' &&
 				(chunks_per_source !== undefined || format !== undefined)
 			) {
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'Tavily extraction controls require provider=tavily',
 					'web_extract',
 					{ retryable: false },
@@ -578,8 +431,10 @@ export const register_web_extract = (
 			const resolved_mode = resolve_mode({ provider, mode });
 
 			// Validate mode for provider
-			const allowed = valid_modes[provider as WebExtractProvider];
-			if (allowed && !allowed.includes(resolved_mode)) {
+			const allowed = Object.keys(
+				provider_catalog[provider as WebExtractProvider].modes,
+			);
+			if (!allowed.includes(resolved_mode)) {
 				throw input_error(
 					`Mode "${resolved_mode}" is not valid for provider "${provider}". Valid modes: ${allowed.join(', ')}`,
 					'web_extract',
@@ -591,8 +446,7 @@ export const register_web_extract = (
 				resolved_mode === 'search' ? query || '' : url || '';
 
 			if (!input || (typeof input === 'string' && !input.trim())) {
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					resolved_mode === 'search'
 						? 'Query is required for search mode'
 						: 'URL is required',
@@ -611,8 +465,7 @@ export const register_web_extract = (
 				Array.isArray(input) &&
 				input.length !== 1
 			) {
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'This mode requires exactly one URL',
 					'web_extract',
 				);
@@ -632,8 +485,7 @@ export const register_web_extract = (
 				firecrawl_options &&
 				(provider !== 'firecrawl' || resolved_mode !== 'scrape')
 			) {
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'firecrawl_options can only be used with provider=firecrawl and mode=scrape',
 					'web_extract',
 				);
@@ -643,8 +495,7 @@ export const register_web_extract = (
 				firecrawl_search_options &&
 				(provider !== 'firecrawl' || resolved_mode !== 'search')
 			) {
-				throw new ProviderError(
-					ErrorType.INVALID_INPUT,
+				throw invalid_input(
 					'firecrawl_search_options can only be used with provider=firecrawl and mode=search',
 					'web_extract',
 				);
@@ -660,34 +511,28 @@ export const register_web_extract = (
 				);
 			}
 
-			const provider_options =
-				provider === 'firecrawl' && resolved_mode === 'scrape'
-					? firecrawl_options
-					: provider === 'firecrawl' && resolved_mode === 'summarize'
-						? { formats: ['summary'] }
-						: provider === 'firecrawl' && resolved_mode === 'search'
-							? firecrawl_search_options
-							: provider === 'firecrawl' &&
-								  resolved_mode === 'actions'
-								? screenshot
-									? { screenshot: true }
-									: undefined
-								: provider === 'firecrawl' &&
-									  resolved_mode === 'extract'
-									? query
-										? { query }
-										: undefined
-									: provider === 'context'
-										? { query }
-										: provider === 'tavily'
-											? {
-													query,
-													...(chunks_per_source !== undefined
-														? { chunks_per_source }
-														: {}),
-													...(format !== undefined ? { format } : {}),
-												}
-											: undefined;
+			const options_by_key: Record<
+				string,
+				Record<string, unknown> | undefined
+			> = {
+				'firecrawl:scrape': firecrawl_options,
+				'firecrawl:summarize': { formats: ['summary'] },
+				'firecrawl:search': firecrawl_search_options,
+				'firecrawl:actions': screenshot
+					? { screenshot: true }
+					: undefined,
+				'firecrawl:extract': query ? { query } : undefined,
+				'context:highlights': { query },
+				'context:markdown': { query },
+				'tavily:extract': {
+					query,
+					...(chunks_per_source !== undefined
+						? { chunks_per_source }
+						: {}),
+					...(format !== undefined ? { format } : {}),
+				},
+			};
+			const provider_options = options_by_key[key];
 
 			if (
 				archive_fallback !== undefined &&

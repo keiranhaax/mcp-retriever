@@ -1,6 +1,7 @@
 import { provider_family } from '../common/provider_family.js';
 import { ErrorType, ProviderError } from '../common/types.js';
 import { config } from '../config/env.js';
+import type { ProviderCategory } from './provider_health.js';
 
 /**
  * Short in-memory cooldown after a call ends, retries exhausted, in a
@@ -17,10 +18,7 @@ import { config } from '../config/env.js';
  * provider health tracks.
  */
 
-export type CooldownCategory =
-	| 'search'
-	| 'ai_response'
-	| 'processing';
+export type CooldownCategory = ProviderCategory;
 
 const make_key = (category: CooldownCategory, provider: string) =>
 	`${category}:${provider}`;

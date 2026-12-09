@@ -46,12 +46,13 @@ export const LOADABLE_SETTINGS = [
 export type LoadableSetting = (typeof LOADABLE_SETTINGS)[number];
 
 const NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
-const HEADER = [
-	'# mcp-retriever credentials',
-	'# Written by `mcp-retriever setup` / `mcp-retriever keys`.',
-	'# Keep this file private (mode 0600). Environment variables',
-	'# with the same name take precedence over these values.',
-];
+const HEADER =
+	[
+		'# mcp-retriever credentials',
+		'# Written by `mcp-retriever setup` / `mcp-retriever keys`.',
+		'# Keep this file private (mode 0600). Environment variables',
+		'# with the same name take precedence over these values.',
+	].join('\n') + '\n\n';
 
 type Env = Record<string, string | undefined>;
 
@@ -161,13 +162,7 @@ const check_values = (values: ReadonlyMap<string, string>) => {
 
 export const serialize_credentials = (
 	values: ReadonlyMap<string, string>,
-): string => {
-	check_values(values);
-	const lines = [...HEADER, ''];
-	for (const [name, value] of values)
-		lines.push(setting_line(name, value));
-	return `${lines.join('\n')}\n`;
-};
+): string => update_credentials(undefined, values);
 
 /**
  * Rewrites `existing` to hold exactly `values`. Comments, blank and
@@ -181,10 +176,11 @@ export const update_credentials = (
 	existing: string | undefined,
 	values: ReadonlyMap<string, string>,
 ): string => {
-	if (!existing?.trim()) return serialize_credentials(values);
 	check_values(values);
-	const eol = existing.includes('\r\n') ? '\r\n' : '\n';
-	const lines = split_lines(existing);
+	// Without a file, or with a blank one, start from the header.
+	const base = existing?.trim() ? existing : HEADER;
+	const eol = base.includes('\r\n') ? '\r\n' : '\n';
+	const lines = split_lines(base);
 	if (lines.at(-1) === '') lines.pop();
 	const written = new Set<string>();
 	const output: string[] = [];

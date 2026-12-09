@@ -297,40 +297,38 @@ export const http_json = async <T = any>(
 				(body.error?.code
 					? `${body.error.code}: ${body.error.detail || ''}`
 					: undefined));
-		const raw_message = structured_message || raw || res.statusText;
-		const message =
-			typeof raw_message === 'string'
-				? raw_message
-				: JSON.stringify(raw_message);
-		const classified_message =
-			typeof structured_message === 'string'
-				? structured_message
-				: structured_message
-					? JSON.stringify(structured_message)
-					: '';
+		const as_text = (value: unknown) =>
+			typeof value === 'string' ? value : JSON.stringify(value);
+		const message = as_text(
+			structured_message || raw || res.statusText,
+		);
+		const classified_message = structured_message
+			? as_text(structured_message)
+			: '';
 		const details = {
 			status: res.status,
 			url: safe_endpoint(url),
-			method: (options.method || 'GET').toUpperCase(),
+			method,
 			...reset_details(res),
 		};
 
+		const fail = (type: ErrorType, text: string) =>
+			new ProviderError(type, text, provider, details);
+		const no_access = () =>
+			fail(
+				ErrorType.ENTITLEMENT_REQUIRED,
+				'API key does not have access to this endpoint',
+			);
+
 		switch (res.status) {
 			case 401:
-				throw new ProviderError(
-					ErrorType.API_ERROR,
-					'Invalid API key',
-					provider,
-					details,
-				);
+				throw fail(ErrorType.API_ERROR, 'Invalid API key');
 			case 402:
 				// Credit exhaustion or a missing plan. Retrying cannot
 				// help, and the body is deliberately not echoed.
-				throw new ProviderError(
+				throw fail(
 					ErrorType.API_ERROR,
 					'Provider credits exhausted or payment required',
-					provider,
-					details,
 				);
 			case 403:
 				// A 403 can also refuse one target, such as a site a scraper
@@ -340,55 +338,34 @@ export const http_json = async <T = any>(
 					classified_message &&
 					!entitlement_pattern.test(classified_message)
 				)
-					throw new ProviderError(
+					throw fail(
 						ErrorType.API_ERROR,
 						'Provider rejected the request (HTTP 403)',
-						provider,
-						details,
 					);
-				throw new ProviderError(
-					ErrorType.ENTITLEMENT_REQUIRED,
-					'API key does not have access to this endpoint',
-					provider,
-					details,
-				);
+				throw no_access();
 			case 429:
 				handle_rate_limit(provider, details.reset_time, details);
 			default:
 				// A 5xx is transient by definition; classify it before any
 				// text matching so a maintenance page stays retryable.
-				if (res.status >= 500) {
-					throw new ProviderError(
+				if (res.status >= 500)
+					throw fail(
 						ErrorType.PROVIDER_ERROR,
 						`${provider} API internal error`,
-						provider,
-						details,
 					);
-				}
 				if (
 					res.status === 404 &&
 					endpoint_missing_pattern.test(message)
-				) {
-					throw new ProviderError(
+				)
+					throw fail(
 						ErrorType.ENDPOINT_NOT_FOUND,
 						'Endpoint not found',
-						provider,
-						details,
 					);
-				}
-				if (entitlement_pattern.test(classified_message)) {
-					throw new ProviderError(
-						ErrorType.ENTITLEMENT_REQUIRED,
-						'API key does not have access to this endpoint',
-						provider,
-						details,
-					);
-				}
-				throw new ProviderError(
+				if (entitlement_pattern.test(classified_message))
+					throw no_access();
+				throw fail(
 					ErrorType.API_ERROR,
 					`Provider rejected the request (HTTP ${res.status})`,
-					provider,
-					details,
 				);
 		}
 	}

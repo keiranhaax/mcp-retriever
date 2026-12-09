@@ -33,7 +33,12 @@ import {
 	ProviderError,
 	type SearchResult,
 } from '../../common/types.js';
+import { read_only_annotations } from './define_tool.js';
 import { run_provider_call } from './provider_call.js';
+import {
+	defaulted_integer,
+	optional_domain_list,
+} from './tool_inputs.js';
 import {
 	get_available_providers as search_providers,
 	get_search_provider,
@@ -141,31 +146,6 @@ export const fused_output_schema: v.GenericSchema<{
 	v.union([fused_data_schema, retained_schema]),
 );
 
-const integer = (
-	min: number,
-	max: number,
-	value: number,
-	description: string,
-) =>
-	v.optional(
-		v.pipe(
-			v.number(),
-			v.integer(),
-			v.minValue(min),
-			v.maxValue(max),
-			v.description(description),
-		),
-		value,
-	);
-const domains = (description: string) =>
-	v.optional(
-		v.pipe(
-			v.array(v.pipe(v.string(), v.maxLength(253))),
-			v.maxLength(50),
-			v.description(description),
-		),
-	);
-
 type ProviderOutcome = v.InferOutput<typeof provider_outcome_schema>;
 
 export const register_web_search_fused = (
@@ -179,12 +159,7 @@ export const register_web_search_fused = (
 			outputSchema: fused_output_schema,
 			description:
 				"Search 2-3 explicit web providers in parallel and merge their results with reciprocal rank fusion (k=60) after URL canonicalisation; each provider is asked for at least 10 hits. After the first answer the others get 3 s, or 3x that answer's time, before they count as timeouts. Reports each provider's outcome and cost; partial results when some fail. No synthesis or fallback.",
-			annotations: {
-				readOnlyHint: true,
-				destructiveHint: false,
-				idempotentHint: true,
-				openWorldHint: true,
-			},
+			annotations: read_only_annotations,
 			schema: v.strictObject({
 				query: v.pipe(v.string(), v.minLength(1), v.maxLength(5000)),
 				providers: v.pipe(
@@ -195,19 +170,19 @@ export const register_web_search_fused = (
 						'Two or three distinct web search providers, queried in parallel. Order decides which provider supplies the title and snippet of a merged result.',
 					),
 				),
-				limit: integer(
+				limit: defaulted_integer(
 					1,
 					50,
 					10,
 					'Maximum fused results. Each provider is asked for max(limit, 10) hits, capped at 20, and the merged list is cut to limit, so it holds at most 20 per provider (40 for two). Default 10.',
 				),
-				include_domains: domains(
+				include_domains: optional_domain_list(
 					'Only return results from these domains; passed to every provider and enforced on the merged list, with top-level site: operators from the query added.',
 				),
-				exclude_domains: domains(
+				exclude_domains: optional_domain_list(
 					'Exclude results from these domains; passed to every provider and enforced on the merged list, with top-level -site: operators from the query added.',
 				),
-				timeout_ms: integer(
+				timeout_ms: defaulted_integer(
 					100,
 					60000,
 					30000,

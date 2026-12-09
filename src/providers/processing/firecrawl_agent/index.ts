@@ -1,8 +1,14 @@
 import * as v from 'valibot';
 import {
+	count_words,
+	plain_input_error,
+	terminal_error,
+} from '../../../common/provider_request.js';
+import {
 	create_firecrawl_budget,
 	make_firecrawl_request,
 	poll_firecrawl_job,
+	validate_firecrawl_response,
 } from '../../../common/firecrawl_utils.js';
 import {
 	ErrorType,
@@ -14,7 +20,6 @@ import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
 import { http_json } from '../../../common/http.js';
 import { parse_provider_response } from '../../../common/provider_response.js';
-import { validate_firecrawl_response } from '../../../common/firecrawl_utils.js';
 import { with_job_control_lane } from '../../../common/resource_limits.js';
 import {
 	get_job_failure,
@@ -87,14 +92,15 @@ export const credit_ceiling_error = (ceiling: number) =>
 		{ retryable: false, public: true },
 	);
 
-type FirecrawlAgentStartResponse = v.InferOutput<
-	typeof firecrawl_agent_start_schema
->;
+const agent_job = (
+	job_id: string,
+	status: unknown,
+	partial = false,
+) => job_metadata('firecrawl_agent', job_id, status, partial);
 
-interface ResolvedAgentStart {
-	start_url: string;
-	start_response: FirecrawlAgentStartResponse;
-}
+const agent_url = () =>
+	config.processing.firecrawl_agent.override_url ||
+	config.processing.firecrawl_agent.base_url;
 
 export class FirecrawlAgentProvider {
 	name = 'firecrawl_agent';
@@ -104,10 +110,8 @@ export class FirecrawlAgentProvider {
 		api_key: string,
 		request_body: Record<string, unknown>,
 		signal: AbortSignal,
-	): Promise<ResolvedAgentStart> {
-		const start_url =
-			config.processing.firecrawl_agent.override_url ||
-			config.processing.firecrawl_agent.base_url;
+	) {
+		const start_url = agent_url();
 		const raw_start = await make_firecrawl_request(
 			this.name,
 			start_url,
@@ -124,7 +128,7 @@ export class FirecrawlAgentProvider {
 			}),
 			raw_start,
 		);
-		let start_response: FirecrawlAgentStartResponse;
+		let start_response;
 		try {
 			start_response = parse_provider_response(
 				this.name,
@@ -135,34 +139,28 @@ export class FirecrawlAgentProvider {
 			if (identity.success && error instanceof ProviderError) {
 				const job_id = identity.output.id;
 				error.details = { ...error.details, job_id };
-				const job = job_metadata(
-					'firecrawl_agent',
-					job_id,
-					'unknown',
-					false,
-				);
+				const job = agent_job(job_id, 'unknown');
 				set_response_job(error, job);
 				set_job_failure(error, job);
 			}
 			throw error;
 		}
+		// Fixed text only: the provider's own error can echo the prompt
+		// or the request.
 		if (!start_response.success || !start_response.id) {
-			throw new ProviderError(
-				ErrorType.PROVIDER_ERROR,
+			throw terminal_error(
 				'Failed to start agent: no job ID returned',
 				this.name,
-				{ retryable: false },
 			);
 		}
-		return { start_url, start_response };
+		return { start_url, job_id: start_response.id };
 	}
 
 	private job_result(
 		job_id: string,
 		status: v.InferOutput<typeof firecrawl_agent_status_schema>,
 	): ProcessingResult {
-		const job = job_metadata(
-			'firecrawl_agent',
+		const job = agent_job(
 			job_id,
 			status.status,
 			status.status !== 'completed' &&
@@ -220,8 +218,7 @@ export class FirecrawlAgentProvider {
 			content: content ?? '',
 			metadata: {
 				...metadata,
-				word_count: (content ?? '').split(/\s+/).filter(Boolean)
-					.length,
+				word_count: count_words(content ?? ''),
 			},
 			source_provider: this.name,
 		};
@@ -233,11 +230,10 @@ export class FirecrawlAgentProvider {
 		if (!known || content === undefined) job.partial = false;
 		set_response_job(result, job);
 		if (job.state === 'failed' || job.state === 'unknown') {
-			const error = new ProviderError(
-				ErrorType.PROVIDER_ERROR,
+			const error = terminal_error(
 				'Agent job did not complete successfully',
 				this.name,
-				{ retryable: false, job_id, status: job.provider_status },
+				{ job_id, status: job.provider_status },
 			);
 			set_response_metadata(error, status, this.name);
 			set_response_job(error, job);
@@ -255,8 +251,7 @@ export class FirecrawlAgentProvider {
 		job_id: string,
 	): Promise<ProcessingResult> {
 		if (!v.safeParse(v.pipe(v.string(), v.uuid()), job_id).success) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
+			throw plain_input_error(
 				'A valid job_id is required',
 				this.name,
 			);
@@ -265,15 +260,12 @@ export class FirecrawlAgentProvider {
 			config.processing.firecrawl_agent.api_key,
 			this.name,
 		);
-		const base_url =
-			config.processing.firecrawl_agent.override_url ||
-			config.processing.firecrawl_agent.base_url;
 		const budget = create_firecrawl_budget(STATUS_TIMEOUT_MS);
 		try {
 			const raw = await with_job_control_lane(() =>
 				http_json(
 					this.name,
-					`${base_url.replace(/\/$/, '')}/${job_id}`,
+					`${agent_url().replace(/\/$/, '')}/${job_id}`,
 					{
 						method: action === 'status' ? 'GET' : 'DELETE',
 						redirect: 'error',
@@ -316,12 +308,7 @@ export class FirecrawlAgentProvider {
 				)
 					throw wrapped;
 				wrapped.details = { ...wrapped.details, job_id };
-				const job = job_metadata(
-					'firecrawl_agent',
-					job_id,
-					'unknown',
-					false,
-				);
+				const job = agent_job(job_id, 'unknown');
 				if (action === 'cancel') job.cancellation = 'unconfirmed';
 				set_response_job(wrapped, job);
 				throw set_job_failure(wrapped, job);
@@ -344,8 +331,7 @@ export class FirecrawlAgentProvider {
 			prompt.trim().length === 0 ||
 			prompt.length > 10000
 		) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
+			throw plain_input_error(
 				'Prompt must contain 1 to 10000 characters',
 				this.name,
 			);
@@ -356,8 +342,7 @@ export class FirecrawlAgentProvider {
 			options?.max_credits ??
 			firecrawl_agent_default_credits(ceiling);
 		if (!Number.isSafeInteger(max_credits) || max_credits <= 0) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
+			throw plain_input_error(
 				'max_credits must be a positive safe integer',
 				this.name,
 			);
@@ -385,24 +370,11 @@ export class FirecrawlAgentProvider {
 					maxCredits: max_credits,
 				};
 
-				const { start_response, start_url } = await this.start_job(
+				const { job_id, start_url } = await this.start_job(
 					api_key,
 					request_body,
 					budget.signal,
 				);
-
-				if (!start_response.success || !start_response.id) {
-					// Fixed text only: the provider's own error can echo the
-					// prompt or the request.
-					throw new ProviderError(
-						ErrorType.PROVIDER_ERROR,
-						'Failed to start agent: no job ID returned',
-						this.name,
-						{ retryable: false },
-					);
-				}
-
-				const job_id = start_response.id;
 				accepted_job_id = job_id;
 				if (options?.wait_for_completion === false) {
 					const result = this.job_result(job_id, {
@@ -410,10 +382,7 @@ export class FirecrawlAgentProvider {
 					});
 					// The legacy body says processing; creation alone does not
 					// establish a provider-observed queued/running state.
-					set_response_job(
-						result,
-						job_metadata('firecrawl_agent', job_id, undefined, false),
-					);
+					set_response_job(result, agent_job(job_id, undefined));
 					return result;
 				}
 				const status_url = `${start_url}/${job_id}`;
@@ -438,12 +407,7 @@ export class FirecrawlAgentProvider {
 								typeof firecrawl_agent_status_schema
 							>;
 							const known =
-								job_metadata(
-									'firecrawl_agent',
-									job_id,
-									next.status,
-									false,
-								).state !== 'unknown';
+								agent_job(job_id, next.status).state !== 'unknown';
 							if (
 								known &&
 								next.data !== undefined &&
@@ -490,12 +454,7 @@ export class FirecrawlAgentProvider {
 						source_provider: this.name,
 					};
 					const job = {
-						...job_metadata(
-							'firecrawl_agent',
-							accepted_job_id,
-							'unknown',
-							partial,
-						),
+						...agent_job(accepted_job_id, 'unknown', partial),
 						wait_interrupted,
 					};
 					set_response_metadata(result, last_observed, this.name);
@@ -524,12 +483,7 @@ export class FirecrawlAgentProvider {
 							const partial = last_evidence !== undefined;
 							const job = prior_failure
 								? { ...prior_failure.job, partial }
-								: job_metadata(
-										'firecrawl_agent',
-										accepted_job_id,
-										'unknown',
-										partial,
-									);
+								: agent_job(accepted_job_id, 'unknown', partial);
 							const result = partial
 								? this.job_result(accepted_job_id, {
 										...last_observed!,

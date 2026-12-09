@@ -29,8 +29,6 @@ export const tool_descriptions = {
 		'Context.dev News: search news by natural-language query, or get company-keyed news by name, domain, ticker, or ISIN. Filter by article type, publisher, and date window; page with cursor.',
 } as const;
 
-export type RetrieverToolName = keyof typeof tool_descriptions;
-
 export const describe_ai_search = (
 	provider_names: string[],
 ): string => {

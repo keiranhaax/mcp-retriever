@@ -1,5 +1,10 @@
 import * as v from 'valibot';
 import {
+	count_words,
+	plain_input_error,
+	terminal_error,
+} from '../../../common/provider_request.js';
+import {
 	allows_local_cache,
 	make_firecrawl_request,
 	validate_firecrawl_formats,
@@ -174,27 +179,6 @@ const provider_warnings = (warnings: unknown[] | null | undefined) =>
 		.slice(0, max_provider_warnings)
 		.map((text) => text.slice(0, max_provider_warning_length));
 
-const normalize_options = (
-	options?: Record<string, unknown>,
-): FirecrawlSearchOptions =>
-	(options || {}) as FirecrawlSearchOptions;
-
-const assert_domain_filters = (
-	options: FirecrawlSearchOptions,
-	provider_name: string,
-) => {
-	if (
-		options.includeDomains?.length &&
-		options.excludeDomains?.length
-	) {
-		throw new ProviderError(
-			ErrorType.INVALID_INPUT,
-			'includeDomains and excludeDomains cannot both be set',
-			provider_name,
-		);
-	}
-};
-
 // Scraping every hit bills one scrape per result. Basic depth returns
 // provider snippets only; advanced depth or explicit formats opt in.
 const should_scrape_hits = (
@@ -246,19 +230,23 @@ const build_search_body = (
 
 const scraped_fields = ['markdown', 'html', 'rawHtml'] as const;
 
-const web_content = (result: FirecrawlWebResult) =>
+const scraped_content = (
+	result: Partial<
+		Record<(typeof scraped_fields)[number], string | null>
+	>,
+	snippet: string | null | undefined,
+) =>
 	result.markdown ||
 	result.html ||
 	result.rawHtml ||
-	result.description ||
+	snippet ||
 	'No content extracted';
 
+const web_content = (result: FirecrawlWebResult) =>
+	scraped_content(result, result.description);
+
 const news_content = (result: FirecrawlNewsResult) =>
-	result.markdown ||
-	result.html ||
-	result.rawHtml ||
-	result.snippet ||
-	'No content extracted';
+	scraped_content(result, result.snippet);
 
 // The scraped body already lives in `raw_contents`; keep `documents`
 // to metadata and any additional representations so results are not
@@ -339,14 +327,10 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 		const search_query = Array.isArray(query) ? query[0] : query;
 
 		if (!search_query || search_query.trim().length === 0) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
-				'Search query is required',
-				this.name,
-			);
+			throw plain_input_error('Search query is required', this.name);
 		}
 
-		const search_options = normalize_options(options);
+		const search_options = (options || {}) as FirecrawlSearchOptions;
 		if (
 			search_options.limit !== undefined &&
 			(!Number.isInteger(search_options.limit) ||
@@ -358,7 +342,15 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 				this.name,
 			);
 		}
-		assert_domain_filters(search_options, this.name);
+		if (
+			search_options.includeDomains?.length &&
+			search_options.excludeDomains?.length
+		) {
+			throw plain_input_error(
+				'includeDomains and excludeDomains cannot both be set',
+				this.name,
+			);
+		}
 		if (search_options.scrapeOptions?.formats?.length !== 0)
 			validate_firecrawl_formats(
 				search_options.scrapeOptions?.formats,
@@ -418,11 +410,10 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 				const total_results = total_hits(data);
 
 				if (total_results === 0) {
-					const empty = new ProviderError(
-						ErrorType.PROVIDER_ERROR,
+					const empty = terminal_error(
 						'No search results returned',
 						this.name,
-						{ retryable: false, cause: 'no_results' },
+						{ cause: 'no_results' },
 					);
 					// The search ran and was charged; the ledger keeps it.
 					if (!replayed && data.creditsUsed !== undefined)
@@ -460,9 +451,7 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 					...research.map(format_research_result),
 				].join('\n\n---\n\n');
 
-				const word_count = combined_content
-					.split(/\s+/)
-					.filter(Boolean).length;
+				const word_count = count_words(combined_content);
 
 				const result: ProcessingResult = {
 					content: combined_content,
@@ -511,8 +500,3 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 		return retry_with_backoff(search_request, { max_retries: 0 });
 	}
 }
-
-export const __private__ = {
-	build_search_body,
-	should_scrape_hits,
-};

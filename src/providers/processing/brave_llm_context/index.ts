@@ -1,10 +1,11 @@
 import * as v from 'valibot';
-import { provider_json_request } from '../../../common/provider_request.js';
 import {
-	ErrorType,
-	ProcessingResult,
-	ProviderError,
-} from '../../../common/types.js';
+	count_words,
+	plain_input_error,
+	provider_json_request,
+	terminal_error,
+} from '../../../common/provider_request.js';
+import { ProcessingResult } from '../../../common/types.js';
 import { input_error } from '../../../common/errors.js';
 import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
@@ -60,11 +61,11 @@ export interface BraveLlmContextOptions {
 }
 
 const LOCATION_TEXT_FIELDS = [
-	'loc_city',
-	'loc_state',
-	'loc_state_name',
-	'loc_country',
-	'loc_postal_code',
+	['loc_city', 'X-Loc-City'],
+	['loc_state', 'X-Loc-State'],
+	['loc_state_name', 'X-Loc-State-Name'],
+	['loc_country', 'X-Loc-Country'],
+	['loc_postal_code', 'X-Loc-Postal-Code'],
 ] as const;
 const MAX_LOCATION_TEXT = 128;
 // HTTP header values: printable ASCII only, so a control character or a
@@ -74,7 +75,7 @@ const location_text_pattern = /^[\x20-\x7e]*$/;
 const validate_location = (
 	options: BraveLlmContextOptions | undefined,
 ) => {
-	for (const field of LOCATION_TEXT_FIELDS) {
+	for (const [field] of LOCATION_TEXT_FIELDS) {
 		const value = options?.[field];
 		if (
 			value !== undefined &&
@@ -87,29 +88,20 @@ const validate_location = (
 				'brave_llm_context',
 			);
 	}
-	if (
-		options?.loc_lat !== undefined &&
-		(!Number.isFinite(options.loc_lat) ||
-			options.loc_lat < -90 ||
-			options.loc_lat > 90)
-	) {
-		throw new ProviderError(
-			ErrorType.INVALID_INPUT,
-			'loc_lat must be between -90 and 90',
-			'brave_llm_context',
-		);
-	}
-	if (
-		options?.loc_long !== undefined &&
-		(!Number.isFinite(options.loc_long) ||
-			options.loc_long < -180 ||
-			options.loc_long > 180)
-	) {
-		throw new ProviderError(
-			ErrorType.INVALID_INPUT,
-			'loc_long must be between -180 and 180',
-			'brave_llm_context',
-		);
+	for (const [field, limit] of [
+		['loc_lat', 90],
+		['loc_long', 180],
+	] as const) {
+		const value = options?.[field];
+		if (
+			value !== undefined &&
+			(!Number.isFinite(value) || Math.abs(value) > limit)
+		) {
+			throw plain_input_error(
+				`${field} must be between -${limit} and ${limit}`,
+				'brave_llm_context',
+			);
+		}
 	}
 };
 
@@ -122,16 +114,46 @@ const build_location_headers = (
 		headers['X-Loc-Lat'] = String(options.loc_lat);
 	if (options.loc_long !== undefined)
 		headers['X-Loc-Long'] = String(options.loc_long);
-	if (options.loc_city) headers['X-Loc-City'] = options.loc_city;
-	if (options.loc_state) headers['X-Loc-State'] = options.loc_state;
-	if (options.loc_state_name)
-		headers['X-Loc-State-Name'] = options.loc_state_name;
-	if (options.loc_country)
-		headers['X-Loc-Country'] = options.loc_country;
-	if (options.loc_postal_code)
-		headers['X-Loc-Postal-Code'] = options.loc_postal_code;
+	for (const [field, header] of LOCATION_TEXT_FIELDS) {
+		if (options[field]) headers[header] = options[field];
+	}
 	return headers;
 };
+
+const BOUNDED_FIELDS = [
+	['count', 1, 50],
+	['maximum_number_of_urls', 1, 50],
+	['maximum_number_of_tokens', 1024, 32768],
+	['maximum_number_of_snippets', 1, 256],
+	['maximum_number_of_tokens_per_url', 512, 8192],
+	['maximum_number_of_snippets_per_url', 1, 100],
+] as const;
+
+// Body members in the order Brave has always received them; the
+// order also feeds the HTTP cache key, which hashes the body text.
+const BODY_FIELDS = [
+	'count',
+	'maximum_number_of_urls',
+	'maximum_number_of_tokens',
+	'maximum_number_of_snippets',
+	'context_threshold_mode',
+	'maximum_number_of_tokens_per_url',
+	'maximum_number_of_snippets_per_url',
+	'freshness',
+	'country',
+	'search_lang',
+	'enable_local',
+	'goggles',
+] as const;
+
+// Text options are sent only when non-empty, the others when set.
+const TEXT_FIELDS: ReadonlySet<string> = new Set([
+	'context_threshold_mode',
+	'freshness',
+	'country',
+	'search_lang',
+	'goggles',
+]);
 
 const bounded_integer = (value: number, min: number, max: number) => {
 	if (!Number.isInteger(value) || value < min || value > max) {
@@ -153,22 +175,14 @@ export class BraveLlmContextProvider {
 		options?: BraveLlmContextOptions,
 	): Promise<ProcessingResult> {
 		if (!query || query.trim().length === 0) {
-			throw new ProviderError(
-				ErrorType.INVALID_INPUT,
+			throw plain_input_error(
 				'Query is required for LLM context',
 				this.name,
 			);
 		}
 
 		validate_location(options);
-		for (const [key, min, max] of [
-			['count', 1, 50],
-			['maximum_number_of_urls', 1, 50],
-			['maximum_number_of_tokens', 1024, 32768],
-			['maximum_number_of_snippets', 1, 256],
-			['maximum_number_of_tokens_per_url', 512, 8192],
-			['maximum_number_of_snippets_per_url', 1, 100],
-		] as const) {
+		for (const [key, min, max] of BOUNDED_FIELDS) {
 			if (options?.[key] !== undefined)
 				bounded_integer(options[key], min, max);
 		}
@@ -178,78 +192,15 @@ export class BraveLlmContextProvider {
 			this.name,
 		);
 
-		const request_body: Record<string, any> = {
+		const request_body: Record<string, unknown> = {
 			q: query.trim(),
 		};
-
-		if (options?.count !== undefined) {
-			request_body.count = bounded_integer(options.count, 1, 50);
-		}
-
-		if (options?.maximum_number_of_urls !== undefined) {
-			request_body.maximum_number_of_urls = bounded_integer(
-				options.maximum_number_of_urls,
-				1,
-				50,
-			);
-		}
-
-		if (options?.maximum_number_of_tokens !== undefined) {
-			request_body.maximum_number_of_tokens = bounded_integer(
-				options.maximum_number_of_tokens,
-				1024,
-				32768,
-			);
-		}
-
-		if (options?.maximum_number_of_snippets !== undefined) {
-			request_body.maximum_number_of_snippets = bounded_integer(
-				options.maximum_number_of_snippets,
-				1,
-				256,
-			);
-		}
-
-		if (options?.context_threshold_mode) {
-			request_body.context_threshold_mode =
-				options.context_threshold_mode;
-		}
-
-		if (options?.maximum_number_of_tokens_per_url !== undefined) {
-			request_body.maximum_number_of_tokens_per_url = bounded_integer(
-				options.maximum_number_of_tokens_per_url,
-				512,
-				8192,
-			);
-		}
-
-		if (options?.maximum_number_of_snippets_per_url !== undefined) {
-			request_body.maximum_number_of_snippets_per_url =
-				bounded_integer(
-					options.maximum_number_of_snippets_per_url,
-					1,
-					100,
-				);
-		}
-
-		if (options?.freshness) {
-			request_body.freshness = options.freshness;
-		}
-
-		if (options?.country) {
-			request_body.country = options.country;
-		}
-
-		if (options?.search_lang) {
-			request_body.search_lang = options.search_lang;
-		}
-
-		if (options?.enable_local !== undefined) {
-			request_body.enable_local = options.enable_local;
-		}
-
-		if (options?.goggles) {
-			request_body.goggles = options.goggles;
+		for (const key of BODY_FIELDS) {
+			const value = options?.[key];
+			const set = TEXT_FIELDS.has(key)
+				? Boolean(value)
+				: value !== undefined;
+			if (set) request_body[key] = value;
 		}
 
 		const location_headers = build_location_headers(options);
@@ -281,11 +232,10 @@ export class BraveLlmContextProvider {
 				const sources = response.sources ?? {};
 
 				if (results.length === 0) {
-					throw new ProviderError(
-						ErrorType.PROVIDER_ERROR,
+					throw terminal_error(
 						'No context returned for query',
 						this.name,
-						{ retryable: false, cause: 'no_results' },
+						{ cause: 'no_results' },
 					);
 				}
 
@@ -311,9 +261,7 @@ export class BraveLlmContextProvider {
 					.map((r) => r.content)
 					.join('\n\n');
 
-				const word_count = combined_content
-					.split(/\s+/)
-					.filter(Boolean).length;
+				const word_count = count_words(combined_content);
 
 				return {
 					content: combined_content,
@@ -332,8 +280,3 @@ export class BraveLlmContextProvider {
 		);
 	}
 }
-
-export const __private__ = {
-	build_location_headers,
-	validate_location,
-};
