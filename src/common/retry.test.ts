@@ -556,6 +556,8 @@ describe('retry_with_backoff against the total budget', () => {
 
 	it('still waits for a Retry-After that fits the budget', async () => {
 		vi.useFakeTimers();
+		// Jitter below the Retry-After, so the wait is exactly 200 ms.
+		vi.spyOn(Math, 'random').mockReturnValue(0);
 		const fn = vi
 			.fn<() => Promise<string>>()
 			.mockRejectedValueOnce(rate_limit(200))
