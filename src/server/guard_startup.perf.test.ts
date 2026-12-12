@@ -55,6 +55,7 @@ registerHooks({resolve(specifier, context, next) {
 			'./guard_preflight.ts',
 			'../guard_env.ts',
 			'../guard_memory.ts',
+			'../error_reports.ts',
 		].map((path) => fileURLToPath(new URL(path, import.meta.url)));
 		const script =
 			'await Promise.all(process.argv.slice(1).map((p) => import(p)));' +
@@ -98,6 +99,7 @@ registerHooks({resolve(specifier, context, next) {
 					'./server/guard_preflight.js',
 					'./guard_env.js',
 					'./guard_memory.js',
+					'./error_reports.js',
 				]).toContain(specifier);
 			}
 		}

@@ -9,6 +9,11 @@ import {
 	ensure_port_free,
 	parse_guard_integer,
 } from './server/guard_preflight.js';
+import {
+	flush_error_reports,
+	report_error,
+	start_error_reports,
+} from './error_reports.js';
 import { proxy_environment } from './guard_env.js';
 import {
 	parse_tree_rss_limit,
@@ -114,6 +119,10 @@ try {
 	await ensure_port_free(upstream_host, upstream_port);
 } catch (error) {
 	console.error(`guard: ${(error as Error).message}`);
+	// Nothing is running yet, so loading the SDK delays nothing.
+	await start_error_reports();
+	report_error(error);
+	await flush_error_reports();
 	process.exit(1);
 }
 
@@ -142,6 +151,12 @@ const child: ChildProcess = spawn(
 		env: proxy_environment(process.env, api_key),
 	},
 );
+
+// Off unless SENTRY_DSN is set. Started after the spawn: the SDK takes
+// about 200 ms to load, which then overlaps the proxy's start-up. The
+// proxy and the stdio server start their own reports from the
+// environment the guard hands them.
+const error_reports = start_error_reports();
 
 let child_exited = false;
 // Set when the guard stops the tree itself; otherwise it exits with
@@ -215,8 +230,11 @@ import('./server/http_guard.js')
 			},
 		});
 	})
-	.catch((error) => {
+	.catch(async (error) => {
 		console.error(`guard: ${error.message}`);
+		await error_reports;
+		report_error(error);
+		await flush_error_reports();
 		shutdown('SIGTERM');
 		process.exit(1);
 	});

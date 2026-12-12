@@ -3,6 +3,7 @@
 import { fileURLToPath } from 'node:url';
 import { build_info, startup_line } from './build_info.js';
 import { load_credentials_file } from './config/credentials_file.js';
+import { start_error_reports } from './error_reports.js';
 
 // Embedded at build time; package.json only when run from source.
 const { name, version } = build_info;
@@ -21,6 +22,9 @@ if (argv.length > 0) {
 		}),
 	);
 } else {
+	// First, so a failure in any later step is reported too. Off
+	// unless SENTRY_DSN is set.
+	await start_error_reports();
 	// The proxy hands this process its whole environment, its own key
 	// included. Neither edge key is a server setting: drop both before
 	// any server code can read them or pass them on.

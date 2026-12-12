@@ -72,6 +72,7 @@
 		"publish-mcp": "pnpm run sync-server-json && mcp-publisher publish"
 	},
 	"dependencies": {
+		"@sentry/node": "11.26.0",
 		"@tmcp/adapter-valibot": "^0.1.6",
 		"@tmcp/transport-stdio": "^0.4.3",
 		"mcp-proxy": "6.7.3",
