@@ -122,21 +122,28 @@ export const parse_wayback_snapshot = (
 	const match = snapshot_path.exec(parsed.pathname + parsed.search);
 	if (!match) return undefined;
 	const [, year, month, day, hour, minute, second, target] = match;
-	const captured = Date.UTC(
-		Number(year),
-		Number(month) - 1,
-		Number(day),
-		Number(hour),
-		Number(minute),
-		Number(second),
-	);
-	if (!Number.isFinite(captured)) return undefined;
+	const parts = [year, month, day, hour, minute, second].map(Number);
+	const captured = new Date(0);
+	captured.setUTCFullYear(parts[0], parts[1] - 1, parts[2]);
+	captured.setUTCHours(parts[3], parts[4], parts[5]);
+	// Date rolls out-of-range fields over (month 13, Feb 31, hour 25);
+	// only a timestamp that reads back unchanged is a real moment.
+	const actual = [
+		captured.getUTCFullYear(),
+		captured.getUTCMonth() + 1,
+		captured.getUTCDate(),
+		captured.getUTCHours(),
+		captured.getUTCMinutes(),
+		captured.getUTCSeconds(),
+	];
+	if (actual.some((value, index) => value !== parts[index]))
+		return undefined;
 	const stamp = `${year}${month}${day}${hour}${minute}${second}`;
 	return {
 		url,
 		snapshot_url: `https://${WAYBACK_HOST}/web/${stamp}/${target}`,
 		extract_url: `https://${WAYBACK_HOST}/web/${stamp}id_/${target}`,
-		timestamp: new Date(captured).toISOString(),
+		timestamp: captured.toISOString(),
 	};
 };
 
