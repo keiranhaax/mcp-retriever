@@ -1,0 +1,347 @@
+# Tools reference
+
+Behaviour, options, and limits of every tool. The
+[README](../README.md) has the short list. A tool is omitted from MCP
+discovery when its required provider key is unavailable, so inspect
+discovery for the current schema.
+
+## Tool list
+
+### Consolidated tools
+
+- `web_search`: search with Tavily, Brave, Exa, You.com, Context.dev,
+  or a self-hosted SearXNG instance. Supports provider-aware domain
+  filters, Brave operators, and advanced Exa retrieval options.
+- `web_search_fused`: query two or three explicitly listed web search
+  providers in parallel and merge the lists with reciprocal rank
+  fusion; see below.
+- `ai_search`: cited answers and research through Exa, Brave Answers,
+  Tavily Research, Linkup, or Context.dev Answers.
+- `github_search`: search public GitHub code, repositories, and users
+  with standard GitHub qualifiers.
+- `web_extract`: use Tavily extraction, Exa contents/similar pages,
+  Context.dev highlights or markdown, or Firecrawl scrape, summarize,
+  crawl, map, extract, actions, and search. Actions return a page
+  screenshot only with `screenshot: true`, which costs extra credits.
+- `search_and_read`: search with one explicit provider, then read the
+  top unique pages with one explicit extract provider, up to four at
+  once, in a single bounded call; see below.
+
+### Focused tools
+
+- `web_read`: basic public-URL reading via Tavily, Exa, Firecrawl, or
+  Context.dev highlights (which need a `query`), without mode
+  selection, crawling, or synthesis.
+- `web_crawl`: a Firecrawl crawl from one public URL, using existing
+  depth presets and bounded polling.
+- `web_map`: Firecrawl URL discovery without page-content crawling.
+- `brave_llm_context`: retrieve LLM-ready Brave grounding chunks.
+- `brave_news_search`: search recent news with freshness, locale,
+  SafeSearch, pagination, and extra snippets.
+- `brave_media_search`: search Brave images or videos.
+- `firecrawl_agent`: run credit-sensitive multi-step Firecrawl web
+  tasks.
+- `context_web_extract`: scrape markdown/HTML/images/screenshots,
+  crawl, map sites, or search the web with Context.dev.
+- `context_news`: search news by query, or a company's news by name,
+  domain, ticker, or ISIN, with Context.dev.
+- `context_brand_intel`: retrieve company and brand identity data.
+- `context_styleguide`: extract style-guide signals and fonts.
+- `context_classify`: classify companies using NAICS, SIC, or EIC.
+- `context_transaction_identify`: resolve transaction descriptors to
+  brands or companies.
+- `result_read`: paginate oversized results using opaque result IDs.
+
+The exact tool list is dynamic. A tool is omitted from MCP discovery
+when its required provider key is unavailable.
+[Capability groups](configuration.md#optional-capability-groups) can
+narrow it further.
+
+## Structured outputs and bounded workflow
+
+`web_search` and `web_extract` now return schema-declared
+`structuredContent` alongside their existing JSON text. Full
+serialized result budgets count both copies; oversized evidence
+remains recoverable through `result_read`.
+
+`search_and_read` bundles explicit-provider search and the reading of
+a bounded set of unique URLs, up to four at once, with request limits,
+cancellation, deadlines, and per-source failures. It does not
+synthesize answers or silently fall back to another provider. Separate
+search/extract tools remain preferable when selection needs judgment
+or batch efficiency. See
+[contracts and offline evaluation](structured-search-workflow.md) for
+limits, compatibility boundaries, and the measured tradeoffs.
+
+When this server's own per-provider request queue is full, a tool
+returns a `queue_full` error instead of waiting. The provider was not
+contacted, so the refusal never counts against its health or starts a
+cooldown; retry shortly.
+
+## Multi-provider fused search
+
+`web_search_fused` is registered when at least two web search
+providers are configured. The caller lists two or three providers
+explicitly, so the explicit-provider contract holds; nothing is chosen
+or substituted for them. Each provider is queried in parallel through
+its ordinary path, so spending caps, cooldowns, health, metrics and
+the request budget apply per provider exactly as in `web_search`.
+Result URLs are canonicalised (lowercase host, no fragment, default
+port or trailing slash, tracking parameters such as `utm_*` removed)
+and duplicates are merged with reciprocal rank fusion (`k = 60`). Each
+fused result keeps `source_providers` and the rank it held in every
+provider's list; the first provider in the caller's order supplies the
+title and snippet. The response lists every provider's outcome,
+latency and reported usage; a provider that fails is reported there
+beside partial results, and the call fails only when every provider
+failed. Oversized results are retained through `result_read`.
+
+## Archive fallback for gone pages
+
+`web_extract` accepts `archive_fallback: true` with Tavily extract,
+Firecrawl scrape or summarize, and Exa contents. When the provider
+reports a requested page gone (HTTP 404 or 410, or the provider's
+equivalent), the server asks the Wayback Machine availability API on
+`archive.org` for the closest snapshot and reads that snapshot with
+the same provider, so the extra read is paid, capped and counted like
+any other. `archive.org` is the only host this adds, it is fixed, and
+the server still never fetches a caller-supplied URL itself. Recovered
+pages are listed under `metadata.archived` with the snapshot
+timestamp, `metadata.archive_fallback` records what was attempted, and
+a page with no usable snapshot leaves the original outcome unchanged.
+Off by default.
+
+## Search operators and provider options
+
+Brave accepts operators directly in the query string:
+
+- `site:example.com`, `-site:example.com`
+- `filetype:pdf` or `ext:pdf`
+- `intitle:term`, `inurl:term`, `inbody:term`, `inpage:term`
+- `lang:en`, `loc:us`
+- `before:2024`, `after:2024-01-01`
+- `"exact phrase"`, `+required`, `-excluded`
+
+GitHub search supports qualifiers such as `filename:`, `path:`,
+`repo:`, `user:`, `language:`, and `in:file`.
+
+Tavily and Exa expose provider-aware domain and retrieval options
+through their tool schemas. Inspect MCP discovery for the current
+schema instead of assuming every provider accepts the same fields.
+
+### Tavily search and extraction controls
+
+`web_search` accepts these optional fields only with
+`provider: "tavily"`:
+
+- `search_depth`: `basic`, `advanced`, `fast`, or `ultra-fast`. The
+  default remains `basic`; advanced uses more provider credits. No
+  automatic depth selection is enabled.
+- `topic`: `general`, `news`, or `finance`. The default remains
+  `general`. A country operator mapped to Tavily's `country` field
+  requires `topic: "general"`.
+- `time_range`: `day`, `week`, `month`, or `year`. Omitted means no
+  additional recency filter. The gateway conservatively rejects a
+  combination with recognized `before:`/`after:` query operators
+  rather than silently choosing one date constraint.
+
+`web_extract` retains its existing Tavily `query` and `extract_depth`
+controls and adds:
+
+- `chunks_per_source`: an integer from 1 through 5, requiring a
+  non-empty query. This asks Tavily for selected chunks, not the full
+  page. `result_read` can recover all content the gateway received,
+  not page content the provider omitted.
+- `format`: `markdown` or `text`, with no query required. Omitted
+  preserves the existing provider default, Markdown.
+
+The new fields reject use with other providers before dispatch.
+Unspecified defaults, legacy response shapes, retries, pagination,
+provider selection, and Firecrawl's separate format options remain
+unchanged. No fallback provider or additional request is introduced.
+Query-conditioned provider extraction is not local compact mode.
+
+```json
+{
+	"provider": "tavily",
+	"query": "recent database releases",
+	"search_depth": "fast",
+	"topic": "news",
+	"time_range": "week"
+}
+```
+
+```json
+{
+	"provider": "tavily",
+	"url": "https://example.com/manual",
+	"query": "installation requirements",
+	"chunks_per_source": 3,
+	"format": "text"
+}
+```
+
+See [P1A provenance](feature-provenance.md) for the exact donor
+revisions and verified documentation contracts. Live provider behavior
+and deployment require separate verification.
+
+## Opt-in compact and full evidence
+
+`web_search` and `web_extract` accept `response_mode` and
+`output_budget_bytes`. These are local presentation controls, not
+provider request options. Omission or `response_mode: "legacy"`
+preserves the existing envelope and pagination behavior. The
+provider-control sanitization described under
+[research metadata and recovery](#research-metadata-and-recovery)
+applies in every mode.
+
+- `compact`: return complete normalized results if they fit; otherwise
+  return selected source passages plus a handle for the full canonical
+  result. Default budget: 12000 bytes.
+- `full`: return complete normalized results, using a retained handle
+  when they exceed the budget. Default budget: 80000 bytes. This does
+  not bypass retention quotas or fetch provider-omitted page content.
+- `output_budget_bytes`: integer 2048–80000, valid only with explicit
+  `compact` or `full`. Counts UTF-8 bytes of the serialized MCP tool
+  result, including escaped text, **excluding JSON-RPC framing**.
+
+```json
+{
+	"provider": "tavily",
+	"url": "https://example.com/manual",
+	"query": "installation requirements",
+	"response_mode": "compact",
+	"output_budget_bytes": 4096
+}
+```
+
+New-mode responses carry `metadata` once per request: provider,
+operation, measured adapter elapsed milliseconds, local completeness,
+provider-page completeness (unknown), and safe reported request IDs
+and usage when valid. Tavily response time and credits, and Exa
+`costDollars.total` as USD, are reported without coercing numeric
+strings. Unknown usage is `null`, not an estimated charge. No
+`include_usage` request flag is added. Provider-owned metadata is
+allowlisted before rendering or storage; source evidence is retained.
+
+Compact selection uses the existing query, deterministic lexical
+ranking, source-order passages, and labelled `leading`/`no_hit`
+fallbacks. Source IDs are JSON Pointers within canonical `result`;
+passage offsets are UTF-16 code units into that source's normalized
+text, not original HTML. Source URL query parameters remain intact.
+Supported headings and top-level fenced code are atomic; oversized
+atoms may be omitted. This is not a complete Markdown parser or a
+semantic-relevance guarantee. Limited budgets can omit whole sources;
+`source_count` and `omitted_sources` make this explicit.
+
+An exact duplicate aggregate `content` is removed only when it equals
+all `raw_contents[].content` joined with two newlines. Distinct
+summaries, fields, metadata, URLs, and citations remain canonical.
+Small complete results avoid storage. Any local omission retains the
+canonical JSON first, even below the old offload threshold. Storage
+failure returns a bounded error, never an unusable handle.
+
+Read `result_id` with `result_read`. Follow `next_offset` and
+`next_byte_offset` (passed as `byte_offset`); insert a newline between
+chunks only when `next_byte_offset` is absent and another page
+remains. The reconstructed JSON has `metadata` and `result`, without a
+second readable copy of the canonical text. Existing `.txt`/`.omr`
+results and legacy readable views remain supported. TTL, oldest-first
+eviction, per-result quotas, and aggregate quotas still apply.
+
+**Privacy boundary:** this instance's clients are mutually trusted.
+Opaque handles and private filesystem permissions do **not** enforce
+per-client ownership. A client with access to this instance and a
+valid handle can read its retained result. Do not expose it as a
+multi-tenant private evidence store.
+
+See the [P1B report](search-gateway-evolution-p1b.md) for offline
+validation and remaining release gates.
+
+## Research metadata and recovery
+
+`ai_search` and `firecrawl_agent` handlers add request-level
+`_meta.retriever`: provider, operation, measured elapsed milliseconds,
+reported usage or explicit unknown usage, local completeness, and
+typed job/error metadata where applicable. Schema and protocol errors
+that reject before dispatch retain their existing response format.
+
+Job states are `queued`, `running`, `completed`, `failed`,
+`cancelled`, or `unknown`. `partial` identifies observed unfinished
+evidence. Unknown states and interrupted local waits do not prove
+completion or remote cancellation. Firecrawl creation alone reports
+typed state `unknown`; its legacy body still says `processing`.
+Cancellation is confirmed only by acknowledgement or a cancelled
+status observation. Job-scoped usage is an observation, not another
+charge on every poll.
+
+An error with a known job ID has JSON text `{error, job, result?}`;
+`result` contains available partial evidence or a `result_read`
+handle. These responses retain `isError: true`. The entire serialized
+async tool result, including `_meta` and escaped text, is capped at
+80000 UTF-8 bytes, excluding JSON-RPC framing. Retention failure
+reports `local_completeness: "unavailable"`, keeps job recovery
+information, and never issues a false handle. `complete` means all
+locally returned evidence is inline, not that the remote job or
+original page is complete.
+
+Resume Tavily with `action: "status"` and `request_id`; use Firecrawl
+`action: "status"` or `"cancel"` with `job_id`. These actions never
+create replacement jobs. Partial observations survive failures within
+the current bounded wait, not through a new persistent job registry.
+The shared trusted-client boundary also applies to job IDs; there are
+no per-client ownership checks.
+
+Provider-control sanitization strips provider-owned headers,
+configuration, and raw diagnostics from supported Firecrawl/Exa
+envelopes before inline output or storage. It preserves document text,
+citation IDs, URLs, and extracted JSON fields such as `token` or
+`api_key`. It is not a general secret scanner for source content. See
+the [P2 report](search-gateway-evolution-p2.md) for exact scope,
+compatibility changes, and unverified live gates.
+
+## Examples
+
+### Brave operator search
+
+```json
+{
+	"query": "filetype:pdf site:microsoft.com +typescript -javascript",
+	"provider": "brave",
+	"limit": 10
+}
+```
+
+### Exa deep research
+
+```json
+{
+	"query": "Compare current MCP transport security guidance",
+	"provider": "exa_deep_research",
+	"exa_deep_search_type": "deep-reasoning"
+}
+```
+
+### Firecrawl search
+
+```json
+{
+	"provider": "firecrawl",
+	"mode": "search",
+	"query": "Model Context Protocol security",
+	"firecrawl_search_options": {
+		"sources": ["web", "news"],
+		"limit": 10
+	}
+}
+```
+
+### Read an oversized result
+
+```json
+{
+	"result_id": "opaque-id-returned-by-another-tool",
+	"offset": 1,
+	"limit": 200
+}
+```
