@@ -1,0 +1,96 @@
+{
+	"name": "mcp-retriever",
+	"displayName": "MCP Retriever",
+	"version": "0.0.25",
+	"description": "Web search, page extraction, crawling, and cited answers across Tavily, Brave, Exa, You.com, Linkup, Firecrawl, Context.dev, GitHub, and SearXNG, with your own API keys.",
+	"author": {
+		"name": "keiranhaax",
+		"url": "https://github.com/keiranhaax"
+	},
+	"homepage": "https://github.com/keiranhaax/mcp-retriever#readme",
+	"repository": "https://github.com/keiranhaax/mcp-retriever",
+	"license": "MIT",
+	"icon": "./assets/icon.png",
+	"keywords": [
+		"search",
+		"web-search",
+		"research",
+		"web-scraping",
+		"crawling"
+	],
+	"network": {
+		"hosts": [
+			"registry.npmjs.org",
+			"api.tavily.com",
+			"api.search.brave.com",
+			"api.exa.ai",
+			"api.you.com",
+			"api.linkup.so",
+			"api.github.com",
+			"api.firecrawl.dev",
+			"api.context.dev",
+			"archive.org"
+		]
+	},
+	"userConfig": {
+		"tavily_api_key": {
+			"type": "string",
+			"title": "Tavily API key",
+			"description": "Enables Tavily search, page extraction, and research answers. Leave empty to turn Tavily off.",
+			"sensitive": true
+		},
+		"brave_api_key": {
+			"type": "string",
+			"title": "Brave Search API key",
+			"description": "Enables Brave web, news, image and video search, Brave Answers, and LLM context. Leave empty to turn Brave off.",
+			"sensitive": true
+		},
+		"brave_answers_api_key": {
+			"type": "string",
+			"title": "Brave Answers API key",
+			"description": "Optional separate credential for Brave Answers. When empty, Brave Answers uses the Brave Search API key.",
+			"sensitive": true
+		},
+		"exa_api_key": {
+			"type": "string",
+			"title": "Exa API key",
+			"description": "Enables Exa search, page contents, similar pages, answers, and deep research. Leave empty to turn Exa off.",
+			"sensitive": true
+		},
+		"you_api_key": {
+			"type": "string",
+			"title": "You.com API key",
+			"description": "Enables You.com web search. Leave empty to turn You.com off.",
+			"sensitive": true
+		},
+		"linkup_api_key": {
+			"type": "string",
+			"title": "Linkup API key",
+			"description": "Enables Linkup sourced answers. Leave empty to turn Linkup off.",
+			"sensitive": true
+		},
+		"github_api_key": {
+			"type": "string",
+			"title": "GitHub token",
+			"description": "Enables GitHub code, repository, and user search. Leave empty to turn GitHub search off.",
+			"sensitive": true
+		},
+		"firecrawl_api_key": {
+			"type": "string",
+			"title": "Firecrawl API key",
+			"description": "Enables Firecrawl scraping with optional browser actions, search, crawling, site maps, structured extraction, and the research agent. Leave empty to turn Firecrawl off.",
+			"sensitive": true
+		},
+		"context_dev_api_key": {
+			"type": "string",
+			"title": "Context.dev API key",
+			"description": "Enables Context.dev web search, news, answers, page reading, and business-data tools. Leave empty to turn Context.dev off.",
+			"sensitive": true
+		},
+		"searxng_url": {
+			"type": "string",
+			"title": "SearXNG URL",
+			"description": "Base URL of a SearXNG instance you run. Leave empty to turn SearXNG off."
+		}
+	}
+}

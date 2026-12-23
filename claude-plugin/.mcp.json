@@ -1,0 +1,23 @@
+{
+	"mcpServers": {
+		"retriever": {
+			"command": "npx",
+			"args": ["-y", "mcp-retriever@0.0.25"],
+			"env": {
+				"TAVILY_API_KEY": "${user_config.tavily_api_key}",
+				"BRAVE_API_KEY": "${user_config.brave_api_key}",
+				"BRAVE_ANSWERS_API_KEY": "${user_config.brave_answers_api_key}",
+				"EXA_API_KEY": "${user_config.exa_api_key}",
+				"YOU_API_KEY": "${user_config.you_api_key}",
+				"LINKUP_API_KEY": "${user_config.linkup_api_key}",
+				"GITHUB_API_KEY": "${user_config.github_api_key}",
+				"FIRECRAWL_API_KEY": "${user_config.firecrawl_api_key}",
+				"CONTEXT_DEV_API_KEY": "${user_config.context_dev_api_key}",
+				"SEARXNG_URL": "${user_config.searxng_url}",
+				"FIRECRAWL_BASE_URL": "",
+				"FIRECRAWL_AGENT_URL": "",
+				"RETRIEVER_CREDENTIALS_FILE": "none"
+			}
+		}
+	}
+}
