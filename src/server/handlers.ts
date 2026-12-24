@@ -43,7 +43,10 @@ const mcp_error_class = (): Promise<McpErrorClass> =>
 const invalid_params = async (message: string) =>
 	new (await mcp_error_class())(-32602, message);
 
-export const setup_handlers = (server: McpServer<GenericSchema>) => {
+export const setup_handlers = (
+	server: McpServer<GenericSchema>,
+	guide = usage_guide_markdown,
+) => {
 	// Provider Status Resource
 	server.resource(
 		{
@@ -111,7 +114,7 @@ export const setup_handlers = (server: McpServer<GenericSchema>) => {
 				{
 					uri: 'skill://retriever-research/SKILL.md',
 					mimeType: 'text/markdown',
-					text: usage_guide_markdown,
+					text: guide,
 				},
 			],
 		}),

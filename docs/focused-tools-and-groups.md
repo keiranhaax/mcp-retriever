@@ -50,6 +50,13 @@ Accepted values:
 
 - Unset or exactly `all`: every configured tool, including focused
   tools.
+- Exactly `daily` enables up to twelve tools with configured
+  providers. These are `web_search`, `web_search_fused`,
+  `search_and_read`, `web_read`, `web_extract`, `context_web_extract`,
+  `web_map`, `github_search`, `brave_news_search`,
+  `brave_media_search`, `brave_llm_context` and `result_read`. The two
+  broad extraction tools still include paid crawling. Use group
+  restrictions to exclude those.
 - Exactly `none`: only `result_read`.
 - A comma-separated list of `research`, `media`, `business`,
   `automation`. Whitespace surrounding list elements is ignored;

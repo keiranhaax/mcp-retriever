@@ -22,6 +22,7 @@ export const initialize_github_search = (): boolean => {
 		provider = new GitHubSearchProvider();
 		return true;
 	}
+	provider = undefined;
 	return false;
 };
 

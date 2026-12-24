@@ -220,9 +220,11 @@ exists. A five-minute expiry covers reused process IDs.
 `RETRIEVER_TOOL_GROUPS` selects process-wide startup groups:
 `research`, `media`, `business`, and `automation`. Unset/`all`
 preserves the full configured catalog; `none` leaves only
-`result_read`. Excluded tools cannot be discovered or called.
-Mixed-purpose legacy tools require every relevant group. Empty/invalid
-values reject startup. See
+`result_read`. Use `daily` alone for up to twelve routine tools,
+including the two mixed extraction tools. It still permits paid
+operations within those tools. Excluded tools cannot be discovered or
+called. Mixed-purpose legacy tools require every relevant group.
+Empty/invalid values reject startup. See
 [focused-tool and group contracts](focused-tools-and-groups.md) for
 mappings, examples, and limits of this control. It is not per-user
 authorization or a provider-spend limit.

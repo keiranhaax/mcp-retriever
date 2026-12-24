@@ -24,6 +24,7 @@ export const initialize_brave_news = (): boolean => {
 		provider = new BraveNewsSearchProvider();
 		return true;
 	}
+	provider = null;
 	return false;
 };
 

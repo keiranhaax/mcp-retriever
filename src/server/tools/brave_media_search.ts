@@ -24,6 +24,7 @@ export const initialize_brave_media = (): boolean => {
 		provider = new BraveMediaSearchProvider();
 		return true;
 	}
+	provider = null;
 	return false;
 };
 

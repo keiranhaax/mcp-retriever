@@ -198,3 +198,39 @@ it('research-only omits mixed-purpose and other groups from discovery and direct
 		expect(result.error?.code).toBe(-32602);
 	}
 });
+
+it('daily keeps the twelve routine tools, hides the others and still honors credentials', async () => {
+	const all = await discover(make());
+	vi.stubEnv('RETRIEVER_TOOL_GROUPS', 'daily');
+	const daily = make();
+	const names = await discover(daily);
+	expect(names).toEqual(
+		[
+			'result_read',
+			'web_search',
+			'web_search_fused',
+			'web_read',
+			'web_map',
+			'web_extract',
+			'search_and_read',
+			'context_web_extract',
+			'github_search',
+			'brave_media_search',
+			'brave_news_search',
+			'brave_llm_context',
+		].sort(),
+	);
+	const guide: any = await daily.receive({
+		jsonrpc: '2.0',
+		id: ++sequence,
+		method: 'resources/read',
+		params: { uri: 'skill://retriever-research/SKILL.md' },
+	});
+	expect(guide.result.contents[0].text).toContain('web_read');
+	for (const hidden of all.filter((name) => !names.includes(name))) {
+		expect((await call(daily, hidden)).error?.code).toBe(-32602);
+		expect(guide.result.contents[0].text).not.toContain(hidden);
+	}
+	for (const item of settings) item.api_key = undefined;
+	expect(await discover(make())).toEqual(['result_read']);
+});

@@ -41,6 +41,12 @@ export const required_are_groups: ReadonlyArray<
 	readonly CapabilityGroup[]
 > = Object.values(tool_groups);
 
+const group_names = (raw?: string) => {
+	const selection = configured_tool_groups(raw);
+	if (selection === 'daily')
+		throw new Error('Expected capability groups');
+	return [...selection];
+};
 const subsets = group_list.reduce<CapabilityGroup[][]>(
 	(all, group) =>
 		all.flatMap((subset) => [subset, [...subset, group]]),
@@ -174,20 +180,20 @@ describe('tool group gating invariants', () => {
 					const raw = names
 						.map((name) => pad + name + pad)
 						.join(separator);
-					expect([...configured_tool_groups(raw)].sort()).toEqual(
+					expect(group_names(raw).sort()).toEqual(
 						[...new Set(names)].sort(),
 					);
 				},
 			),
 			prop_config,
 		);
-		expect([...configured_tool_groups('all')].sort()).toEqual(
+		expect(group_names('all').sort()).toEqual(
 			[...capability_groups].sort(),
 		);
-		expect([...configured_tool_groups(undefined)].sort()).toEqual(
+		expect(group_names(undefined).sort()).toEqual(
 			[...capability_groups].sort(),
 		);
-		expect([...configured_tool_groups('none')]).toEqual([]);
+		expect(group_names('none')).toEqual([]);
 	});
 
 	// TESTED: anything else is refused with one fixed message that
@@ -199,6 +205,7 @@ describe('tool group gating invariants', () => {
 				const valid =
 					raw === 'all' ||
 					raw === 'none' ||
+					raw === 'daily' ||
 					(raw.length <= 256 &&
 						parts.every((part) =>
 							(capability_groups as readonly string[]).includes(part),
@@ -212,7 +219,7 @@ describe('tool group gating invariants', () => {
 					expect.fail('accepted an invalid setting');
 				} catch (error) {
 					expect((error as Error).message).toMatch(
-						/^Invalid RETRIEVER_TOOL_GROUPS: use all, none, or a comma-separated list/,
+						/^Invalid RETRIEVER_TOOL_GROUPS: use all, none, daily, or a comma-separated list/,
 					);
 					if (raw.length > 8)
 						expect((error as Error).message).not.toContain(raw);
@@ -225,6 +232,7 @@ describe('tool group gating invariants', () => {
 			' ',
 			'all,media',
 			'none,research',
+			'daily,research',
 			'research,',
 			',research',
 			'Research',

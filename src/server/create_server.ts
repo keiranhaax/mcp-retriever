@@ -5,7 +5,10 @@ import { run_with_request_context } from '../common/request_context.js';
 import { validate_config } from '../config/env.js';
 import { configured_tool_groups } from './capability_groups.js';
 import { setup_handlers } from './handlers.js';
-import { server_instructions } from './instructions.js';
+import {
+	daily_instructions,
+	server_instructions,
+} from './instructions.js';
 import { configured_spend_caps } from './spend_caps.js';
 import {
 	initialize_providers,
@@ -31,7 +34,8 @@ export const create_server = (identity: {
 				tools: {},
 				resources: {},
 			},
-			instructions: server_instructions,
+			instructions:
+				groups === 'daily' ? daily_instructions : server_instructions,
 		},
 	);
 	const receive = server.receive.bind(server);
@@ -45,6 +49,9 @@ export const create_server = (identity: {
 	configured_spend_caps();
 	initialize_providers();
 	register_tools(server, groups);
-	setup_handlers(server);
+	setup_handlers(
+		server,
+		groups === 'daily' ? daily_instructions : undefined,
+	);
 	return server;
 };

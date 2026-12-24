@@ -30,6 +30,7 @@ export const initialize_brave_llm_context = (): boolean => {
 		provider = new BraveLlmContextProvider();
 		return true;
 	}
+	provider = null;
 	return false;
 };
 

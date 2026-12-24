@@ -24,7 +24,7 @@ import {
 import {
 	configured_tool_groups,
 	tool_allowed,
-	type CapabilityGroup,
+	type ToolSelection,
 } from '../capability_groups.js';
 
 // Track available providers by category for the status resource
@@ -123,7 +123,7 @@ export const initialize_providers = () => {
 
 export const register_tools = (
 	server: McpServer<GenericSchema>,
-	groups: ReadonlySet<CapabilityGroup> = configured_tool_groups(),
+	groups: ToolSelection = configured_tool_groups(),
 ) => {
 	const registrations = [
 		['result_read', register_result_read],
