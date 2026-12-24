@@ -134,9 +134,9 @@ settings:
   1024; `0`, or leaving it unset when you start the guard by hand,
   turns it off. See [Deployment](deployment.md) for what it measures.
 - `RETRIEVER_GITHUB_ENV_FILE`: file the launcher reads the GitHub
-  token from at start (default `/home/ubuntu/copilot-api/.env`). Set
-  it in the launcher's own environment (PM2), not in `.env`, which is
-  read later.
+  token from at start only if explicitly named. Set it in the
+  launcher's own environment (PM2), not in `.env`, which is read
+  later.
 - `BRAVE_API_KEYS` / `BRAVE_SEARCH_API_KEYS` (comma-separated) or
   `..._FILE` (one key per line): a Brave key pool, rotated one
   position per start into `BRAVE_API_KEY`; state in

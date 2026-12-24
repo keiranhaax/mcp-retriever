@@ -80,11 +80,12 @@ client -> dist/guard.js  (src/guard.ts)        Tailscale IP:8000
 - `start-server.sh` is what PM2 runs. It sources `.env`, refuses any
   legacy `OMNISEARCH_*` variable, maps `BRAVE_SEARCH_API_KEY` to
   `BRAVE_API_KEY`, takes the GitHub token from the file named by
-  `RETRIEVER_GITHUB_ENV_FILE` (default `~/copilot-api/.env`) when it
-  exists and from `.env` otherwise, requires an explicit `BIND_HOST`,
-  un-exports every variable outside its `forwarded_variables` list,
-  and `exec`s `node dist/guard.js`. A new runtime setting must be
-  added to that list or it never reaches the server.
+  `RETRIEVER_GITHUB_ENV_FILE` only when explicitly set, otherwise uses
+  the environment after loading `.env`, requires an explicit
+  `BIND_HOST`, un-exports every variable outside its
+  `forwarded_variables` list, and `exec`s `node dist/guard.js`. A new
+  runtime setting must be added to that list or it never reaches the
+  server.
 - `src/guard.ts` and `src/server/http_guard.ts` are the HTTP edge:
   Host/Origin allowlist, constant-time `X-API-Key` check before any
   body is buffered, routes limited to `POST /mcp` and `GET /ping` or

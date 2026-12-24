@@ -169,14 +169,14 @@ spawned the proxy), so replace `dist/` as a whole: a `guard.js` copied
 alone from another build stops at start-up with
 `guard: Cannot find module ...`.
 
-The launcher takes the GitHub token (`GH_TOKEN`, else `GITHUB_TOKEN`,
-else `GITHUB_API_KEY`) from `/home/ubuntu/copilot-api/.env`, or from
-the file `RETRIEVER_GITHUB_ENV_FILE` names, and no other variable from
-that file. It reads the file once, at start; a rotated token takes
-effect at the next restart. That token wins over a `GITHUB_API_KEY` in
-`.env`. Set `RETRIEVER_GITHUB_ENV_FILE` in the PM2 environment, not in
-`.env`, which is read later. A named file that does not exist stops
-the launcher; the default file is optional.
+The launcher reads an external GitHub token file only when
+`RETRIEVER_GITHUB_ENV_FILE` is set in the launcher environment. Set it
+before rollout if the server relied on the previous implicit shared
+file. A missing named file stops startup. The launcher checks
+`GH_TOKEN`, `GITHUB_TOKEN` and `GITHUB_API_KEY` in that order. A token
+from the file takes precedence over the project `.env`. Without one,
+the launcher uses its environment after loading the project `.env`.
+Token rotation takes effect on restart.
 
 Before spawning the proxy, the guard fails with
 `guard: upstream port 127.0.0.1:8002 is already in use; ...` when
