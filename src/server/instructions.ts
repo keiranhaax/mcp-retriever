@@ -11,7 +11,7 @@ export const daily_instructions = [
 	'Find links with web_search, merge rankings with web_search_fused or get pages with search_and_read. For a quick check try two sources, eight requests and 15 seconds.',
 	'Read known URLs with web_read. Try Exa or Tavily for ordinary pages, Firecrawl for rendering. Use web_map for links and web_extract or context_web_extract for special formats.',
 	'Use github_search for code, brave_news_search for news, brave_media_search for images or video and brave_llm_context for passages.',
-	'Page retained evidence with result_read. Do not restart paid jobs. Stop on spend_cap. Never repeat a nonretryable call unchanged. Try another page or reader. Wait for retry_at or switch on cooldown. Health and spend are at retriever://providers/status.',
+	'Page retained evidence with result_read. Do not restart paid jobs. Stop on spend_cap. Never repeat a nonretryable call unchanged. Try another page or reader. Wait for retry_at or switch on cooldown. Guide at skill://retriever-research/SKILL.md. Health and spend at retriever://providers/status.',
 ].join('\n');
 
 export const daily_guide = [

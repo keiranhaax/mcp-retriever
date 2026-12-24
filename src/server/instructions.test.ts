@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { tool_groups } from './capability_groups.js';
-import { server_instructions } from './instructions.js';
+import {
+	daily_instructions,
+	server_instructions,
+} from './instructions.js';
 
 describe('server instructions', () => {
 	it('stay small enough to load into every session', () => {
@@ -29,6 +32,9 @@ describe('server instructions', () => {
 	});
 
 	it('point at the guide resource', () => {
+		expect(daily_instructions).toContain(
+			'skill://retriever-research/SKILL.md',
+		);
 		expect(server_instructions).toContain(
 			'skill://retriever-research/SKILL.md',
 		);
