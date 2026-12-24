@@ -46,6 +46,12 @@ client
   -> node dist/index.js (stdio)           # tmcp registration layer
 ```
 
+The native PM2 entry sets `RETRIEVER_TOOL_GROUPS=daily` for up to
+twelve tools. Keep the project environment free of conflicting group
+settings because the launcher loads it after the PM2 environment.
+Other launch methods still default to all configured tools. See the
+[daily catalog](focused-tools-and-groups.md#startup-capability-selection).
+
 PM2 manages exactly one foreground process (`start-server.sh` ->
 `node ./dist/guard.js`); the guard spawns the proxy, which spawns the
 stdio server, and signals propagate down the chain.
