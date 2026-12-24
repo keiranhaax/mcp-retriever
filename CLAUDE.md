@@ -122,9 +122,9 @@ whose config is valid), `get_available*`, and `register_*`.
 `tools/index.ts` holds the registration table and the
 `available_providers` sets the status resource reports.
 `src/server/capability_groups.ts` maps every tool name to its groups
-(`RETRIEVER_TOOL_GROUPS` is `all`, `none`, or a list of `research`,
-`media`, `business`, `automation`). A tool missing from `tool_groups`
-is never registered; `result_read` needs no group.
+(`RETRIEVER_TOOL_GROUPS` is `all`, `none`, `daily`, or a list of
+`research`, `media`, `business`, `automation`). A tool missing from
+`tool_groups` is never registered; `result_read` needs no group.
 
 `define_tool.ts` owns the per-call lifecycle so handlers stay thin:
 
