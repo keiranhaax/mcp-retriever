@@ -1575,3 +1575,108 @@ it('recovers a Firecrawl API 429 and its cooldown but still validates before spe
 	}
 	expect(fetch_mock).toHaveBeenCalledTimes(before);
 });
+
+it.each([
+	'Failed to retrieve content',
+	'403 denied',
+	'404 missing',
+	'HTTP 503',
+	'Blocked',
+])(
+	'checks Tavily extraction failure %s before spending',
+	async (error) => {
+		enable_read('exa');
+		fetch_mock.mockImplementation(async (target) =>
+			String(target).endsWith('/extract')
+				? Response.json({
+						results: [],
+						failed_results: [{ url, error }],
+					})
+				: Response.json({ results: [{ url, text: 'recovered' }] }),
+		);
+		const response = await call('web_read', {
+			url,
+			provider: 'tavily',
+			fallback_provider: 'exa',
+		});
+		const generic = error === 'Failed to retrieve content';
+		expect(fetch_mock).toHaveBeenCalledTimes(generic ? 2 : 1);
+		expect(response.result.structuredContent.ok).toBe(generic);
+	},
+);
+it.each(['transient', 'blank', 'cap'])(
+	'keeps the first error after %s alternate',
+	async (scenario) => {
+		if (scenario === 'cap')
+			vi.stubEnv('RETRIEVER_SPEND_CAPS', 'exa:daily:usd=0.0005');
+		enable_read('exa');
+		fetch_mock.mockImplementation(async (target) =>
+			String(target).endsWith('/extract')
+				? Response.json({ results: [], failed_results: [] })
+				: Response.json(
+						{ results: [] },
+						{ status: scenario === 'transient' ? 503 : 200 },
+					),
+		);
+		const response = await call('web_read', {
+			url,
+			provider: 'tavily',
+			fallback_provider: 'exa',
+		});
+		expect(response.result.structuredContent.error).toMatchObject({
+			kind: 'no_content',
+			provider: 'tavily_extract',
+			retryable: false,
+		});
+		expect(fetch_mock).toHaveBeenCalledTimes(
+			scenario === 'cap' ? 1 : 2,
+		);
+	},
+);
+it('fits recovered cooldown provenance at minimum budget with long request IDs', async () => {
+	enable_read('exa');
+	enable_firecrawl();
+	fetch_mock.mockImplementation(async (target) =>
+		String(target).endsWith('/contents')
+			? Response.json({
+					results: [{ url, text: 'evidence '.repeat(4000) }],
+					requestId: 'a'.repeat(128),
+					costDollars: { total: 0.001 },
+				})
+			: Response.json(
+					{},
+					{ status: 429, headers: { 'retry-after': '60' } },
+				),
+	);
+	await call('web_read', { url, provider: 'firecrawl' });
+	const response = await call('web_read', {
+		url,
+		provider: 'firecrawl',
+		fallback_provider: 'exa',
+		response_mode: 'full',
+		output_budget_bytes: 2048,
+	});
+	expect(
+		response.result.structuredContent.data?.metadata.recovery
+			.primary_error.kind,
+	).toBe('provider_cooldown');
+	expect(
+		Buffer.byteLength(JSON.stringify(response.result)),
+	).toBeLessThanOrEqual(2048);
+});
+it('selects one copy of a single Exa page while keeping its formatted text in storage', async () => {
+	enable_read('exa');
+	respond_read('words '.repeat(4000));
+	const response = await call('web_read', {
+		url,
+		provider: 'exa',
+		response_mode: 'compact',
+	});
+	const data = parsed(response);
+	expect(data.sources.map((s: any) => s.id)).toEqual([
+		'/raw_contents/0/content',
+	]);
+	expect((await recover(data.result_id)).result.content).toContain(
+		'**URL:**',
+	);
+});

@@ -143,7 +143,14 @@ export class TavilyExtractProvider implements ProcessingProvider {
 						this.name,
 						{
 							cause: 'no_content',
-							...(data.failed_results.length
+							// Only Tavily's generic extraction miss is eligible.
+							// Keep unknown reasons and target failures terminal.
+							...(data.failed_results.some(
+								(row) =>
+									!/^failed to retrieve content[.]?$/i.test(
+										row.error.trim(),
+									),
+							)
 								? { failed_target: true }
 								: {}),
 							...(gone_urls.length ? { gone_urls } : {}),

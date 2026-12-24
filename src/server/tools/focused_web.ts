@@ -95,7 +95,13 @@ export const register_web_read = (
 					recover_read('web_read', input.url as string, error),
 				);
 				return {
-					...recovered,
+					result: recovered.result,
+					// Exa usage and cache status already appear in the outer metadata.
+					recovery: {
+						primary_error: recovered.recovery.primary_error,
+						primary_usage: recovered.recovery.primary_usage,
+						age: recovered.recovery.age,
+					},
 					provider: 'exa',
 					operation: 'contents',
 					urls: input.url,

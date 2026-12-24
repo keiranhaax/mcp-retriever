@@ -121,6 +121,16 @@ const sources_of = (
 				text: typeof item.content === 'string' ? item.content : '',
 			}))
 		: [];
+	// Exa also formats a page as an aggregate with a heading and URL.
+	// Keep that copy in storage without selecting the same evidence twice.
+	if (
+		value.source_provider === 'exa_contents' &&
+		sources.length === 1 &&
+		sources[0].text &&
+		typeof value.content === 'string' &&
+		value.content.includes(sources[0].text)
+	)
+		return sources;
 	if (typeof value.content === 'string')
 		sources.push({
 			id: '/content',
@@ -291,6 +301,14 @@ export const present_result = (
 			read_hint:
 				'Call result_read; concatenate pages using next_offset and next_byte_offset as byte_offset to recover the complete canonical JSON.',
 		};
+		// A long diagnostic ID stays in the canonical result. Preserve
+		// recovery provenance and the handle even at the minimum budget.
+		if (
+			options.recovery &&
+			retained.metadata.request_id &&
+			measure_bytes(retained) > budget
+		)
+			delete retained.metadata.request_id;
 		if (options.response_mode === 'full') {
 			if (measure_bytes(retained) > budget)
 				throw provenance_refusal();

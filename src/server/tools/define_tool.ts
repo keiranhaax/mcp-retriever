@@ -1,3 +1,4 @@
+import { get_request_signal } from '../../common/request_context.js';
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
@@ -178,7 +179,10 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 						elapsed_ms: Math.round(performance.now() - started),
 					};
 				} catch (failure) {
-					return tool_error(failure);
+					// A failed alternate cannot make the primary safe to retry.
+					return tool_error(
+						get_request_signal()?.aborted ? failure : error,
+					);
 				}
 			}
 			try {

@@ -1203,6 +1203,7 @@ it.each([
 	'blank',
 	'useful',
 	'limited',
+	'empty-alternate',
 	'transient',
 	'gone',
 	'capped',
@@ -1228,6 +1229,11 @@ it.each([
 			if (!urls) return ordinary(target, options);
 			if (String(target).endsWith('/contents')) {
 				alternates.push(...urls);
+				if (scenario === 'empty-alternate')
+					return Response.json({
+						results: [],
+						costDollars: { total: 0.001 },
+					});
 				if (scenario === 'transient')
 					return Response.json({}, { status: 503 });
 				return Response.json({
@@ -1239,6 +1245,7 @@ it.each([
 				return ordinary(target, options);
 			return Response.json({
 				results: [],
+				usage: { credits: 1 },
 				failed_results:
 					scenario === 'gone'
 						? [{ url: urls[0], error: '404 not found' }]
@@ -1251,7 +1258,17 @@ it.each([
 			fallback_provider: 'exa',
 		});
 		const data = parsed(response);
-		const attempted = ['blank', 'transient'].includes(scenario);
+		if (scenario === 'empty-alternate')
+			expect(data.metadata.recovery).toMatchObject({
+				primary_usage: { credits: 1 },
+				usage: { usd: 0.001 },
+				error: { kind: 'no_content' },
+			});
+		const attempted = [
+			'blank',
+			'transient',
+			'empty-alternate',
+		].includes(scenario);
 		expect(alternates).toEqual(attempted ? [first] : []);
 		expect(data.metadata.http_requests).toBe(attempted ? 4 : 3);
 		if (scenario === 'blank') {

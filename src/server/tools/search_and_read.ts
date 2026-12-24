@@ -143,11 +143,12 @@ export const register_search_and_read = (
 			timer.unref();
 			const signal = combine_request_signal(deadline.signal);
 			try {
-				if (
-					!query.trim() ||
-					search_limit < max_sources ||
-					(fallback_provider && !supports_fallback(extract_provider))
-				)
+				if (fallback_provider && !supports_fallback(extract_provider))
+					throw input_error(
+						'Exa recovery requires a Tavily or Firecrawl reader',
+						'search_and_read',
+					);
+				if (!query.trim() || search_limit < max_sources)
 					throw input_error(
 						'Invalid search/read limits',
 						'search_and_read',
@@ -400,6 +401,12 @@ export const register_search_and_read = (
 									source_id: source.id,
 									provider: 'exa',
 									primary_error: source.error,
+									primary_usage:
+										get_response_metadata(primary)?.usage ?? null,
+									usage:
+										error instanceof ProviderError
+											? (get_response_metadata(error)?.usage ?? null)
+											: null,
 									error: public_error_metadata(error),
 								};
 							}
