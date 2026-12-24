@@ -88,11 +88,12 @@ sent without a DSN.
 
 ## Completion
 
-Use the contributor guide's checks for the change type. Fix failures
-caused by the change and rerun affected checks; broaden only for new
-changes, failures, or unresolved risk. Docs-only work needs document
-validation, not a runtime build or paid calls. Runtime changes need
-behavioral evidence, not static inspection alone.
+Use the `verify` skill in `.agents/skills/verify` after a change. It
+applies the contributor guide's checks for the change type. Fix
+failures caused by the change and rerun affected checks; broaden only
+for new changes, failures, or unresolved risk. Docs-only work needs
+document validation, not a runtime build or paid calls. Runtime
+changes need behavioral evidence, not static inspection alone.
 
 Review the complete diff, including new files. Report changed paths,
 actual checks, unavailable checks with reasons, and production impact.

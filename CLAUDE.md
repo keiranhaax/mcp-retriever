@@ -52,23 +52,13 @@ checkout with a private store:
 corepack pnpm install --frozen-lockfile --store-dir /path/to/private-store --package-import-method=copy
 ```
 
-Checks by change type:
-
-- Docs only: `./node_modules/.bin/vp fmt --check <changed.md>` and
-  `git diff --check`. Markdown wraps at 70 columns.
-- Shell: `shellcheck start-server.sh`; keep executable modes.
-- Tool discovery:
-  `node src/server/fixtures/evolution-discovery/capture.mjs` verifies
-  the committed `tools/list` fixtures against a fresh build;
-  `--update` recaptures them. `src/server/evolution_discovery.test.ts`
-  and the `evolution_tools` snapshot compare against those fixtures,
-  so any schema change needs both refreshed and reviewed.
-- Docker launcher tests
-  (`python3 -B -m unittest discover -s docker -p 'test_*.py' -v`) only
-  when Docker is explicitly in scope. Production is native Node/PM2.
-- `scripts/verify-live.mjs` and `scripts/eval-search.mjs --live` make
-  paid provider calls and are never part of the default gate. The
-  other `scripts/smoke-*.mjs` probes are offline.
+After a change, use the `verify` skill
+(`.agents/skills/verify/SKILL.md`, linked from `.claude/skills` so
+that Codex and Claude Code share one copy). It picks the checks for
+the kind of change, runs the CI checks offline with its `gate.sh`, and
+calls the changed tool on the built server. `scripts/verify-live.mjs`
+and `scripts/eval-search.mjs --live` make paid provider calls and are
+never part of that gate.
 
 Releases use changesets and ship `bundleDependencies` so the pnpm
 patches reach npm consumers. Pack and publish only from a fresh
