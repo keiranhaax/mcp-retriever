@@ -179,4 +179,26 @@ describe('BraveSearchProvider', () => {
 			expect(fetch_mock).not.toHaveBeenCalled();
 		});
 	});
+
+	it('fills only empty descriptions from the first usable extra snippet', async () => {
+		const results = [null, '  ', 'keep', undefined].map(
+			(description, i) => ({
+				description,
+				url: 'https://example.test/' + i,
+				extra_snippets:
+					i === 3 ? 'invalid' : [null, ' ', 'excerpt', 'later'],
+			}),
+		);
+		fetch_mock.mockResolvedValue(json_response({ web: { results } }));
+		const hits = await new BraveSearchProvider().search({
+			query: 'test',
+		});
+		expect(hits.map((hit) => hit.snippet)).toEqual([
+			'excerpt',
+			'excerpt',
+			'keep',
+			'',
+		]);
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
+	});
 });

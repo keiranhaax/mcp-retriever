@@ -27,6 +27,7 @@ const brave_search_response_schema = v.object({
 					title: v.optional(v.string()),
 					url: v.optional(v.string()),
 					description: v.nullish(v.string()),
+					extra_snippets: v.optional(v.unknown()),
 				}),
 			),
 		}),
@@ -110,7 +111,16 @@ export class BraveSearchProvider implements SearchProvider {
 					.map((result) => ({
 						title: result.title ?? result.url,
 						url: result.url,
-						snippet: result.description ?? '',
+						snippet:
+							result.description?.trim() ||
+							!Array.isArray(result.extra_snippets)
+								? (result.description ?? '')
+								: (result.extra_snippets.find(
+										(item): item is string =>
+											typeof item === 'string' && !!item.trim(),
+									) ??
+									result.description ??
+									''),
 						source_provider: this.name,
 					}));
 				return local
