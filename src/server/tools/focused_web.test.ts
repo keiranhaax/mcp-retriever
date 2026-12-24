@@ -329,7 +329,6 @@ it.each([
 it.each([
 	{ chunks_per_source: 1 },
 	{ query: '  ' },
-	{ output_budget_bytes: 2048 },
 	{ response_mode: 'legacy', output_budget_bytes: 2048 },
 ])(
 	'returns structured read cross-field rejection %# without networking',
@@ -1435,3 +1434,33 @@ it('offers the context read provider only when Context.dev is configured', async
 		'provider=context',
 	);
 });
+
+it.each([
+	{ output_budget_bytes: 4096 },
+	{ response_mode: 'compact' },
+	{ response_mode: 'full' },
+])(
+	'uses a local Tavily query with %j unless chunks are requested',
+	async (controls) => {
+		respond_read();
+		for (const chunks_per_source of [undefined, 2]) {
+			const response = await call('web_read', {
+				provider: 'tavily',
+				url,
+				query: 'needle',
+				chunks_per_source,
+				...controls,
+			});
+			expect(parsed(response).response_mode).toBe(
+				'response_mode' in controls
+					? controls.response_mode
+					: 'compact',
+			);
+			const body = JSON.parse(fetch_mock.mock.calls.at(-1)![1].body);
+			expect(body.query).toBe(
+				chunks_per_source ? 'needle' : undefined,
+			);
+			expect(body.chunks_per_source).toBe(chunks_per_source);
+		}
+	},
+);

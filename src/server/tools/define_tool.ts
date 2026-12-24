@@ -103,7 +103,9 @@ const resolve_provider = <TSchema extends GenericSchema>(
  */
 export const define_presented_tool = <TSchema extends GenericSchema>(
 	server: McpServer<GenericSchema>,
-	contract: ToolContract<TSchema>,
+	contract: ToolContract<TSchema> & {
+		budget_implies_compact?: boolean;
+	},
 	run: (
 		input: v.InferOutput<TSchema>,
 		context: { started: number },
@@ -122,8 +124,14 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 		// conditional handler type statically, so the pair is cast here and
 		// `run` carries the real input type.
 		(async (raw_input: unknown) => {
-			const input = raw_input as v.InferOutput<TSchema> &
+			let input = raw_input as v.InferOutput<TSchema> &
 				PresentationInput;
+			if (
+				contract.budget_implies_compact &&
+				input.response_mode === undefined &&
+				input.output_budget_bytes !== undefined
+			)
+				input = { ...input, response_mode: 'compact' };
 			const provider = resolve_provider(contract, input);
 			const started = performance.now();
 			try {

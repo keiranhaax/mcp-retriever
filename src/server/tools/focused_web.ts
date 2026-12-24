@@ -40,6 +40,7 @@ export const register_web_read = (
 		server,
 		{
 			name: 'web_read',
+			budget_implies_compact: true,
 			description:
 				'Read 1-20 public URLs with basic Tavily extraction, Exa contents, Firecrawl scraping, or Context.dev query highlights (query required). Returns source evidence, not synthesis. No crawl, actions, or advanced provider options.',
 			annotations: read_only_annotations,
@@ -49,6 +50,11 @@ export const register_web_read = (
 			units: (input) => distinct_urls(input.url),
 			schema: v.strictObject({
 				...presentation_schema.entries,
+				output_budget_bytes: optional_integer(
+					2048,
+					80000,
+					'Serialized MCP bytes. Implies compact if mode omitted. Explicit legacy rejects a budget.',
+				),
 				provider: v.picklist(available),
 				query: v.optional(
 					v.pipe(
@@ -56,7 +62,7 @@ export const register_web_read = (
 						v.minLength(1),
 						v.maxLength(10000),
 						v.description(
-							'Query for local evidence passages and Tavily chunk reranking. Required for provider=context (Context.dev highlights).',
+							'Required for provider=context. Compact/full rank locally. Tavily reranks for legacy or explicit chunks.',
 						),
 					),
 				),
@@ -79,7 +85,14 @@ export const register_web_read = (
 				]),
 			}),
 		},
-		async ({ provider, url, query, chunks_per_source, format }) => {
+		async ({
+			provider,
+			url,
+			query,
+			chunks_per_source,
+			format,
+			response_mode,
+		}) => {
 			if (
 				provider !== 'tavily' &&
 				(chunks_per_source !== undefined || format !== undefined)
@@ -114,7 +127,16 @@ export const register_web_read = (
 				url,
 				'basic',
 				provider === 'tavily'
-					? { query, chunks_per_source, format }
+					? {
+							query:
+								chunks_per_source ||
+								!response_mode ||
+								response_mode === 'legacy'
+									? query
+									: undefined,
+							chunks_per_source,
+							format,
+						}
 					: provider === 'context'
 						? { query }
 						: undefined,

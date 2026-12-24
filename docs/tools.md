@@ -31,7 +31,11 @@ discovery for the current schema.
 
 - `web_read`: basic public-URL reading via Tavily, Exa, Firecrawl, or
   Context.dev highlights (which need a `query`), without mode
-  selection, crawling, or synthesis.
+  selection, crawling, or synthesis. A byte budget alone selects compact
+  mode on this tool. Explicit legacy mode rejects a budget. In compact
+  and full modes Tavily gets the query only with `chunks_per_source`.
+  Otherwise the server can select passages from all returned text.
+  Legacy still forwards the query.
 - `web_crawl`: a Firecrawl crawl from one public URL, using existing
   depth presets and bounded polling.
 - `web_map`: Firecrawl URL discovery without page-content crawling.

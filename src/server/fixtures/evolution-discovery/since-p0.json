@@ -1138,7 +1138,7 @@
 							"type": "integer",
 							"minimum": 2048,
 							"maximum": 80000,
-							"description": "UTF-8 byte cap for the serialized MCP tool result, including escaped content, excluding JSON-RPC framing. Compact/full only; defaults 12000/80000."
+							"description": "Serialized MCP bytes. Implies compact if mode omitted. Explicit legacy rejects a budget."
 						},
 						"provider": {
 							"enum": ["tavily", "exa", "firecrawl", "context"],
@@ -1148,7 +1148,7 @@
 							"type": "string",
 							"minLength": 1,
 							"maxLength": 10000,
-							"description": "Query for local evidence passages and Tavily chunk reranking. Required for provider=context (Context.dev highlights)."
+							"description": "Required for provider=context. Compact/full rank locally. Tavily reranks for legacy or explicit chunks."
 						},
 						"chunks_per_source": {
 							"type": "integer",
@@ -4554,7 +4554,7 @@
 							"type": "integer",
 							"minimum": 2048,
 							"maximum": 80000,
-							"description": "UTF-8 byte cap for the serialized MCP tool result, including escaped content, excluding JSON-RPC framing. Compact/full only; defaults 12000/80000."
+							"description": "Serialized MCP bytes. Implies compact if mode omitted. Explicit legacy rejects a budget."
 						},
 						"provider": {
 							"enum": ["tavily", "exa", "firecrawl", "context"],
@@ -4564,7 +4564,7 @@
 							"type": "string",
 							"minLength": 1,
 							"maxLength": 10000,
-							"description": "Query for local evidence passages and Tavily chunk reranking. Required for provider=context (Context.dev highlights)."
+							"description": "Required for provider=context. Compact/full rank locally. Tavily reranks for legacy or explicit chunks."
 						},
 						"chunks_per_source": {
 							"type": "integer",
@@ -7540,7 +7540,7 @@
 							"type": "integer",
 							"minimum": 2048,
 							"maximum": 80000,
-							"description": "UTF-8 byte cap for the serialized MCP tool result, including escaped content, excluding JSON-RPC framing. Compact/full only; defaults 12000/80000."
+							"description": "Serialized MCP bytes. Implies compact if mode omitted. Explicit legacy rejects a budget."
 						},
 						"provider": {
 							"enum": ["tavily"],
@@ -7550,7 +7550,7 @@
 							"type": "string",
 							"minLength": 1,
 							"maxLength": 10000,
-							"description": "Query for local evidence passages and Tavily chunk reranking. Required for provider=context (Context.dev highlights)."
+							"description": "Required for provider=context. Compact/full rank locally. Tavily reranks for legacy or explicit chunks."
 						},
 						"chunks_per_source": {
 							"type": "integer",
