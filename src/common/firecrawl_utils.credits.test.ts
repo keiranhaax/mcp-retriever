@@ -17,8 +17,8 @@ import { reset_http_cache } from './http_cache.js';
  * ledger, end to end: the real server and a credit cap. The response
  * shapes are assumed from Firecrawl's v2 documentation and never
  * verified live: a numeric `creditsUsed` at the top level of a crawl
- * or extract status and of a map answer, or under `data.metadata` of
- * an actions scrape. A body without it records nothing and still
+ * status and of a map answer, or under `data.metadata` of
+ * an actions or JSON scrape. A body without it records nothing and still
  * succeeds; a replay from the local cache adds nothing.
  */
 
@@ -49,7 +49,7 @@ const credits = () => {
 interface Shape {
 	crawl?: unknown;
 	map?: unknown;
-	extract?: unknown;
+	extract?: { creditsUsed?: unknown; json?: unknown };
 	actions?: unknown;
 }
 const respond = (shape: Shape) =>
@@ -78,14 +78,16 @@ const respond = (shape: Shape) =>
 					links: [{ url: 'https://example.com/a' }],
 					...(shape.map as object),
 				});
-			if (url.pathname === '/v2/extract')
-				return Response.json({ success: true, id: 'extract-1' });
-			if (url.pathname === '/v2/extract/extract-1')
+			if (url.pathname === '/v2/scrape' && shape.extract)
 				return Response.json({
 					success: true,
-					status: 'completed',
-					data: { title: 'Extracted' },
-					...(shape.extract as object),
+					data: {
+						json:
+							'json' in shape.extract
+								? shape.extract.json
+								: { title: 'Extracted' },
+						metadata: { creditsUsed: shape.extract.creditsUsed },
+					},
 				});
 			if (url.pathname === '/v2/scrape')
 				return Response.json({
@@ -269,7 +271,7 @@ it.each([
 	[
 		'an extract with no data',
 		extract,
-		{ extract: { creditsUsed: 2, data: undefined } },
+		{ extract: { creditsUsed: 2, json: null } },
 		2,
 	],
 	[

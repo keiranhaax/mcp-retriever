@@ -46,6 +46,9 @@ describe('Firecrawl whole-job deadlines', () => {
 			config.processing[name].api_key = 'fc-test-key';
 			config.processing[name].timeout = 100;
 		}
+		// Only a backend of the operator's own still runs extract jobs.
+		config.processing.firecrawl_extract.base_url =
+			'https://fc.internal.example/v2/extract';
 	});
 	afterEach(() => {
 		for (const old of previous)

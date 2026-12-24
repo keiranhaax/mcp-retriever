@@ -151,6 +151,92 @@ describe('ExaContentsProvider', () => {
 		},
 	);
 
+	it('keeps the reported cost of a request that delivered nothing', async () => {
+		fetch_mock.mockResolvedValue(
+			Response.json({
+				requestId: 'req-empty',
+				costDollars: { total: 0.002 },
+				results: [
+					{ id: 'doc-1', url: 'https://example.com', text: ' ' },
+				],
+			}),
+		);
+		const error = await new ExaContentsProvider()
+			.process_content('doc-1')
+			.catch((failure: unknown) => failure);
+		expect(error).toMatchObject({ details: { cause: 'no_content' } });
+		expect(get_response_metadata(error as object)).toEqual({
+			request_id: 'req-empty',
+			usage: { usd: 0.002 },
+		});
+	});
+
+	it('asks for summaries in the documented form, at advanced depth only', async () => {
+		fetch_mock.mockImplementation(async () =>
+			Response.json({
+				results: [{ url: 'https://example.com', text: 'Body' }],
+			}),
+		);
+		const provider = new ExaContentsProvider();
+		await provider.process_content('https://example.com');
+		await provider.process_content('https://example.com', 'advanced');
+		const [basic, advanced] = fetch_mock.mock.calls.map(([, init]) =>
+			JSON.parse(init.body),
+		);
+		expect(basic).not.toHaveProperty('summary');
+		expect(advanced).toMatchObject({ highlights: true, summary: {} });
+	});
+
+	it('keeps each page summary and highlights beside its text', async () => {
+		fetch_mock.mockResolvedValue(
+			Response.json({
+				results: [
+					{
+						url: 'https://example.com/all',
+						text: 'Body',
+						summary: 'Summary',
+						highlights: ['One', ' ', 'Two'],
+					},
+					{
+						url: 'https://example.com/summary',
+						summary: 'Summary only',
+						highlights: ['Three'],
+					},
+					{
+						url: 'https://example.com/highlights',
+						highlights: ['Four', 'Five'],
+					},
+				],
+			}),
+		);
+		const result = await new ExaContentsProvider().process_content(
+			[
+				'https://example.com/all',
+				'https://example.com/summary',
+				'https://example.com/highlights',
+			],
+			'advanced',
+		);
+		expect(result.raw_contents).toEqual([
+			{
+				url: 'https://example.com/all',
+				content: 'Body',
+				summary: 'Summary',
+				highlights: ['One', 'Two'],
+			},
+			// What already is the content is not listed again.
+			{
+				url: 'https://example.com/summary',
+				content: 'Summary only',
+				highlights: ['Three'],
+			},
+			{
+				url: 'https://example.com/highlights',
+				content: 'Four\n\nFive',
+			},
+		]);
+	});
+
 	it('counts only real extractions and preserves per-ID failures', async () => {
 		fetch_mock.mockResolvedValue(
 			new Response(

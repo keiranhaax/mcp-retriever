@@ -93,32 +93,39 @@ describe('Brave search response tolerance (#137, c05d136)', () => {
 		);
 	});
 
-	// KNOWN BUG: the row schema is v.optional(v.string()), so an explicit
-	// null in title, url or description fails the whole response, the
-	// class of failure upstream #283 and #265 fixed for Tavily and Exa.
-	// Minimal counterexample: {"web":{"results":[{"url":"https://a.test","description":null}]}}
-	// No Brave response with a null has been observed; the failure is
-	// `Malformed brave response`.
-	it.fails('KNOWN BUG: a null title or description in a Brave row fails the whole response', async () => {
+	// Brave documents `web` and a row's `description` as nullable, and
+	// title and url as required strings.
+	it('keeps every row when descriptions are null', async () => {
 		await fc.assert(
 			fc.asyncProperty(
-				fc.constantFrom('title', 'description'),
-				fc.webUrl(),
-				async (field, url) => {
+				fc.uniqueArray(fc.webUrl(), { minLength: 1, maxLength: 4 }),
+				fc.array(fc.option(text), { minLength: 4, maxLength: 4 }),
+				async (urls, descriptions) => {
 					fetch_mock.mockResolvedValue(
 						new Response(
 							JSON.stringify({
-								web: { results: [{ url, [field]: null }] },
+								web: {
+									results: urls.map((url, index) => ({
+										title: 'Title',
+										url,
+										description: descriptions[index],
+									})),
+								},
 							}),
 						),
 					);
 					const found = await new BraveSearchProvider().search({
 						query: 'evidence',
 					});
-					expect(found).toHaveLength(1);
+					expect(found.map((row) => [row.url, row.snippet])).toEqual(
+						urls.map((url, index) => [
+							url,
+							descriptions[index] ?? '',
+						]),
+					);
 				},
 			),
-			{ numRuns: 10 },
+			{ numRuns: 20 },
 		);
 	});
 });

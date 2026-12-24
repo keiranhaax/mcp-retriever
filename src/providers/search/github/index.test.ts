@@ -6,6 +6,7 @@ import {
 	it,
 	vi,
 } from 'vitest';
+import { provider_partial } from '../../../common/response_metadata.js';
 import { config } from '../../../config/env.js';
 
 const code_mock = vi.fn();
@@ -99,6 +100,31 @@ describe('GitHubSearchProvider response validation', () => {
 			provider.search_users({ query: 'user' }),
 		).resolves.toHaveLength(1);
 	});
+
+	it.each([
+		[true, true],
+		[false, false],
+		[undefined, false],
+		['true', false],
+	])(
+		'marks every search list when incomplete_results is %j',
+		async (incomplete_results, partial) => {
+			const data = { items: [], total_count: 0, incomplete_results };
+			for (const mock of [code_mock, repos_mock, users_mock])
+				mock.mockResolvedValue({ data });
+			const provider = new GitHubSearchProvider();
+			for (const results of [
+				await provider.search_code({ query: 'q' }),
+				await provider.search_repositories({ query: 'q' }),
+				await provider.search_users({ query: 'q' }),
+			]) {
+				expect(results).toEqual([]);
+				expect(provider_partial(results)).toBe(partial);
+			}
+			// A timed-out search is reported, never repeated.
+			expect(code_mock).toHaveBeenCalledTimes(1);
+		},
+	);
 
 	it('defaults score to 0 when omitted or null', async () => {
 		code_mock.mockResolvedValue({

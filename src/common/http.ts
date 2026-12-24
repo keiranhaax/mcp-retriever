@@ -1,3 +1,4 @@
+import { capture_http_usage } from './response_metadata.js';
 import { handle_rate_limit, safe_endpoint } from './errors.js';
 export { safe_endpoint } from './errors.js';
 import {
@@ -220,6 +221,7 @@ export const http_json = async <T = any>(
 		}
 	}
 	let res: Response;
+	let apply_body_usage: ReturnType<typeof capture_http_usage>;
 	let raw: string;
 	try {
 		({ res, raw } = await with_abort_signal(
@@ -235,6 +237,10 @@ export const http_json = async <T = any>(
 						signal,
 						redirect: 'manual',
 					});
+					apply_body_usage = capture_http_usage(
+						provider,
+						res.headers,
+					);
 					if (signal?.aborted) {
 						void res.body?.cancel().catch(() => {});
 						throw_if_aborted(signal);
@@ -277,6 +283,7 @@ export const http_json = async <T = any>(
 		throw error;
 	}
 	const body = tryParseJson(raw);
+	apply_body_usage?.(body);
 
 	const okOrExpected =
 		res.ok ||

@@ -3,6 +3,7 @@ import { get_request_signal } from '../../common/request_context.js';
 import {
 	get_response_metadata,
 	usage_is_partial,
+	with_http_usage,
 } from '../../common/response_metadata.js';
 import {
 	mark_provider_error,
@@ -148,7 +149,11 @@ export const run_provider_call = async <T>(
 	let observed: SpendUsage | null | undefined;
 	try {
 		try {
-			result = await run();
+			result = await with_http_usage(
+				call.provider,
+				run,
+				call.reported_by,
+			);
 		} catch (error) {
 			const outcome = reported_outcome(error);
 			// A failure after the provider accepted a job leaves it running.

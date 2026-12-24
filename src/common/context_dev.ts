@@ -99,7 +99,15 @@ export const context_dev_get = async <T>(
 	const body = validate_response(result);
 	// Validated: only now may the body be replayed. A replay made no
 	// provider call, so it is marked and its usage not counted again.
-	commit_cached_response(body);
+	const age = (body as { cache_metadata?: { age_ms?: unknown } })
+		.cache_metadata?.age_ms;
+	if (
+		typeof params?.maxAgeMs !== 'number' ||
+		(typeof age === 'number' &&
+			age >= 0 &&
+			age + cache_settings().ttl_ms <= params.maxAgeMs)
+	)
+		commit_cached_response(body);
 	if (was_served_from_cache(body))
 		mark_response_cached(body as object);
 	return body;

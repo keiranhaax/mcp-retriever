@@ -1,8 +1,11 @@
+import { reserve_attempts } from './eval/budget.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import {
 	appendFileSync,
+	writeFileSync,
+	renameSync,
 	existsSync,
 	mkdtempSync,
 	readFileSync,
@@ -35,6 +38,21 @@ if (process.env.RETRIEVER_LIVE_GUARD === '1') {
 		const count = (counts.get(rule?.match) ?? 0) + 1;
 		if (!rule || count > rule.limit)
 			throw new Error('LIVE_REQUEST_BOUND_REACHED');
+		if (rule.evaluation) {
+			// The guarded child is the only writer. Reserve synchronously
+			// before fetch so parallel calls cannot spend the same balance.
+			const { provider, limit, budget, allowance } = rule.evaluation;
+			const next = reserve_attempts(
+				budget,
+				JSON.parse(readFileSync(allowance, 'utf8')),
+				[provider],
+				limit,
+			);
+			if (!next) throw new Error('LIVE_SEARCH_BUDGET_REACHED');
+			const pending = allowance + '.tmp';
+			writeFileSync(pending, JSON.stringify(next), { mode: 0o600 });
+			renameSync(pending, allowance);
+		}
 		counts.set(rule.match, count);
 		const event = {
 			method,

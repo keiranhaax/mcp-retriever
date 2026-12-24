@@ -73,6 +73,13 @@ or batch efficiency. See
 [contracts and offline evaluation](structured-search-workflow.md) for
 limits, compatibility boundaries, and the measured tradeoffs.
 
+`search_and_read` applies top-level site restrictions before choosing
+pages to read. A Firecrawl target HTTP error is a per-source error.
+The canonical result retains its body, but passage selection skips it.
+Crawls with some usable pages put failed target responses in
+`metadata.error_documents`. A crawl with no usable page returns an
+error.
+
 When this server's own per-provider request queue is full, a tool
 returns a `queue_full` error instead of waiting. The provider was not
 contacted, so the refusal never counts against its health or starts a
@@ -109,6 +116,7 @@ the server still never fetches a caller-supplied URL itself. Recovered
 pages are listed under `metadata.archived` with the snapshot
 timestamp, `metadata.archive_fallback` records what was attempted, and
 a page with no usable snapshot leaves the original outcome unchanged.
+The ledger includes usage reported by both reads even if either fails.
 Off by default.
 
 ## Search operators and provider options
@@ -220,9 +228,10 @@ operation, measured adapter elapsed milliseconds, local completeness,
 provider-page completeness (unknown), and safe reported request IDs
 and usage when valid. Tavily response time and credits, and Exa
 `costDollars.total` as USD, are reported without coercing numeric
-strings. Unknown usage is `null`, not an estimated charge. No
-`include_usage` request flag is added. Provider-owned metadata is
-allowlisted before rendering or storage; source evidence is retained.
+strings. Unknown usage is `null`, not an estimated charge. Tavily
+research status requests include `include_usage=true`. Provider-owned
+metadata is allowlisted before rendering or storage; source evidence
+is retained.
 
 Compact selection uses the existing query, deterministic lexical
 ranking, source-order passages, and labelled `leading`/`no_hit`
@@ -271,9 +280,11 @@ Job states are `queued`, `running`, `completed`, `failed`,
 evidence. Unknown states and interrupted local waits do not prove
 completion or remote cancellation. Firecrawl creation alone reports
 typed state `unknown`; its legacy body still says `processing`.
-Cancellation is confirmed only by acknowledgement or a cancelled
-status observation. Job-scoped usage is an observation, not another
-charge on every poll.
+Firecrawl's cancellation acknowledgement leaves the job state
+`unknown` and cancellation unconfirmed. Poll again for the final
+status and credits. A cancelled job can end as `failed`. On a credit
+stop, any partial data accompanies the job error. Job-scoped usage is
+an observation, not another charge on every poll.
 
 An error with a known job ID has JSON text `{error, job, result?}`;
 `result` contains available partial evidence or a `result_read`
@@ -323,6 +334,10 @@ compatibility changes, and unverified live gates.
 ```
 
 ### Firecrawl search
+
+Use `developer` or `gov` alone. If you request several scrape formats,
+the first usable body appears in `raw_contents` and the additional
+formats stay in the corresponding document metadata.
 
 ```json
 {

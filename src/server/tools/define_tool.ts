@@ -10,6 +10,7 @@ import {
 	present_result,
 	validate_presentation,
 } from '../../common/presentation.js';
+import { provider_partial } from '../../common/response_metadata.js';
 import { handle_large_result } from '../../common/results.js';
 import {
 	output_schema,
@@ -199,6 +200,7 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 			const input = raw_input as v.InferOutput<TSchema>;
 			const provider = resolve_provider(contract, input);
 			let safe_result: unknown;
+			let incomplete = false;
 			try {
 				const { result } = await run_provider_call(
 					{
@@ -211,6 +213,7 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 					() => run(input),
 				);
 				try {
+					incomplete = provider_partial(result);
 					safe_result = handle_large_result(result, contract.name);
 				} catch (failure) {
 					// The result store is local; its failure is not the
@@ -237,6 +240,14 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 						type: 'text' as const,
 						text: JSON.stringify(safe_result, null, 2),
 					},
+					...(incomplete
+						? [
+								{
+									type: 'text' as const,
+									text: 'Provider returned incomplete search results. Some matches may be missing.',
+								},
+							]
+						: []),
 				],
 			};
 		}) as never,

@@ -7,6 +7,8 @@ import {
 	vi,
 } from 'vitest';
 import { config } from '../../../config/env.js';
+import { get_job_failure } from '../../../common/job_state.js';
+import { get_response_metadata } from '../../../common/response_metadata.js';
 import { FirecrawlAgentProvider } from './index.js';
 
 const fetch_mock = vi.fn();
@@ -338,6 +340,156 @@ describe('FirecrawlAgentProvider', () => {
 			expect(fetch_mock).toHaveBeenCalledTimes(1);
 		},
 	);
+
+	const JOB = '12345678-1234-4123-8123-123456789abf';
+	const credit_stop = {
+		success: true,
+		status: 'failed',
+		stopReason: 'credit_limit_reached',
+		error: 'PRIVATE_STOP_CANARY',
+		partial: { name: 'partial-proof' },
+		partialSchemaValid: false,
+		creditsUsed: 0,
+	};
+	const read_status = (body: unknown) => {
+		fetch_mock.mockImplementation(async () => json_response(body));
+		return new FirecrawlAgentProvider()
+			.manage_job('status', JOB)
+			.catch((error: unknown) => error) as Promise<any>;
+	};
+
+	it.each(['status', 'wait'])(
+		'keeps what a credit stop gathered, in %s mode',
+		async (mode) => {
+			let error: any;
+			if (mode === 'status') error = await read_status(credit_stop);
+			else {
+				fetch_mock
+					.mockResolvedValueOnce(
+						json_response({ success: true, id: JOB }),
+					)
+					.mockResolvedValueOnce(json_response(credit_stop));
+				const pending = new FirecrawlAgentProvider()
+					.run_agent('docs')
+					.catch((failure: unknown) => failure);
+				await vi.advanceTimersByTimeAsync(3000);
+				error = await pending;
+			}
+			expect(error).toMatchObject({
+				type: 'PROVIDER_ERROR',
+				message: 'Agent job did not complete successfully',
+				details: { job_id: JOB },
+			});
+			const failure = get_job_failure(error);
+			expect(failure?.job).toMatchObject({
+				state: 'failed',
+				partial: true,
+			});
+			expect(failure?.result).toMatchObject({
+				metadata: {
+					structured_data: { name: 'partial-proof' },
+					stop_reason: 'credit_limit_reached',
+					partial_schema_valid: false,
+				},
+			});
+			expect(get_response_metadata(error)?.usage).toEqual({
+				credits: 0,
+			});
+			expect(JSON.stringify([error, failure])).not.toContain(
+				'PRIVATE_STOP_CANARY',
+			);
+		},
+	);
+
+	it.each([
+		['another stop reason', { stopReason: 'PRIVATE_REASON_CANARY' }],
+		['no stop reason', { stopReason: undefined }],
+		['no partial', { partial: null }],
+	])(
+		'reports a failed job with %s without evidence',
+		async (_, body) => {
+			const failure = get_job_failure(
+				await read_status({ ...credit_stop, ...body }),
+			);
+			expect(failure?.job).toMatchObject({
+				state: 'failed',
+				partial: false,
+			});
+			expect(failure?.result).toBeUndefined();
+		},
+	);
+
+	it('keeps earlier evidence when a credit stop delivers no partial', async () => {
+		fetch_mock
+			.mockResolvedValueOnce(
+				json_response({ success: true, id: JOB }),
+			)
+			.mockResolvedValueOnce(
+				json_response({ status: 'processing', data: { found: 1 } }),
+			)
+			.mockResolvedValueOnce(
+				json_response({ ...credit_stop, partial: null }),
+			);
+		const pending = new FirecrawlAgentProvider()
+			.run_agent('docs')
+			.catch((failure: unknown) => failure);
+		await vi.advanceTimersByTimeAsync(6000);
+		const failure = get_job_failure(await pending);
+		expect(failure?.job).toMatchObject({
+			state: 'failed',
+			partial: true,
+		});
+		expect(failure?.result).toMatchObject({
+			metadata: { structured_data: { found: 1 } },
+		});
+	});
+
+	it('passes on the schema verdict only when Firecrawl gave one', async () => {
+		const verdict = async (partialSchemaValid: unknown) =>
+			(
+				get_job_failure(
+					await read_status({ ...credit_stop, partialSchemaValid }),
+				)!.result as any
+			).metadata.partial_schema_valid;
+		expect(await verdict(true)).toBe(true);
+		expect(await verdict(undefined)).toBeUndefined();
+		expect(await verdict('PRIVATE')).toBeUndefined();
+	});
+
+	it('reports a cancel as requested until a status read confirms it', async () => {
+		fetch_mock.mockResolvedValueOnce(
+			json_response({ success: true }),
+		);
+		const provider = new FirecrawlAgentProvider();
+		const cancelled = await provider.manage_job('cancel', JOB);
+		expect(get_response_metadata(cancelled)).toEqual({
+			job: {
+				id: JOB,
+				state: 'unknown',
+				partial: false,
+				resumable: true,
+				cancellation: 'unconfirmed',
+			},
+		});
+		expect(cancelled.metadata).toMatchObject({
+			job_id: JOB,
+			status: 'unknown',
+		});
+		expect(JSON.parse(cancelled.content).message).toBe(
+			'Cancellation requested, not yet confirmed. Call firecrawl_agent with action="status" and this job_id for the final state and credits; a cancelled job can end as failed.',
+		);
+
+		const error = await read_status({
+			status: 'failed',
+			error: 'PRIVATE_CANCEL_CANARY',
+			creditsUsed: 3,
+		});
+		expect(get_response_metadata(error)).toMatchObject({
+			job: { state: 'failed', resumable: false },
+			usage: { credits: 3 },
+		});
+		expect(JSON.stringify(error)).not.toContain('CANARY');
+	});
 
 	it('returns a resumable job payload when polling exhausts while still processing', async () => {
 		fetch_mock.mockImplementationOnce(async () =>

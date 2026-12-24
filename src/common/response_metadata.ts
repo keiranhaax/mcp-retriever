@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { JobMetadata } from './job_state.js';
 
 export interface ProviderResponseMetadata {
@@ -13,6 +14,15 @@ const response_metadata = new WeakMap<
 	object,
 	ProviderResponseMetadata
 >();
+
+const partial_results = new WeakSet<object>();
+export const mark_provider_partial = (result: object): void => {
+	partial_results.add(result);
+};
+export const provider_partial = (result: unknown): boolean =>
+	typeof result === 'object' &&
+	result !== null &&
+	partial_results.has(result);
 
 // Results assembled from parts of which some were replays, failed or
 // reported no usage. Their usage is a real charge but covers only part
@@ -35,8 +45,7 @@ const is_measurement = (value: unknown): value is number =>
 	typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
 // Where each credential family reports the cost of a call, in which
-// unit. Every other provider (Brave, You, Linkup, GitHub, Context.dev,
-// SearXNG) reports nothing, so a spending cap cannot accrue for it.
+// unit. Context and Brave Answers are read at the HTTP boundary.
 const usage_readers: ReadonlyArray<{
 	family: string;
 	unit: 'credits' | 'usd';
@@ -67,7 +76,84 @@ const usage_reader = (provider: string) =>
 /** The unit a provider's responses report usage in, if any. */
 export const reported_usage_unit = (
 	provider: string,
-): 'credits' | 'usd' | undefined => usage_reader(provider)?.unit;
+): 'credits' | 'usd' | undefined =>
+	provider === 'brave_answers'
+		? 'usd'
+		: provider.startsWith('context')
+			? 'credits'
+			: usage_reader(provider)?.unit;
+
+// Header costs and pre-projection fields would otherwise disappear on
+// mapping or validation failure. Each concurrent provider call has its
+// own accumulator. Cache hits never reach the HTTP response reader.
+const http_charges = new AsyncLocalStorage<
+	Array<number | undefined>
+>();
+export const capture_http_usage = (
+	provider: string,
+	headers: Headers,
+) => {
+	const charges = http_charges.getStore();
+	if (!charges) return;
+	const brave = provider === 'brave_answers';
+	if (!brave && !provider.startsWith('context')) return;
+	const header = headers
+		.get(brave ? 'X-Request-Total-Cost' : 'X-Credits-Used')
+		?.trim();
+	const index = charges.length;
+	charges.push(
+		header && /^\d+(?:\.\d+)?$/.test(header)
+			? Number(header)
+			: undefined,
+	);
+	// A failed read still incurred the header charge. A completed Context
+	// body can replace that same charge, even with a reported zero.
+	if (!brave)
+		return (body: unknown) => {
+			const value =
+				is_record(body) && is_record(body.key_metadata)
+					? body.key_metadata.credits_consumed
+					: undefined;
+			if (is_measurement(value)) charges[index] = value;
+		};
+};
+export const with_http_usage = <T>(
+	provider: string,
+	run: () => Promise<T>,
+	reported_by?: (value: T) => unknown,
+): Promise<T> => {
+	if (provider !== 'brave_answers' && !provider.startsWith('context'))
+		return run();
+	const charges: Array<number | undefined> = [];
+	const attach = (value: unknown) => {
+		if (!value || typeof value !== 'object') return;
+		const amounts = charges.filter(is_measurement);
+		if (!amounts.length) return;
+		const total = amounts.reduce((sum, amount) => sum + amount, 0);
+		if (!is_measurement(total)) return;
+		const { cached, ...previous } =
+			response_metadata.get(value) ?? {};
+		if (amounts.length !== charges.length || cached)
+			partial_usage.add(value);
+		response_metadata.set(value, {
+			...previous,
+			usage:
+				provider === 'brave_answers'
+					? { usd: total }
+					: { credits: total },
+		});
+	};
+	return http_charges.run(charges, async () => {
+		try {
+			const value = await run();
+			attach(reported_by ? reported_by(value) : value);
+			return value;
+		} catch (error) {
+			attach(error);
+			throw error;
+		}
+	});
+};
 
 export const set_response_metadata = (
 	result: object,
@@ -134,6 +220,7 @@ export const copy_response_metadata = (
 ): void => {
 	const metadata = response_metadata.get(from);
 	if (metadata) response_metadata.set(to, { ...metadata });
+	if (provider_partial(from)) mark_provider_partial(to);
 	if (partial_usage.has(from)) partial_usage.add(to);
 };
 

@@ -51,7 +51,7 @@ export const consume_response_bytes = (bytes: number): void => {
 			ErrorType.PROVIDER_ERROR,
 			'Aggregate provider response exceeds byte limit',
 			'resource_limits',
-			{ retryable: false },
+			{ retryable: false, cause: 'response_budget' },
 		);
 	budget.bytes += bytes;
 };

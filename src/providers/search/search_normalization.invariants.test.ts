@@ -313,26 +313,22 @@ describe('search response normalisation invariants', () => {
 		},
 	);
 
-	// REFUTED for tavily, brave, exa and context: they send the limit
-	// to the provider and return whatever comes back, and web_search
-	// does not cut the list either. Input: limit 1 and a response with
-	// 5 hits; expected 1 result, actual 5. you, searxng and Brave's
-	// local-filter path cut a surplus themselves. Impact: low, because
-	// it needs an upstream that ignores its own count parameter.
-	for (const name of names.filter((n) => !caps_locally.includes(n)))
-		it.fails(`KNOWN BUG: ${name} returns the surplus when the upstream ignores the limit`, async () => {
+	// tavily, brave, exa and context send the limit to the provider. A
+	// surplus the provider returns all the same goes on to web_search,
+	// which cuts the list after its own domain filter; cutting it here
+	// could drop the only hits that filter keeps.
+	it.each(names.filter((n) => !caps_locally.includes(n)))(
+		'%s: leaves an upstream surplus for web_search to cut',
+		async (name) => {
 			const out = await search(name, fixtures[name].body(5), 1);
 			if ('error' in out) throw out.error;
-			expect(out.results.length).toBeLessThanOrEqual(1);
-		});
+			expect(out.results.length).toBe(5);
+		},
+	);
 
 	// A hit without an address cannot be read, cited or de-duplicated.
-	// The first block holds for context and searxng, which drop it;
-	// REFUTED for tavily, brave, exa and you, which pass it on.
-	// Input: a response whose first hit has url ''; expected: that hit
-	// is dropped (or the call fails with a ProviderError); actual: a
-	// result with url ''. Impact: low, because search_and_read marks
-	// it a bad-input source, but web_search hands it to the caller.
+	// Input: a response whose first hit has url ''; that hit is dropped
+	// and the usable one beside it kept.
 	const blank_url = async (name: string) => {
 		for (const blank of ['', '   ']) {
 			const body: any = fixtures[name].body(2);
@@ -344,21 +340,16 @@ describe('search response normalisation invariants', () => {
 				expect(out.error).toBeInstanceOf(ProviderError);
 				continue;
 			}
-			for (const item of out.results)
-				expect(
-					item.url.trim().length,
-					`${name} '${blank}'`,
-				).toBeGreaterThan(0);
+			expect(
+				out.results.map((item) => item.url),
+				`${name} '${blank}'`,
+			).toEqual([hit(1).url]);
 		}
 	};
-	const drops_blank = ['context', 'searxng'];
-	it.each(drops_blank)(
+	it.each(names)(
 		'%s: a hit with an empty address is dropped or refused',
 		blank_url,
 	);
-	for (const name of names.filter((n) => !drops_blank.includes(n)))
-		it.fails(`KNOWN BUG: ${name} returns a hit whose address is empty`, () =>
-			blank_url(name));
 
 	// TESTED: result order and URLs are the provider's, unchanged.
 	it.each(names)(

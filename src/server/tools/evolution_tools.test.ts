@@ -570,7 +570,7 @@ describe('P0 research and Agent lifecycle gaps', () => {
 			action: 'cancel',
 			job_id,
 		});
-		expect(parsed(cancelled).metadata.status).toBe('cancelled');
+		expect(parsed(cancelled).metadata.status).toBe('unknown');
 		respond(cases[3], {
 			success: true,
 			status: 'failed',
@@ -584,8 +584,9 @@ describe('P0 research and Agent lifecycle gaps', () => {
 			'GET',
 		]);
 		expect(cancelled.result._meta.retriever.job).toMatchObject({
-			state: 'cancelled',
-			cancellation: 'confirmed',
+			state: 'unknown',
+			resumable: true,
+			cancellation: 'unconfirmed',
 		});
 		expect(readback.result._meta.retriever.job).toMatchObject({
 			state: 'failed',

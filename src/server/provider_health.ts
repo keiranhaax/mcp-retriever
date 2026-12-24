@@ -205,7 +205,11 @@ export const mark_provider_error = (
 			);
 		return;
 	}
-	if (is_empty_outcome(error)) return;
+	if (
+		is_empty_outcome(error) ||
+		error.details?.cause === 'response_budget'
+	)
+		return;
 	// A rate limit or 5xx that survived the retries opens a cooldown;
 	// the classifier ignores policy refusals, so this cannot self-feed.
 	note_provider_failure(category, provider, error);

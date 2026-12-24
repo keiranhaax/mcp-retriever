@@ -73,7 +73,7 @@ describe('Exa contents response tolerance (#265, 8e625ab, 65977a9)', () => {
 						await new ExaContentsProvider().process_content(
 							results.map((entry) => entry.url),
 						);
-					expect(result.raw_contents).toEqual(
+					expect(result.raw_contents).toMatchObject(
 						results.map((entry, index) => ({
 							url: entry.url,
 							content: bodies[index],

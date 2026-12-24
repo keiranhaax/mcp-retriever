@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { failed_target_status } from './firecrawl_utils.js';
 import { canonical_url } from './canonical_url.js';
 import { http_json } from './http.js';
 import { parse_provider_response } from './provider_response.js';
@@ -255,10 +256,7 @@ export interface ArchivedMarker {
 	timestamp: string;
 }
 
-interface Item {
-	url: string;
-	content: string;
-}
+type Item = NonNullable<ProcessingResult['raw_contents']>[number];
 type ArchivedItem = Item & { archived: ArchivedMarker };
 
 const unique = (items: string[]) => [...new Set(items)];
@@ -267,7 +265,7 @@ const unique = (items: string[]) => [...new Set(items)];
 const annotate = (
 	result: ProcessingResult,
 	summary: ArchiveFallbackSummary,
-	parts: ProcessingResult[] = [result],
+	parts: object[] = [result],
 ): ProcessingResult => {
 	const annotated = {
 		...result,
@@ -277,11 +275,18 @@ const annotate = (
 	return annotated;
 };
 
-/** The page an item belongs to; a capture URL counts as its target. */
-const item_key = (url: unknown) =>
-	page_key(
-		typeof url === 'string' ? (archived_target(url) ?? url) : url,
-	);
+// Slash variants can be different resources. Only fall back to a
+// normalized match when there is exactly one possible owner.
+const requested_url = (urls: string[], raw: unknown) => {
+	if (typeof raw !== 'string') return;
+	if (urls.includes(raw)) return raw;
+	const target = archived_target(raw) ?? raw;
+	if (urls.includes(target)) return target;
+	const key = page_key(target);
+	if (!key) return;
+	const matches = urls.filter((url) => page_key(url) === key);
+	if (matches.length === 1) return matches[0];
+};
 
 /**
  * Pairs each item the archive read returned with its snapshot: by
@@ -305,26 +310,41 @@ const attribute = (
 		owners[index] = snapshot;
 		taken.add(snapshot);
 	};
-	items.forEach((item, index) => {
-		const key = item_key(item.url);
-		if (key)
-			claim(
-				index,
-				snapshots.find(
-					(snapshot) =>
-						!taken.has(snapshot) && page_key(snapshot.url) === key,
-				),
-			);
-	});
+	const targets = snapshots.map((snapshot) => snapshot.url);
+	const owner = (url: unknown) =>
+		snapshots.find(
+			(snapshot) =>
+				snapshot.extract_url === url || snapshot.snapshot_url === url,
+		) ??
+		snapshots.find(
+			(snapshot) => snapshot.url === requested_url(targets, url),
+		);
+	items.forEach((item, index) =>
+		claim(
+			index,
+			snapshots.find(
+				(snapshot) =>
+					snapshot.extract_url === item.url ||
+					snapshot.snapshot_url === item.url ||
+					snapshot.url === item.url,
+			),
+		),
+	);
+	items.forEach((item, index) => claim(index, owner(item.url)));
 	if (items.length === snapshots.length)
 		items.forEach((_, index) => claim(index, snapshots[index]));
+	const failed = new Set(gone_urls_of(archived).map(owner));
+	if (Array.isArray(archived.metadata.documents))
+		for (const document of archived.metadata.documents)
+			if (failed_target_status(document) !== undefined)
+				failed.add(owner(document.url));
 	return items.flatMap((item, index) => {
 		const snapshot = owners[index];
-		return snapshot
+		return snapshot && !failed.has(snapshot)
 			? [
 					{
+						...item,
 						url: snapshot.extract_url,
-						content: item.content,
 						archived: {
 							url: snapshot.url,
 							snapshot_url: snapshot.snapshot_url,
@@ -352,8 +372,7 @@ const archive_warning = (items: ArchivedItem[], total: number) => {
 
 /** `requested` minus `done`, compared as pages. */
 const without = (requested: string[], done: string[]) => {
-	const keys = new Set(done.map(page_key));
-	return requested.filter((url) => !keys.has(page_key(url)));
+	return requested.filter((url) => !done.includes(url));
 };
 
 /**
@@ -376,22 +395,25 @@ export const with_archive_fallback = async (
 		throw_if_aborted(get_request_signal());
 		failure = error;
 	}
-	const gone_keys = new Set(
-		gone_urls_of(live ?? failure).map(page_key),
+	const requested = unique(urls);
+	const missing = new Set(
+		gone_urls_of(live ?? failure).map((url) =>
+			requested_url(requested, url),
+		),
 	);
-	const gone = unique(
-		urls.filter((url) => {
-			const key = page_key(url);
-			return key !== undefined && gone_keys.has(key);
-		}),
-	);
+	const gone = requested.filter((url) => missing.has(url));
 	if (!gone.length) {
 		if (failure) throw failure;
 		return live!;
 	}
 	const lookups = await Promise.all(
 		gone.map(lookup_wayback_snapshot),
-	);
+	).catch((error: unknown) => {
+		const first = live ?? failure;
+		if (error instanceof Error && first && typeof first === 'object')
+			merge_response_metadata(error, [first]);
+		throw error;
+	});
 	const snapshots = lookups.flatMap((lookup) =>
 		lookup.status === 'found' ? [lookup.snapshot] : [],
 	);
@@ -412,10 +434,24 @@ export const with_archive_fallback = async (
 	let archived: ProcessingResult;
 	try {
 		archived = await run(snapshots.map((item) => item.extract_url));
-	} catch {
-		throw_if_aborted(get_request_signal());
-		if (failure) throw failure;
-		return annotate(live!, { ...summary, failed: true });
+	} catch (error) {
+		const parts = [live ?? failure, error].filter(
+			(part): part is object =>
+				typeof part === 'object' && part !== null,
+		);
+		try {
+			throw_if_aborted(get_request_signal());
+		} catch (abort) {
+			if (abort instanceof Error)
+				merge_response_metadata(abort, parts);
+			throw abort;
+		}
+		if (failure) {
+			if (typeof failure === 'object')
+				merge_response_metadata(failure, parts);
+			throw failure;
+		}
+		return annotate(live!, { ...summary, failed: true }, parts);
 	}
 	const items = attribute(snapshots, archived);
 	const recovered = snapshots.filter((snapshot) =>
@@ -444,9 +480,12 @@ export const with_archive_fallback = async (
 		extract_url: snapshot.extract_url,
 		timestamp: snapshot.timestamp,
 	}));
-	const recovered_keys = new Set(summary.recovered.map(page_key));
 	const is_recovered = (url: unknown) =>
-		recovered_keys.has(item_key(url));
+		recovered.some(
+			(snapshot) =>
+				snapshot.extract_url === url ||
+				snapshot.url === requested_url(requested, url),
+		);
 	const archived_documents = Array.isArray(
 		archived.metadata.documents,
 	)
@@ -464,6 +503,7 @@ export const with_archive_fallback = async (
 		const {
 			failed_urls: _archived_failures,
 			documents: _archived_documents,
+			gone_urls: _gone,
 			...rest
 		} = archived.metadata;
 		const content = items.map((item) => item.content).join('\n\n');
@@ -472,6 +512,9 @@ export const with_archive_fallback = async (
 			raw_contents: items,
 			metadata: {
 				...rest,
+				...(items.length !== archived.raw_contents?.length
+					? { title: undefined }
+					: {}),
 				urls_processed: urls.length,
 				successful_extractions: items.length,
 				word_count: count_words(content),
@@ -485,7 +528,12 @@ export const with_archive_fallback = async (
 			},
 			source_provider: archived.source_provider,
 		};
-		merge_response_metadata(result, [archived]);
+		merge_response_metadata(
+			result,
+			failure && typeof failure === 'object'
+				? [failure, archived]
+				: [archived],
+		);
 		return result;
 	}
 	// A recovered page replaces whatever the provider returned for it,
@@ -523,11 +571,7 @@ export const with_archive_fallback = async (
 		unique(
 			live_failed
 				.filter((url): url is string => typeof url === 'string')
-				.map(
-					(url) =>
-						urls.find((item) => page_key(item) === page_key(url)) ??
-						url,
-				),
+				.map((url) => requested_url(requested, url) ?? url),
 		),
 		summary.recovered,
 	);

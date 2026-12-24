@@ -8,6 +8,7 @@ import {
 } from 'vitest';
 import { config } from '../../../config/env.js';
 import { TavilyResearchProvider } from './index.js';
+import { get_response_metadata } from '../../../common/response_metadata.js';
 import { run_with_request_context } from '../../../common/request_context.js';
 
 const fetch_mock = vi.fn();
@@ -45,6 +46,66 @@ afterEach(() => {
 });
 
 describe('Tavily research polling', () => {
+	// Tavily leaves usage out of a status read that does not ask for it.
+	const status_read = (body: Record<string, unknown>) =>
+		fetch_mock.mockImplementationOnce(async (url: string) => {
+			const asked =
+				new URL(url).searchParams.get('include_usage') === 'true';
+			const { usage, ...rest } = body;
+			return json_response(asked ? { ...rest, usage } : rest);
+		});
+	const finished = {
+		request_id: 'job-1',
+		status: 'completed',
+		content: 'Report',
+		usage: { credits: 16 },
+	};
+
+	it('asks for the usage of a job it waits for', async () => {
+		fetch_mock.mockResolvedValueOnce(
+			json_response({ request_id: 'job-1', status: 'pending' }),
+		);
+		status_read(finished);
+		const pending = new TavilyResearchProvider().search({
+			query: 'test',
+		});
+		await vi.advanceTimersByTimeAsync(5001);
+		expect(get_response_metadata(await pending)?.usage).toEqual({
+			credits: 16,
+		});
+	});
+
+	it.each([
+		['completed', finished],
+		['free', { ...finished, usage: { credits: 0 } }],
+	])(
+		'asks for the usage of a %s job it looks up',
+		async (_, body) => {
+			status_read(body);
+			const results = await new TavilyResearchProvider().status({
+				request_id: 'job-1',
+			});
+			expect(get_response_metadata(results)?.usage).toEqual(
+				body.usage,
+			);
+		},
+	);
+
+	it('reports the usage of a failed job on its error', async () => {
+		status_read({
+			request_id: 'job-1',
+			status: 'failed',
+			usage: { credits: 3 },
+		});
+		const error = await new TavilyResearchProvider()
+			.status({ request_id: 'job-1' })
+			.catch((failure) => failure);
+		expect(error).toMatchObject({ message: 'Research task failed' });
+		expect(get_response_metadata(error)?.usage).toEqual({
+			credits: 3,
+		});
+	});
+
 	it('rejects a mismatched status ID without exposing another task report', async () => {
 		fetch_mock.mockResolvedValueOnce(
 			json_response({
@@ -154,11 +215,11 @@ describe('Tavily research polling', () => {
 						'POST',
 					],
 					[
-						`${config.ai_response.tavily_research.base_url}/research/job-1`,
+						`${config.ai_response.tavily_research.base_url}/research/job-1?include_usage=true`,
 						'GET',
 					],
 					[
-						`${config.ai_response.tavily_research.base_url}/research/job-1`,
+						`${config.ai_response.tavily_research.base_url}/research/job-1?include_usage=true`,
 						'GET',
 					],
 				]);

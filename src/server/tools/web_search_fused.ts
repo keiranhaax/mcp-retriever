@@ -14,6 +14,7 @@ import {
 } from '../../common/request_context.js';
 import {
 	get_response_metadata,
+	provider_partial,
 	usage_source,
 } from '../../common/response_metadata.js';
 import { handle_large_result } from '../../common/results.js';
@@ -239,6 +240,7 @@ export const register_web_search_fused = (
 					exclude_domains,
 				);
 				let domain_filtered = 0;
+				let incomplete = false;
 				const data = await run_with_request_context(
 					signal,
 					async () => {
@@ -332,6 +334,7 @@ export const register_web_search_fused = (
 										);
 									start_grace(elapsed_ms);
 									const reported = get_response_metadata(results);
+									if (provider_partial(results)) incomplete = true;
 									const kept = filter_by_domains(
 										results,
 										plan.include,
@@ -379,7 +382,8 @@ export const register_web_search_fused = (
 								duplicates_removed: fused.duplicates_removed,
 								unaddressed: fused.unaddressed,
 								domain_filtered,
-								complete: answered.length === selected.length,
+								complete:
+									!incomplete && answered.length === selected.length,
 								elapsed_ms: Math.round(performance.now() - started),
 							},
 						};

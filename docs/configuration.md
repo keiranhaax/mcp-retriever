@@ -40,6 +40,13 @@ connects by URL or another transport (`url`, `serverUrl`, `httpUrl`,
 or a `type` other than `stdio`) is replaced, not merged; the backup
 keeps it. A `RETRIEVER_CREDENTIALS_FILE` set inline also stays, and
 setup warns when it points that client at another file or at `none`.
+Existing stdio entries keep their inline keys in that case.
+
+`keys list` distinguishes active spending caps from saved overrides.
+`keys test exa --paid` and `keys test --paid exa` both target only
+Exa. An explicit missing provider key or a failed check gives a
+nonzero exit code. `keys set --test` checks the newly saved value even
+when the environment overrides it for ordinary calls.
 
 `RETRIEVER_CREDENTIALS_FILE` moves the file, and the value `none`
 disables it. With `none` set, the keys commands still edit the default
@@ -199,6 +206,15 @@ JSON escaping in the MCP text block; `structuredContent` is not
 counted. Near the storage quota, only the canonical JSON view is
 stored; optional readable copies are omitted.
 
+Writers on the same host and in the same process namespace stage
+private files before evicting old handles. Allow extra disk space per
+concurrent writer up to the smaller of the per-result and total
+quotas. The filesystem must support atomic renames. Writers serialize
+the final quota check and publication. Contention longer than about
+100 ms during this step can cause a storage failure. A later writer
+can reclaim an abandoned slot when the previous process no longer
+exists. A five-minute expiry covers reused process IDs.
+
 ## Optional capability groups
 
 `RETRIEVER_TOOL_GROUPS` selects process-wide startup groups:
@@ -230,14 +246,18 @@ the list of valid names, and startup prints one line for each cap that
 no reported usage can reach, which can only block at `0`.
 
 Only provider-reported usage from real requests counts. Exa returns
-USD. Tavily search and extract request usage explicitly and return
-credits. Firecrawl scrape, search, agent, crawl, extract, map and
-actions count the credits a response reports (`creditsUsed`, at the
-top level or under `metadata`); a response without it counts nothing.
-A crawl counts its job total, or the sum of its pages' credits when
-the status has no total. HTTP cache hits and repeated job status reads
-add nothing. Usage is recorded as soon as the provider answers, so a
-later local failure does not lose it.
+USD, as does Brave Answers via its total cost header. Other Brave
+operations do not contribute to the USD total. Context.dev reports
+credits in its response or header. The server counts one amount per
+request, preferring the response body. Tavily search, extract and
+research polls request usage explicitly and return credits. Firecrawl
+scrape, search, agent, crawl, extract, map and actions count the
+credits a response reports (`creditsUsed`, at the top level or under
+`metadata`); a response without it counts nothing. A crawl counts its
+job total, or the sum of its pages' credits when the status has no
+total. HTTP cache hits and repeated job status reads add nothing.
+Usage is recorded as soon as the provider answers, so a later local
+failure does not lose it.
 
 Calls in flight count against the cap. Each one reserves the largest
 cost per unit among the last 16 calls of its kind (the tool, the
@@ -267,6 +287,14 @@ most `RETRIEVER_FIRECRAWL_AGENT_MAX_CREDITS`) and is refused when it
 would not fit. The ledger keeps that reservation under the job id
 until a status or cancel reports a final figure; a job that is never
 polled keeps its reservation for the day and month it was started in.
+
+Under a matching credit cap a new Tavily Research job needs room for
+250 credits, the maximum for the most expensive model that automatic
+selection can choose. This can block a cheaper job. The hold follows
+the same period rules as the agent hold. Status checks stay available
+and a reported terminal total, including zero, releases the hold.
+Without a final total, the hold remains for the period even if the job
+has finished.
 
 Some paid work is never counted, because nothing reports its usage: a
 Tavily research job that is started and never polled to its end, a
@@ -488,21 +516,29 @@ per wave of four concurrent scrapes, at most five minutes; when it
 expires, finished pages are returned and the rest are marked
 `timeout`.
 
-Crawl, extract and agent status polls survive up to two consecutive
-5xx, network or malformed responses; the third ends the wait. Any
-error after a job was accepted carries its `job_id` and is not
-retryable, because a new call would start a second paid job. A crawl
-that stops waiting before a terminal status is cancelled remotely
-(best effort). Pages a crawl already delivered are returned with
-`partial: true` and a `truncation_reason` of `poll_exhausted`,
+On Firecrawl Cloud, explicit extract mode sends a single JSON scrape
+with the prompt and a 60-second deadline. There is no job to poll or
+retry. The result keeps the requested URL. Field-level source links
+are unavailable. The server bypasses its own cache for this operation.
+[Firecrawl's scrape defaults](https://docs.firecrawl.dev/api-reference/endpoint/scrape)
+allow a cached page up to two days old. Custom endpoints keep the
+extract job protocol.
+
+Crawl, custom extract and agent status polls survive up to two
+consecutive 5xx, network or malformed responses; the third ends the
+wait. Any error after a job was accepted carries its `job_id` and is
+not retryable, because a new call would start a second paid job. A
+crawl that stops waiting before a terminal status is cancelled
+remotely (best effort). Pages a crawl already delivered are returned
+with `partial: true` and a `truncation_reason` of `poll_exhausted`,
 `poll_failed`, `job_failed` or `job_cancelled`. Crawls fetch at most
 ten result pages, each continuation with its own 30-second timeout,
 and report `truncated`, `next`, and the provider's totals when more
 remain. A continuation that fails returns the pages so far with
 `truncation_reason: "continuation_failed"` and the failed `next`.
-Extraction polls for its whole 60-second budget; when it expires, the
-error keeps the `job_id` and says the job may still finish at the
-provider, which cannot be resumed through this tool.
+Custom extraction polls for its whole 60-second budget; when it
+expires, the error keeps the `job_id` and says the job may still
+finish at the provider, which cannot be resumed through this tool.
 
 Status polls and cancels of accepted jobs use two slots of their own
 per provider family, so a running scrape batch cannot hold back a

@@ -279,6 +279,130 @@ describe('keys commands in scripts', () => {
 		expect(await cli().run('keys', 'test', 'nope')).toBe(2);
 	});
 
+	it.each([[['exa', '--paid']], [['--paid', 'exa']]])(
+		'tests only the named provider for keys test %j',
+		async (args) => {
+			save(
+				['BRAVE_API_KEY', BRAVE_KEY],
+				['EXA_API_KEY', 'exa-0123456789abcdef'],
+				['YOU_API_KEY', 'you-0123456789abcdef'],
+			);
+			const { run, fetcher } = cli();
+			expect(await run('keys', 'test', ...args)).toBe(0);
+			expect(requested(fetcher)).toEqual([
+				'https://api.exa.ai/search',
+			]);
+		},
+	);
+
+	it.each([
+		[['--piad', 'exa']],
+		[['--all']],
+		[['exa', TAVILY_KEY, '--paid']],
+	])('refuses keys test %j before any request', async (args) => {
+		save(
+			['BRAVE_API_KEY', BRAVE_KEY],
+			['EXA_API_KEY', 'exa-0123456789abcdef'],
+		);
+		const { run, terminal, fetcher } = cli();
+		expect(await run('keys', 'test', ...args)).toBe(2);
+		expect(terminal.text()).toContain(
+			'Usage: mcp-retriever keys test [provider] [--paid]',
+		);
+		expect(terminal.raw()).not.toContain(TAVILY_KEY);
+		expect(fetcher).not.toHaveBeenCalled();
+	});
+
+	it('tests the key it just saved, not the one the environment supplies', async () => {
+		const OLD_KEY = 'tvly-OLD-0123456789abcd';
+		const { run, terminal, fetcher } = cli({
+			env: { TAVILY_API_KEY: OLD_KEY },
+			stdin: TAVILY_KEY,
+		});
+		fetcher.mockImplementation(async (_input, init) => {
+			const sent = new Headers(init?.headers).get('Authorization');
+			return new Response('', {
+				status: sent === `Bearer ${OLD_KEY}` ? 200 : 401,
+			});
+		});
+		expect(
+			await run('keys', 'set', 'tavily', '--stdin', '--test'),
+		).toBe(1);
+		expect(fetcher).toHaveBeenCalledTimes(1);
+		expect(terminal.text()).toContain('Tavily: key rejected (401)');
+		// An ordinary test still checks the value the server will use.
+		expect(await run('keys', 'test', 'tavily')).toBe(0);
+	});
+
+	it('fails when the key it was asked to test is missing', async () => {
+		const { run, terminal, fetcher } = cli();
+		expect(await run('keys', 'test', 'tavily')).toBe(1);
+		expect(terminal.text()).toContain('Tavily: not set');
+		expect(fetcher).not.toHaveBeenCalled();
+		// Testing whatever is set has nothing to miss.
+		expect(await run('keys', 'test')).toBe(0);
+	});
+
+	it.each([
+		['searxng', 403, 'instance refused JSON output', 1],
+		['searxng', 500, 'provider error (500)', 1],
+		['firecrawl', 200, 'FIRECRAWL_BASE_URL', 1],
+		['searxng', 429, 'rate limited (429)', 0],
+		['context_dev', 200, 'saved without testing', 0],
+		['exa', 200, 'not tested', 0],
+	])(
+		'exits by what the %s check found (HTTP %i, %s)',
+		async (provider, status, message, code) => {
+			save(
+				['SEARXNG_URL', 'http://127.0.0.1:8080'],
+				['FIRECRAWL_API_KEY', 'fc-0123456789abcdef'],
+				['FIRECRAWL_BASE_URL', 'ftp://fc.example'],
+				['CONTEXT_DEV_API_KEY', 'ctx-0123456789abcdef'],
+				['EXA_API_KEY', 'exa-0123456789abcdef'],
+			);
+			const { run, terminal } = cli({ status });
+			expect(await run('keys', 'test', provider)).toBe(code);
+			expect(terminal.text()).toContain(message);
+		},
+	);
+
+	it.each<[string, Record<string, string>, string]>([
+		[
+			'an empty override',
+			{ RETRIEVER_SPEND_CAPS: '' },
+			'none: RETRIEVER_SPEND_CAPS is set to nothing in the environment (saved, not used: exa:monthly:usd=5)',
+		],
+		[
+			'another override',
+			{ RETRIEVER_SPEND_CAPS: 'exa:daily:usd=1' },
+			'exa:daily:usd=1  (environment; saved, not used: exa:monthly:usd=5)',
+		],
+		[
+			'a switched-off file',
+			{ RETRIEVER_CREDENTIALS_FILE: 'none' },
+			'none  (saved, not used: exa:monthly:usd=5)',
+		],
+		['no override', {}, 'exa:monthly:usd=5'],
+	])(
+		'lists the spend caps in effect with %s',
+		async (_, env, shown) => {
+			save(['RETRIEVER_SPEND_CAPS', 'exa:monthly:usd=5']);
+			const { run, printed } = cli({ env });
+			expect(await run('keys', 'list')).toBe(0);
+			expect(printed.at(-1)).toBe(`  spend caps     ${shown}`);
+		},
+	);
+
+	it('lists spend caps only the environment sets', async () => {
+		const { run, printed } = cli({
+			env: { RETRIEVER_SPEND_CAPS: 'exa:daily:usd=1' },
+		});
+		expect(await run('keys', 'list')).toBe(0);
+		expect(printed.at(-1)).toBe(
+			'  spend caps     exa:daily:usd=1  (environment)',
+		);
+	});
+
 	it('removes a saved key', async () => {
 		save(
 			['GITHUB_API_KEY', GITHUB_KEY],
@@ -548,7 +672,7 @@ describe('setup', () => {
 			expect(text).not.toContain('credits=100000');
 		});
 
-		it('warns when the entry switches the credentials file off inline', async () => {
+		it('leaves inline keys in an entry that switches the credentials file off', async () => {
 			writeFileSync(
 				config,
 				JSON.stringify({
@@ -577,8 +701,24 @@ describe('setup', () => {
 			expect(
 				JSON.parse(readFileSync(config, 'utf8')).mcpServers[
 					'mcp-retriever'
-				].env,
-			).toEqual({ RETRIEVER_CREDENTIALS_FILE: 'none' });
+				],
+			).toEqual({
+				command: 'node',
+				args: [ENTRY],
+				env: {
+					TAVILY_API_KEY: TAVILY_KEY,
+					RETRIEVER_CREDENTIALS_FILE: 'none',
+				},
+			});
+			// The key stays where this client reads it, and only there.
+			expect([...read_credentials(path).keys()]).toEqual([
+				'GITHUB_API_KEY',
+			]);
+			expect(existsSync(`${config}.bak`)).toBe(true);
+			expect(terminal.text()).toContain(
+				'Cursor: TAVILY_API_KEY stays inline',
+			);
+			expect(terminal.text()).not.toContain('moves them');
 			expect(terminal.text()).toContain(
 				`Cursor: the entry sets RETRIEVER_CREDENTIALS_FILE=none inline, so this client loads nothing from ${path}`,
 			);
@@ -593,7 +733,10 @@ describe('setup', () => {
 					mcpServers: {
 						'mcp-retriever': {
 							command: 'npx',
-							env: { RETRIEVER_CREDENTIALS_FILE: other },
+							env: {
+								TAVILY_API_KEY: TAVILY_KEY,
+								RETRIEVER_CREDENTIALS_FILE: other,
+							},
 						},
 					},
 				}),
@@ -612,6 +755,15 @@ describe('setup', () => {
 			expect(terminal.text()).toContain(
 				`Cursor: the entry sets RETRIEVER_CREDENTIALS_FILE inline, so this client reads ${other}, not`,
 			);
+			expect(
+				JSON.parse(readFileSync(config, 'utf8')).mcpServers[
+					'mcp-retriever'
+				].env,
+			).toEqual({
+				TAVILY_API_KEY: TAVILY_KEY,
+				RETRIEVER_CREDENTIALS_FILE: other,
+			});
+			expect(existsSync(other)).toBe(false);
 		});
 
 		it('replaces a remote entry instead of merging into it', async () => {

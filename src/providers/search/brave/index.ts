@@ -18,14 +18,15 @@ import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
 import { brave_request } from './params.js';
 
+// Brave documents `web` and `description` as nullable.
 const brave_search_response_schema = v.object({
-	web: v.optional(
+	web: v.nullish(
 		v.object({
 			results: v.array(
 				v.object({
 					title: v.optional(v.string()),
 					url: v.optional(v.string()),
-					description: v.optional(v.string()),
+					description: v.nullish(v.string()),
 				}),
 			),
 		}),
@@ -104,7 +105,7 @@ export class BraveSearchProvider implements SearchProvider {
 							result,
 						): result is typeof result & {
 							url: string;
-						} => typeof result.url === 'string',
+						} => Boolean(result.url?.trim()),
 					)
 					.map((result) => ({
 						title: result.title ?? result.url,

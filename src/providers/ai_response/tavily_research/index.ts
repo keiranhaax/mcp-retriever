@@ -295,7 +295,8 @@ export class TavilyResearchProvider implements SearchProvider {
 					try {
 						const poll_data = await http_json(
 							this.name,
-							`${base_url}/research/${encodeURIComponent(request_id)}`,
+							// Tavily reports no usage unless the read asks for it.
+							`${base_url}/research/${encodeURIComponent(request_id)}?include_usage=true`,
 							{
 								method: 'GET',
 								headers: {

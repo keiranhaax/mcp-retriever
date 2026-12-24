@@ -208,7 +208,7 @@ it.each(['tavily', 'exa', 'firecrawl'] as const)(
 						},
 					]
 				: provider === 'exa'
-					? [{ urls, text: true, highlights: false, summary: false }]
+					? [{ urls, text: true, highlights: false }]
 					: urls.map((url) => ({
 							url,
 							formats: ['markdown'],

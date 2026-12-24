@@ -29,6 +29,21 @@ import {
 	with_abort_signal,
 } from './request_context.js';
 
+// The target server's status is independent of Firecrawl API health.
+export const failed_target_status = (
+	document: unknown,
+): number | undefined => {
+	const status = (
+		document as { metadata?: { statusCode?: unknown } } | null
+	)?.metadata?.statusCode;
+	return typeof status === 'number' &&
+		Number.isInteger(status) &&
+		status >= 400 &&
+		status < 600
+		? status
+		: undefined;
+};
+
 export const firecrawl_format_types = [
 	'markdown',
 	'summary',

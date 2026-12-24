@@ -1,9 +1,11 @@
 import * as v from 'valibot';
 import { canonical_result, handle_large_result } from './results.js';
 import { store_result } from './result_store.js';
+import { failed_target_status } from './firecrawl_utils.js';
 import { prepare_passages } from './passages.js';
 import {
 	get_response_metadata,
+	provider_partial,
 	usage_source,
 } from './response_metadata.js';
 import { ErrorType, ProviderError } from './types.js';
@@ -185,14 +187,51 @@ export const present_result = (
 		result && typeof result === 'object'
 			? get_response_metadata(result)
 			: undefined;
-	const failed_urls = object(object(result).metadata).failed_urls;
+	const metadata = object(object(result).metadata);
+	const failed_urls = metadata.failed_urls;
+	const failed = Array.isArray(failed_urls) && failed_urls.length > 0;
+	const failed_targets = new Set<string>();
+	if (Array.isArray(metadata.documents))
+		for (const doc of metadata.documents) {
+			if (
+				failed_target_status(doc) !== undefined &&
+				typeof doc.url === 'string'
+			)
+				failed_targets.add(doc.url);
+		}
 	const partial =
-		Array.isArray(failed_urls) && failed_urls.length > 0;
-	const own_warnings = partial
-		? [
-				'Provider reported failed sources; retained content includes successful sources only.',
-			]
-		: [];
+		failed ||
+		failed_targets.size > 0 ||
+		provider_partial(result) ||
+		metadata.partial === true ||
+		metadata.truncated === true;
+	const reasons: Record<string, string> = {
+		job_failed: 'Crawl ended unsuccessfully.',
+		job_cancelled: 'Crawl was cancelled.',
+		page_limit: 'Crawl reached the page limit.',
+		continuation_failed: 'Crawl could not read a continuation page.',
+		poll_exhausted: 'Crawl exceeded the polling budget.',
+		poll_failed: 'Crawl status could not be read.',
+	};
+	const reason =
+		typeof metadata.truncation_reason === 'string' &&
+		Object.hasOwn(reasons, metadata.truncation_reason)
+			? metadata.truncation_reason
+			: undefined;
+	const own_warnings: string[] = [];
+	if (reason) own_warnings.push(reasons[reason]);
+	if (failed_targets.size)
+		own_warnings.push(
+			'Some target pages returned HTTP errors. Their bodies are retained for inspection.',
+		);
+	if (failed)
+		own_warnings.push(
+			Array.isArray(metadata.error_documents)
+				? 'Crawl reported failed pages. Error documents are retained separately.'
+				: 'Provider reported failed sources; retained content includes successful sources only.',
+		);
+	if (partial && !own_warnings.length)
+		own_warnings.push('Provider returned partial results.');
 	const lifted = result_warnings(result);
 	const warnings = [...own_warnings, ...lifted];
 	const full = {
@@ -206,6 +245,7 @@ export const present_result = (
 			usage_source: usage_source(reported),
 			local_completeness: 'complete',
 			provider_partial: partial,
+			...(reason ? { truncation_reason: reason } : {}),
 			provider_page_completeness: 'unknown',
 		},
 		...(warnings.length ? { warnings } : {}),
@@ -261,6 +301,11 @@ export const present_result = (
 			)
 				? options.urls
 				: undefined,
+		).filter(
+			(source) =>
+				!failed_targets.size ||
+				(source.id !== '/content' &&
+					!failed_targets.has(source.url ?? '')),
 		);
 		// Budget the exact escaped MCP tool-result object, not just passage text.
 		const compact = {

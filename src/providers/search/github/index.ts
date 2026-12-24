@@ -7,6 +7,7 @@ import {
 } from '../../../common/request_context.js';
 import { retry_with_backoff } from '../../../common/retry.js';
 import { retry_after_details } from '../../../common/http.js';
+import { mark_provider_partial } from '../../../common/response_metadata.js';
 import {
 	BaseSearchParams,
 	ErrorType,
@@ -134,9 +135,15 @@ export class GitHubSearchProvider implements SearchProvider {
 		const search_request = async () => {
 			try {
 				const response = await call(octokit);
-				return parse_items(this.name, item_schema, response.data).map(
-					to_result,
-				);
+				const results = parse_items(
+					this.name,
+					item_schema,
+					response.data,
+				).map(to_result);
+				// GitHub ran out of time: a short or empty list proves nothing.
+				if (field(response.data, 'incomplete_results') === true)
+					mark_provider_partial(results);
+				return results;
 			} catch (error) {
 				return this.handle_search_error(error);
 			}

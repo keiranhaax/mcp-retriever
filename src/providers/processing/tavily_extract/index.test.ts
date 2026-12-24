@@ -465,6 +465,30 @@ describe('TavilyExtractProvider response validation', () => {
 		}
 	});
 
+	it.each([1, 0])(
+		'keeps the %i credits reported for an empty extraction',
+		async (credits) => {
+			fetch_mock.mockResolvedValue(
+				Response.json({
+					results: [],
+					failed_results: [],
+					request_id: 'extract-empty',
+					usage: { credits },
+				}),
+			);
+			const error = await new TavilyExtractProvider()
+				.process_content('https://example.com/empty')
+				.catch((failure: unknown) => failure);
+			expect(error).toMatchObject({
+				details: { cause: 'no_content' },
+			});
+			expect(get_response_metadata(error as object)).toEqual({
+				request_id: 'extract-empty',
+				usage: { credits },
+			});
+		},
+	);
+
 	it('keeps gone URLs on an empty extraction for the archive fallback', async () => {
 		fetch_mock.mockResolvedValue(
 			Response.json({

@@ -8,6 +8,7 @@ import {
 } from 'vitest';
 import { config } from '../../../config/env.js';
 import { run_with_request_context } from '../../../common/request_context.js';
+import { get_response_metadata } from '../../../common/response_metadata.js';
 import { FirecrawlCrawlProvider } from './index.js';
 
 const fetch_mock = vi.fn();
@@ -173,6 +174,117 @@ describe('FirecrawlCrawlProvider', () => {
 		const result = await promise;
 
 		expect(result.metadata.failed_urls).toEqual(['(unknown url)']);
+	});
+
+	const crawl = async (...pages: unknown[]) => {
+		fetch_mock.mockResolvedValueOnce(
+			json_response({ success: true, id: 'crawl-status' }),
+		);
+		for (const body of pages)
+			fetch_mock.mockResolvedValueOnce(json_response(body));
+		const pending = settle(
+			new FirecrawlCrawlProvider().process_content(
+				'https://example.com',
+			),
+		);
+		await vi.advanceTimersByTimeAsync(5000);
+		return pending as Promise<{ result?: any; error?: any }>;
+	};
+	const page = (name: string, metadata: Record<string, unknown>) => ({
+		markdown: `Body of ${name}`,
+		metadata: {
+			title: name,
+			sourceURL: `https://example.com/${name}`,
+			creditsUsed: 1,
+			...metadata,
+		},
+	});
+
+	it.each([
+		[403, undefined],
+		[404, undefined],
+		[404, 'Not Found'],
+		[429, undefined],
+		[500, 'Internal Server Error'],
+	])(
+		'keeps a page that answered %i (error %j) apart from the usable ones',
+		async (statusCode, error) => {
+			const { result } = await crawl({
+				status: 'completed',
+				total: 2,
+				completed: 2,
+				data: [
+					page('missing', { statusCode, error }),
+					page('live', { statusCode: 200 }),
+				],
+			});
+			expect(result.raw_contents).toEqual([
+				{ url: 'https://example.com/live', content: 'Body of live' },
+			]);
+			expect(result.content).not.toContain('Body of missing');
+			expect(result.metadata).toMatchObject({
+				title: 'live',
+				successful_extractions: 1,
+				returned_pages: 2,
+				failed_urls: ['https://example.com/missing'],
+				error_documents: [
+					{
+						url: 'https://example.com/missing',
+						status: statusCode,
+						content: 'Body of missing',
+					},
+				],
+			});
+			expect(get_response_metadata(result)?.usage).toEqual({
+				credits: 2,
+			});
+		},
+	);
+
+	it.each([200, 304, '404', null, 404.5, 999])(
+		'does not read status %j as a failed page',
+		async (statusCode) => {
+			const { result } = await crawl({
+				status: 'completed',
+				data: [page('live', { statusCode })],
+			});
+			expect(result.metadata.successful_extractions).toBe(1);
+			expect(result.metadata.failed_urls).toBeUndefined();
+			expect(result.metadata).not.toHaveProperty('error_documents');
+		},
+	);
+
+	it('checks the status of pages on a continuation too', async () => {
+		const { result } = await crawl(
+			{
+				status: 'completed',
+				data: [page('live', { statusCode: 200 })],
+				next: 'https://api.firecrawl.dev/v2/crawl/crawl-status?skip=1',
+			},
+			{
+				status: 'completed',
+				data: [page('missing', { statusCode: 404 })],
+			},
+		);
+		expect(result.metadata.failed_urls).toEqual([
+			'https://example.com/missing',
+		]);
+		expect(result.metadata.successful_extractions).toBe(1);
+	});
+
+	it('fails with its credits when no page answered', async () => {
+		const { error } = await crawl({
+			status: 'completed',
+			creditsUsed: 1,
+			data: [page('missing', { statusCode: 404 })],
+		});
+		expect(error).toMatchObject({
+			message: 'All crawled pages failed to extract content',
+			details: { cause: 'no_content', job_id: 'crawl-status' },
+		});
+		expect(get_response_metadata(error)?.usage).toEqual({
+			credits: 1,
+		});
 	});
 
 	it('follows completed crawl pagination while retaining provider totals', async () => {

@@ -27,7 +27,7 @@ interface ExaContentsRequest {
 	ids?: string[];
 	text?: boolean;
 	highlights?: boolean;
-	summary?: boolean;
+	summary?: Record<string, never>;
 }
 
 const exa_contents_response_schema = v.object({
@@ -108,7 +108,7 @@ export class ExaContentsProvider implements ProcessingProvider {
 			...(allAreUrls ? { urls: items } : { ids: items }),
 			text: true,
 			highlights: extract_depth === 'advanced',
-			summary: extract_depth === 'advanced',
+			...(extract_depth === 'advanced' ? { summary: {} } : {}),
 		};
 
 		return provider_json_request(
@@ -134,8 +134,9 @@ export class ExaContentsProvider implements ProcessingProvider {
 
 				// Combine all content
 				let combined_content = '';
-				const raw_contents: Array<{ url: string; content: string }> =
-					[];
+				const raw_contents: NonNullable<
+					ProcessingResult['raw_contents']
+				> = [];
 				let total_word_count = 0;
 				const failed_urls = new Set(
 					(statuses ?? [])
@@ -159,14 +160,14 @@ export class ExaContentsProvider implements ProcessingProvider {
 						failed_urls.has(result.url)
 					)
 						continue;
+					const highlights = (result.highlights ?? []).filter(
+						(text) => text.trim(),
+					);
+					const joined_highlights = highlights.join('\n\n');
 					const content =
-						[
-							result.text,
-							result.summary,
-							result.highlights
-								?.filter((text) => text.trim())
-								.join('\n\n'),
-						].find((text) => text?.trim()) ?? '';
+						[result.text, result.summary, joined_highlights].find(
+							(text) => text?.trim(),
+						) ?? '';
 					if (!content) {
 						failed_urls.add(result.id ?? result.url);
 						continue;
@@ -205,11 +206,17 @@ export class ExaContentsProvider implements ProcessingProvider {
 					raw_contents.push({
 						url: result.url,
 						content: content,
+						...(result.summary?.trim() && result.summary !== content
+							? { summary: result.summary }
+							: {}),
+						...(highlights.length && joined_highlights !== content
+							? { highlights }
+							: {}),
 					});
 				}
 
 				if (raw_contents.length === 0) {
-					throw terminal_error(
+					const empty = terminal_error(
 						'No content returned from Exa contents',
 						this.name,
 						{
@@ -217,6 +224,8 @@ export class ExaContentsProvider implements ProcessingProvider {
 							...(gone_urls.length ? { gone_urls } : {}),
 						},
 					);
+					set_response_metadata(empty, controls, this.name);
+					throw empty;
 				}
 
 				const result: ProcessingResult = {

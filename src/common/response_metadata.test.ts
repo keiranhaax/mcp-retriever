@@ -265,12 +265,13 @@ describe('provider-reported usage', () => {
 		expect(get_response_metadata(result)).toBeUndefined();
 		expect(reported_usage_unit('exa_answer')).toBe('usd');
 		expect(reported_usage_unit('tavily_research')).toBe('credits');
+		expect(reported_usage_unit('context_dev')).toBe('credits');
+		expect(reported_usage_unit('brave_answers')).toBe('usd');
 		for (const provider of [
 			'brave',
 			'you',
 			'linkup',
 			'github',
-			'context_dev',
 			'searxng',
 		])
 			expect(reported_usage_unit(provider)).toBeUndefined();

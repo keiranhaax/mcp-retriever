@@ -166,8 +166,8 @@ it.each(['exa', 'firecrawl'] as const)(
 					urls: [first],
 					text: true,
 					highlights: false,
-					summary: false,
 				});
+				expect(body).not.toHaveProperty('summary');
 				return Response.json({
 					results: [{ url: first, text: 'read evidence' }],
 					costDollars: { total: 0.002 },

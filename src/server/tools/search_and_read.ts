@@ -20,10 +20,16 @@ import {
 	combine_request_signal,
 	run_with_request_context,
 } from '../../common/request_context.js';
+import { failed_target_status } from '../../common/firecrawl_utils.js';
+import {
+	domain_plan,
+	filter_by_domains,
+} from '../../common/search_operators.js';
 import { canonical_key } from '../../common/canonical_url.js';
 import {
 	copy_response_metadata,
 	get_response_metadata,
+	provider_partial,
 } from '../../common/response_metadata.js';
 import { ErrorType, ProviderError } from '../../common/types.js';
 import { is_valid_url } from '../../common/validation.js';
@@ -152,7 +158,8 @@ export const register_search_and_read = (
 				const result = await run_with_request_context(
 					signal,
 					async () => {
-						const { result: hits } = await run_provider_call(
+						const plan = domain_plan(query);
+						const { result: found } = await run_provider_call(
 							{
 								category: 'search',
 								provider: search_provider,
@@ -161,9 +168,20 @@ export const register_search_and_read = (
 							},
 							() =>
 								search.search({
-									query,
+									query: plan.query,
+									include_domains: plan.include_domains.length
+										? plan.include_domains
+										: undefined,
+									exclude_domains: plan.exclude_domains.length
+										? plan.exclude_domains
+										: undefined,
 									limit: search_limit,
 								}),
+						);
+						const hits = filter_by_domains(
+							found,
+							plan.include,
+							plan.exclude,
 						);
 						const seen = new Set<string>();
 						let duplicates_removed = 0;
@@ -218,7 +236,7 @@ export const register_search_and_read = (
 							source: SearchReadResult['sources'][number],
 						) => {
 							try {
-								await run_provider_call(
+								const { result } = await run_provider_call(
 									{
 										category: 'processing',
 										provider: extract_provider,
@@ -268,6 +286,18 @@ export const register_search_and_read = (
 										return extracted;
 									},
 								);
+								const status = failed_target_status(
+									result.metadata.documents?.[0],
+								);
+								if (status !== undefined) {
+									source.status = 'error';
+									source.error = {
+										kind: 'no_content',
+										provider: extract_provider,
+										http_status: status,
+										retryable: false,
+									};
+								}
 							} catch (error) {
 								source.status = 'error';
 								source.error = public_error_metadata(error);
@@ -328,11 +358,12 @@ export const register_search_and_read = (
 								considered_hits: Math.min(hits.length, search_limit),
 								sources_omitted: seen.size - sources.length,
 								complete:
+									!provider_partial(found) &&
 									sources.length > 0 &&
 									sources.every((source) => source.status === 'ok'),
 								elapsed_ms: Math.round(performance.now() - started),
-								search_request_metadata: get_response_metadata(hits)
-									? { ...get_response_metadata(hits) }
+								search_request_metadata: get_response_metadata(found)
+									? { ...get_response_metadata(found) }
 									: null,
 							},
 						};

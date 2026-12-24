@@ -142,7 +142,11 @@ export const present_search_read = (
 	};
 	// Atoms, terms and hits are found once per source, not per allowance.
 	const selectors = result.sources.map((source) =>
-		prepare_passages(source.content ?? '', query),
+		source.status === 'error' &&
+		source.error?.kind === 'no_content' &&
+		source.error.http_status !== undefined
+			? null
+			: prepare_passages(source.content ?? '', query),
 	);
 	for (
 		let allowance = Math.min(
@@ -164,7 +168,10 @@ export const present_search_read = (
 					request_metadata: _metadata,
 					...identity
 				} = source;
-				const passages = selectors[index](allowance);
+				const select = selectors[index];
+				if (!select)
+					return { ...identity, passages: [], omitted: true };
+				const passages = select(allowance);
 				return {
 					...identity,
 					selection_method: passages.method,

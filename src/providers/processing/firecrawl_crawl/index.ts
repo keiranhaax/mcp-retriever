@@ -10,6 +10,7 @@ import {
 	firecrawl_job_timeout_error,
 	firecrawl_poll_status_schema,
 	create_firecrawl_budget,
+	failed_target_status,
 	make_firecrawl_request,
 	poll_firecrawl_job,
 	record_firecrawl_credits,
@@ -137,6 +138,13 @@ const get_firecrawl_page_error = (page: {
 		(typeof metadata_error === 'string' ? metadata_error : undefined)
 	);
 };
+
+/** An error Firecrawl named, or a target that answered 4xx or 5xx. */
+const is_failed_page = (
+	page: Parameters<typeof get_firecrawl_page_error>[0],
+) =>
+	Boolean(get_firecrawl_page_error(page)) ||
+	failed_target_status(page) !== undefined;
 
 /** Resolve `next` and refuse anything but this job's status route. */
 const safe_continuation = (
@@ -402,7 +410,7 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 				// Filter out failed pages
 				const successful_pages = status_data.data.filter(
 					(page) =>
-						!get_firecrawl_page_error(page) &&
+						!is_failed_page(page) &&
 						(page.markdown || page.html || page.rawHtml),
 				);
 
@@ -439,10 +447,25 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 				// Track failed URLs; never fall back to the crawl root here,
 				// which would misreport the root itself as failed.
 				const failed_urls = status_data.data
-					.filter((page) => get_firecrawl_page_error(page))
+					.filter(is_failed_page)
 					.map((page) =>
 						get_firecrawl_page_url(page, '(unknown url)'),
 					);
+				// Firecrawl reads and bills an error page like any other. Its
+				// text is kept here, apart from the pages that are evidence.
+				const error_documents = status_data.data.flatMap((page) => {
+					const status = failed_target_status(page);
+					return status === undefined
+						? []
+						: [
+								{
+									url: get_firecrawl_page_url(page, '(unknown url)'),
+									status,
+									content:
+										page.markdown || page.html || page.rawHtml || '',
+								},
+							];
+				});
 
 				const job_warning = reason ? job_warnings[reason] : undefined;
 				const result: ProcessingResult = {
@@ -453,6 +476,7 @@ export class FirecrawlCrawlProvider implements ProcessingProvider {
 						word_count,
 						failed_urls:
 							failed_urls.length > 0 ? failed_urls : undefined,
+						...(error_documents.length ? { error_documents } : {}),
 						urls_processed:
 							status_data.completed ?? status_data.data.length,
 						total: status_data.total,

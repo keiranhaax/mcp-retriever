@@ -17,6 +17,7 @@
 // run's spend, not what the account already spent this month. The
 // two budgets are the run's real ceiling. SearXNG is refused in live
 // mode: the request guard has no rule for a self-hosted instance.
+import { reserve_attempts, recover_search } from './eval/budget.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import {
@@ -208,6 +209,10 @@ const run_live = async (options) => {
 	const directory = report_dir(options.values.out);
 	const home = mkdtempSync(join(tmpdir(), 'retriever-eval-home-'));
 	const events = join(directory, 'requests.jsonl');
+	const allowance = join(home, 'attempts.json');
+	writeFileSync(allowance, JSON.stringify({ usd: 0, credits: 0 }), {
+		mode: 0o600,
+	});
 	// One attempt plus the request helper's single retry per call, for
 	// every single-provider call and every fused call that includes it.
 	const calls_per_provider = manifest.queries.length * (fuse ? 2 : 1);
@@ -216,6 +221,7 @@ const run_live = async (options) => {
 		.map((provider) => ({
 			match: `^${provider_rules[provider].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
 			limit: calls_per_provider * 2,
+			evaluation: { provider, limit, budget, allowance },
 		}));
 	const env = {
 		HOME: home,
@@ -340,7 +346,25 @@ const run_live = async (options) => {
 					usage: null,
 				};
 				run.records.push(record);
-				if (exhausted) {
+				// The guard holds a fresh allowance for each actual HTTP
+				// attempt, including retries. Check that every member of a
+				// fused request fits before starting any of them.
+				let held;
+				try {
+					held = JSON.parse(readFileSync(allowance, 'utf8'));
+				} catch {
+					exhausted = true;
+				}
+				if (
+					exhausted ||
+					!reserve_attempts(
+						budget,
+						held,
+						column.arguments.providers ?? [column.label],
+						limit,
+					)
+				) {
+					exhausted = true;
 					record.error_kind = 'run_budget';
 					continue;
 				}
@@ -363,6 +387,17 @@ const run_live = async (options) => {
 					);
 					record.latency_ms = Math.round(performance.now() - started);
 					const body = result.structuredContent;
+					const account = (usage) => {
+						record.usage = usage;
+						if (usage?.usd) run.spent.usd += usage.usd;
+						if (usage?.credits) run.spent.credits += usage.credits;
+						if (
+							run.spent.usd >= budget.usd ||
+							run.spent.credits >= budget.credits
+						)
+							exhausted = true;
+					};
+					account(usage_of(body ?? {}));
 					if (!body?.ok) {
 						record.status = 'error';
 						record.error_kind = body?.error?.kind ?? 'unknown';
@@ -374,7 +409,12 @@ const run_live = async (options) => {
 							stopped.add(column.label);
 						continue;
 					}
-					const items = body.data?.result ?? body.data?.results;
+					const data = body.data?.result_id
+						? await recover_search(client, body.data)
+						: body.data;
+					if (!record.usage && data !== body.data)
+						account(usage_of({ data }));
+					const items = data?.result ?? data?.results;
 					if (!Array.isArray(items)) {
 						record.status = 'error';
 						record.error_kind = 'retained';
@@ -384,15 +424,6 @@ const run_live = async (options) => {
 					record.urls = items
 						.map((item) => item.url)
 						.filter((url) => typeof url === 'string');
-					record.usage = usage_of(body);
-					if (record.usage?.usd) run.spent.usd += record.usage.usd;
-					if (record.usage?.credits)
-						run.spent.credits += record.usage.credits;
-					if (
-						run.spent.usd >= budget.usd ||
-						run.spent.credits >= budget.credits
-					)
-						exhausted = true;
 				} catch (error) {
 					// A client-side failure (timeout, transport); the guard's
 					// request bound surfaces inside the server as a tool error.
@@ -404,6 +435,11 @@ const run_live = async (options) => {
 		}
 	} finally {
 		await client.close();
+		try {
+			run.reserved = JSON.parse(readFileSync(allowance, 'utf8'));
+		} catch {
+			run.reserved = null;
+		}
 		rmSync(home, { recursive: true, force: true });
 		appendFileSync(
 			events,
@@ -416,7 +452,7 @@ const run_live = async (options) => {
 	print_summary(write_reports(directory, manifest, run), directory);
 	if (exhausted)
 		console.log(
-			`Stopped early: reported spend reached the run budget (${JSON.stringify(run.spent)}).`,
+			`Stopped early at the run budget (${JSON.stringify(run.spent)}).`,
 		);
 };
 

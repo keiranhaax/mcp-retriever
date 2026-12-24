@@ -1,3 +1,4 @@
+import { has_credit_cap } from '../spend_caps.js';
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
@@ -273,6 +274,12 @@ export const register_ai_search = (
 						tool: 'ai_search',
 						started,
 						paid: action !== 'status',
+						// Auto can select Pro. Hold its maximum until the job reports terminal usage.
+						...(provider === 'tavily_research' &&
+						action !== 'status' &&
+						has_credit_cap(provider)
+							? { max_usage: { credits: 250 }, reserve_job: true }
+							: {}),
 					},
 					() =>
 						action === 'status'

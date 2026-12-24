@@ -130,7 +130,7 @@ export class TavilyExtractProvider implements ProcessingProvider {
 				if (data.results.length === 0) {
 					// A deterministic empty extraction must not be retried:
 					// the second paid call returns the same nothing.
-					throw terminal_error(
+					const empty = terminal_error(
 						'No content extracted from URL',
 						this.name,
 						{
@@ -138,6 +138,8 @@ export class TavilyExtractProvider implements ProcessingProvider {
 							...(gone_urls.length ? { gone_urls } : {}),
 						},
 					);
+					set_response_metadata(empty, data);
+					throw empty;
 				}
 
 				// Map results to raw_contents array

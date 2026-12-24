@@ -31,13 +31,19 @@ describe('BraveSearchProvider', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('returns no results when a valid response omits the web block', async () => {
-		fetch_mock.mockResolvedValue(json_response({ type: 'search' }));
+	it.each([
+		['omits the web block', { type: 'search' }],
+		['has a null web block', { type: 'search', web: null }],
+	])(
+		'returns no results when a valid response %s',
+		async (_, body) => {
+			fetch_mock.mockResolvedValue(json_response(body));
 
-		await expect(
-			new BraveSearchProvider().search({ query: 'no results' }),
-		).resolves.toEqual([]);
-	});
+			await expect(
+				new BraveSearchProvider().search({ query: 'no results' }),
+			).resolves.toEqual([]);
+		},
+	);
 
 	it('skips non-result rows and tolerates an omitted description', async () => {
 		fetch_mock.mockResolvedValue(

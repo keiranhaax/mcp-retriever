@@ -3,6 +3,8 @@ import {
 	closeSync,
 	existsSync,
 	mkdirSync,
+	renameSync,
+	rmdirSync,
 	openSync,
 	readSync,
 	readdirSync,
@@ -177,6 +179,15 @@ const scan_results = (result_dir: string, now?: number) => {
 	for (const entry of readdirSync(result_dir, {
 		withFileTypes: true,
 	})) {
+		if (
+			now !== undefined &&
+			entry.isDirectory() &&
+			entry.name.startsWith('.pending-')
+		)
+			reclaim_stage(
+				prefix + entry.name,
+				entry.name.slice('.pending-'.length),
+			);
 		if (!entry.isFile() || !is_result_file(entry.name)) continue;
 		const path = prefix + entry.name;
 		try {
@@ -225,6 +236,123 @@ const prune_to_fit = (
 	}
 };
 
+const release_slot = (folder: string) => {
+	try {
+		rmdirSync(folder);
+	} catch (error) {
+		// The next writer may already have claimed the empty slot.
+		if (
+			!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(
+				(error as NodeJS.ErrnoException).code ?? '',
+			)
+		)
+			throw error;
+	}
+};
+
+// A local store may be shared by processes on the same host. Signal
+// zero tests existence. A restarted container can reuse a PID, so a
+// marker older than this process (same PID) or five minutes (other
+// PID) cannot keep the entire store busy indefinitely.
+const reclaim_stage = (folder: string, name?: string) => {
+	if (!name) return;
+	const split = name.indexOf('-');
+	const pid = Number(name.slice(0, split));
+	if (
+		!Number.isSafeInteger(pid) ||
+		pid <= 0 ||
+		pid > 2147483647 ||
+		!RESULT_ID_PATTERN.test(name.slice(split + 1))
+	)
+		return;
+	const marker = statSync(join(folder, name), {
+		throwIfNoEntry: false,
+	});
+	if (
+		// A live process can be between mkdir and open.
+		!marker ||
+		Date.now() - marker.mtimeMs <
+			(pid === process.pid
+				? Math.min(300000, process.uptime() * 1000)
+				: 300000)
+	) {
+		try {
+			process.kill(pid, 0);
+			return;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+		}
+	}
+	try {
+		unlinkSync(join(folder, name));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+			throw error;
+	}
+	release_slot(folder);
+};
+
+// Rename cannot replace a nonempty directory. Only the final quota
+// scan, eviction and publication run inside this short critical section.
+const claim_slot = (candidate: string, slot: string) => {
+	const pause = new Int32Array(new SharedArrayBuffer(4));
+	for (let attempt = 0; ; attempt++) {
+		try {
+			renameSync(candidate, slot);
+			return;
+		} catch (error) {
+			if (
+				!['ENOTEMPTY', 'EEXIST'].includes(
+					(error as NodeJS.ErrnoException).code ?? '',
+				)
+			)
+				throw error;
+			if (attempt >= 50) throw storage_error('Result store is busy');
+			try {
+				reclaim_stage(slot, readdirSync(slot)[0]);
+			} catch (race) {
+				if ((race as NodeJS.ErrnoException).code !== 'ENOENT')
+					throw race;
+			}
+			Atomics.wait(pause, 0, 0, 2);
+		}
+	}
+};
+
+const publish_result = (
+	dir: string,
+	id: string,
+	path: string,
+	body: string | Buffer,
+	bytes: number,
+	quota: number,
+) => {
+	const slot = join(dir, '.publishing');
+	const name = process.pid + '-' + id;
+	let folder = join(dir, '.pending-' + name);
+	mkdirSync(folder, { mode: 0o700 });
+	let owned = false;
+	try {
+		const fd = openSync(join(folder, name), 'wx', 0o600);
+		owned = true;
+		try {
+			writeFileSync(fd, body);
+		} finally {
+			closeSync(fd);
+		}
+		claim_slot(folder, slot);
+		folder = slot;
+		if (existsSync(path))
+			throw storage_error('Result id already exists');
+		prune_to_fit(scan_results(dir).live, bytes, quota);
+		renameSync(join(slot, name), path);
+		owned = false;
+	} finally {
+		if (owned) unlinkSync(join(folder, name));
+		release_slot(folder);
+	}
+};
+
 export const store_result = (content: string): StoredResult => {
 	const result_dir = ensure_result_dir();
 	scan_results(result_dir, Date.now());
@@ -260,23 +388,16 @@ export const store_result = (content: string): StoredResult => {
 			`Result exceeds the configured ${max_store_bytes}-byte total storage quota`,
 		);
 	}
-	// Another process may have added files since the listing at the top,
-	// so list again right before evicting, as the old code did.
-	prune_to_fit(
-		scan_results(result_dir).live,
+	const result_id = randomUUID();
+	const path = join(result_dir, result_id + '.' + extension);
+	publish_result(
+		result_dir,
+		result_id,
+		path,
+		compressed ?? content,
 		stored_bytes,
 		max_store_bytes,
 	);
-	const result_id = randomUUID();
-	const path = join(result_dir, `${result_id}.${extension}`);
-	// A string with an explicit utf8 encoding takes Node's single-call
-	// write and lands the same bytes as Buffer.from(content, 'utf8').
-	writeFileSync(path, compressed ?? content, {
-		encoding: 'utf8',
-		flag: 'wx',
-		mode: 0o600,
-	});
-	chmodSync(path, 0o600);
 	const created_at = statSync(path).mtimeMs;
 	let total_lines = content.length === 0 ? 0 : 1;
 	for (

@@ -84,7 +84,7 @@ it('returns the accepted ID at the wait deadline and resumes via GET-only status
 		fetch_mock.mock.calls.map(([url, init]) => [url, init.method]),
 	).toEqual([
 		[`${previous.base_url}/research`, 'POST'],
-		[`${previous.base_url}/research/job-1`, 'GET'],
+		[`${previous.base_url}/research/job-1?include_usage=true`, 'GET'],
 	]);
 });
 

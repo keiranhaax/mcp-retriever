@@ -270,7 +270,7 @@ describe('FirecrawlSearchProvider', () => {
 			{
 				limit: 7,
 				sources: ['web', 'images', 'news'],
-				categories: ['developer', 'research'],
+				categories: ['research', 'pdf'],
 				country: 'US',
 				location: 'San Francisco,California,United States',
 				tbs: 'qdr:w',
@@ -284,7 +284,7 @@ describe('FirecrawlSearchProvider', () => {
 		expect(body).toMatchObject({
 			limit: 7,
 			sources: ['web', 'images', 'news'],
-			categories: ['developer', 'research'],
+			categories: ['research', 'pdf'],
 			country: 'US',
 			location: 'San Francisco,California,United States',
 			tbs: 'qdr:w',
@@ -398,6 +398,84 @@ describe('FirecrawlSearchProvider', () => {
 		expect(
 			JSON.parse(fetch_mock.mock.calls.at(-1)![1].body).categories,
 		).toEqual(['gov']);
+	});
+
+	it.each([
+		[['developer', 'pdf']],
+		[['research', 'gov']],
+		[['developer', 'gov']],
+	])(
+		'refuses categories %j before a request Firecrawl would reject',
+		async (categories) => {
+			await expect(
+				new FirecrawlSearchProvider().process_content('q', 'basic', {
+					categories,
+				}),
+			).rejects.toMatchObject({
+				type: ErrorType.INVALID_INPUT,
+				message:
+					'categories developer and gov cannot be combined with another category',
+				details: { retryable: false, public: true },
+			});
+			expect(fetch_mock).not.toHaveBeenCalled();
+		},
+	);
+
+	it('keeps the formats a hit was scraped in beside its content', async () => {
+		fetch_mock.mockResolvedValue(
+			Response.json({
+				success: true,
+				data: {
+					web: [
+						{
+							url: 'https://example.com/both',
+							markdown: 'Markdown body',
+							html: '<p>HTML body</p>',
+							rawHtml: '<html>Raw</html>',
+						},
+						{
+							url: 'https://example.com/html',
+							markdown: null,
+							html: '<p>HTML only</p>',
+						},
+					],
+					news: [
+						{
+							url: 'https://example.com/news',
+							markdown: 'News body',
+							html: '<p>News HTML</p>',
+						},
+					],
+				},
+			}),
+		);
+		const result =
+			await new FirecrawlSearchProvider().process_content(
+				'q',
+				'basic',
+				{
+					scrapeOptions: { formats: ['markdown', 'html', 'rawHtml'] },
+				},
+			);
+		expect(result.raw_contents?.map((item) => item.content)).toEqual([
+			'Markdown body',
+			'<p>HTML only</p>',
+			'News body',
+		]);
+		expect(result.metadata.documents).toEqual({
+			web: [
+				{
+					url: 'https://example.com/both',
+					html: '<p>HTML body</p>',
+					rawHtml: '<html>Raw</html>',
+				},
+				{ url: 'https://example.com/html', markdown: null },
+			],
+			images: [],
+			news: [
+				{ url: 'https://example.com/news', html: '<p>News HTML</p>' },
+			],
+		});
 	});
 
 	it('normalizes research index paper records into results', async () => {
