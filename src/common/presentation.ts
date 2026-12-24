@@ -125,6 +125,7 @@ const sources_of = (
 	// Keep that copy in storage without selecting the same evidence twice.
 	if (
 		value.source_provider === 'exa_contents' &&
+		object(value.metadata).extract_depth === 'basic' &&
 		sources.length === 1 &&
 		sources[0].text &&
 		typeof value.content === 'string' &&

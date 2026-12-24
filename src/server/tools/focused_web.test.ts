@@ -12,7 +12,10 @@ import {
 	get_provider_health_snapshot,
 	reset_provider_health,
 } from '../provider_health.js';
-import { initialize_web_extract } from './web_extract.js';
+import {
+	initialize_web_extract,
+	register_web_extract,
+} from './web_extract.js';
 import {
 	register_web_read,
 	register_web_map,
@@ -1679,4 +1682,31 @@ it('selects one copy of a single Exa page while keeping its formatted text in st
 	expect((await recover(data.result_id)).result.content).toContain(
 		'**URL:**',
 	);
+});
+
+it('keeps the advanced Exa aggregate available for compact summary passages', async () => {
+	enable_read('exa');
+	register_web_extract(server);
+	fetch_mock.mockImplementation(async () =>
+		Response.json({
+			results: [
+				{
+					url,
+					text: 'words '.repeat(4000),
+					summary: 'needle summary',
+					highlights: ['needle passage'],
+				},
+			],
+		}),
+	);
+	const response = await call('web_extract', {
+		url,
+		provider: 'exa',
+		mode: 'contents',
+		extract_depth: 'advanced',
+		response_mode: 'compact',
+	});
+	const data = parsed(response);
+	expect(data.sources.map((s: any) => s.id)).toContain('/content');
+	expect(JSON.stringify(data.sources)).toContain('needle summary');
 });
