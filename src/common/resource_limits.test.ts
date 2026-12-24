@@ -6,10 +6,6 @@ import {
 	JOB_CONTROL_CONCURRENCY,
 	PROVIDER_CONCURRENCY,
 	PROVIDER_QUEUE_LIMIT,
-	with_local_fetch_slot,
-	get_local_fetch_snapshot,
-	LOCAL_FETCH_QUEUE_LIMIT,
-	LOCAL_FETCH_RESERVATION_BYTES,
 } from './resource_limits.js';
 import {
 	consume_response_bytes,
@@ -186,89 +182,5 @@ describe('provider resource limits', () => {
 				consume_response_bytes(MAX_REQUEST_RESPONSE_BYTES),
 			),
 		).not.toThrow();
-	});
-});
-
-describe('local fetch resource leases', () => {
-	it('reserves before work and keeps capacity until cancelled work settles', async () => {
-		const controller = new AbortController();
-		let finish!: () => void;
-		const running = with_local_fetch_slot(
-			controller.signal,
-			() =>
-				new Promise<void>((resolve) => {
-					finish = resolve;
-				}),
-		);
-		await Promise.resolve();
-		expect(get_local_fetch_snapshot()).toMatchObject({
-			active: 1,
-			reserved_bytes: LOCAL_FETCH_RESERVATION_BYTES,
-		});
-		controller.abort();
-		expect(get_local_fetch_snapshot().active).toBe(1);
-		finish();
-		await expect(running).rejects.toMatchObject({
-			name: 'AbortError',
-		});
-		expect(get_local_fetch_snapshot()).toMatchObject({
-			active: 0,
-			queued: 0,
-			reserved_bytes: 0,
-		});
-	});
-	it('bounds the URL-only queue and removes cancelled waiters', async () => {
-		let finish!: () => void;
-		const running = with_local_fetch_slot(
-			undefined,
-			() =>
-				new Promise<void>((resolve) => {
-					finish = resolve;
-				}),
-		);
-		await Promise.resolve();
-		const controllers = Array.from(
-			{ length: LOCAL_FETCH_QUEUE_LIMIT },
-			() => new AbortController(),
-		);
-		const queued = controllers.map((controller) =>
-			with_local_fetch_slot(controller.signal, async () => {
-				throw new Error('cancelled queue ran');
-			}).catch((error) => error),
-		);
-		await expect(
-			with_local_fetch_slot(undefined, async () => {}),
-		).rejects.toMatchObject({
-			type: 'PROVIDER_ERROR',
-			details: { retryable: false, cause: 'concurrency_limit' },
-		});
-		expect(get_local_fetch_snapshot().reserved_bytes).toBe(
-			LOCAL_FETCH_RESERVATION_BYTES,
-		);
-		controllers.forEach((controller) => controller.abort());
-		expect(
-			(await Promise.all(queued)).every(
-				(error) => error.name === 'AbortError',
-			),
-		).toBe(true);
-		expect(get_local_fetch_snapshot().queued).toBe(0);
-		finish();
-		await running;
-		expect(get_local_fetch_snapshot().reserved_bytes).toBe(0);
-	});
-	it('releases reservations after errors and admits the next operation', async () => {
-		await expect(
-			with_local_fetch_slot(undefined, async () => {
-				throw new Error('fixture');
-			}),
-		).rejects.toThrow('fixture');
-		await expect(
-			with_local_fetch_slot(undefined, async () => 42),
-		).resolves.toBe(42);
-		expect(get_local_fetch_snapshot()).toMatchObject({
-			active: 0,
-			queued: 0,
-			reserved_bytes: 0,
-		});
 	});
 });

@@ -13,7 +13,6 @@ import {
 	handle_provider_error,
 	handle_rate_limit,
 	input_error,
-	local_fetch_error,
 	MAX_PUBLIC_ERROR_LENGTH,
 	public_error_message,
 	public_error_metadata,
@@ -21,7 +20,6 @@ import {
 	safe_endpoint,
 	sanitize_query,
 	with_cause,
-	type LocalFetchFailure,
 	type PublicErrorKind,
 	type PublicErrorMetadata,
 } from './errors.js';
@@ -390,48 +388,6 @@ describe('create_error_response invariants', () => {
 		expect(create_error_response(new Error(SECRET))).toEqual({
 			error: 'Unexpected error: operation failed',
 		});
-	});
-
-	// PROVED by enumeration of the whole LocalFetchFailure union (the
-	// object below fails to compile if a member is added or removed):
-	// each reason has a fixed public message that reaches the client
-	// unchanged, with a retry-safe classification.
-	it('shows every local fetch failure with its fixed message', () => {
-		const reasons = {
-			unsafe_address: true,
-			dns_failure: true,
-			peer_mismatch: true,
-			connection_failed: true,
-			tls_failed: true,
-			redirect_limit: true,
-			redirect_downgrade: true,
-			invalid_redirect: true,
-			headers_too_large: true,
-			response_too_large: true,
-			unsupported_content: true,
-			unsupported_encoding: true,
-			invalid_encoding: true,
-			upstream_status: true,
-		} satisfies Record<LocalFetchFailure, true>;
-		for (const reason of Object.keys(
-			reasons,
-		) as LocalFetchFailure[]) {
-			const error = local_fetch_error(reason);
-			expect(public_error_message(error), reason).toBe(error.message);
-			expect(error.details).toEqual({
-				retryable: false,
-				cause: reason,
-			});
-			expect(error.type).toBe(
-				reason === 'unsafe_address'
-					? ErrorType.INVALID_INPUT
-					: ErrorType.PROVIDER_ERROR,
-			);
-			expect(public_error_metadata(error).retryable).toBe(false);
-			expect(create_error_response(error).error).toContain(
-				error.message,
-			);
-		}
 	});
 
 	// TESTED: input_error text is shown verbatim, which is why its

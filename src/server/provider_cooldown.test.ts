@@ -16,12 +16,9 @@ import {
 import { retry_after_details } from '../common/http.js';
 import { provider_family } from '../common/provider_family.js';
 import {
-	with_local_fetch_slot,
 	with_provider_slot,
 	PROVIDER_CONCURRENCY,
 	PROVIDER_QUEUE_LIMIT,
-	LOCAL_FETCH_CONCURRENCY,
-	LOCAL_FETCH_QUEUE_LIMIT,
 } from '../common/resource_limits.js';
 import { ErrorType, ProviderError } from '../common/types.js';
 import { config } from '../config/env.js';
@@ -573,23 +570,6 @@ describe('local back-pressure', () => {
 		expect(() =>
 			assert_provider_not_cooling('search', 'fixture', now),
 		).not.toThrow();
-	});
-
-	it('reports a local fetch slot rejection the same way', async () => {
-		const error = await overflow(
-			(fn) => with_local_fetch_slot(undefined, fn),
-			LOCAL_FETCH_CONCURRENCY + LOCAL_FETCH_QUEUE_LIMIT,
-		);
-		expect(error).toMatchObject({
-			type: ErrorType.PROVIDER_ERROR,
-			details: { cause: 'concurrency_limit' },
-		});
-		expect(public_error_metadata(error).kind).toBe('queue_full');
-		expect(cooldown_trigger(error)).toBeUndefined();
-		mark_provider_error('processing', 'defuddle', error);
-		expect(
-			get_provider_health_snapshot().processing.defuddle,
-		).toBeUndefined();
 	});
 });
 
