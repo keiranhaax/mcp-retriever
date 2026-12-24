@@ -1,3 +1,5 @@
+import { observed_tool } from './observed_tool.js';
+import { note_quality } from '../../common/invocation_metrics.js';
 import { McpServer } from 'tmcp';
 import * as v from 'valibot';
 import {
@@ -154,7 +156,8 @@ export const register_web_search_fused = (
 ) => {
 	const names = search_providers();
 	if (names.length < 2) return;
-	server.tool(
+	observed_tool(
+		server,
 		{
 			name: 'web_search_fused',
 			title: 'web_search_fused',
@@ -391,6 +394,8 @@ export const register_web_search_fused = (
 					},
 					{ http_budget: { limit: selected.length * 2, used: 0 } },
 				);
+				if (!data.results.length) note_quality('empty');
+				else if (!data.metadata.complete) note_quality('partial');
 				return tool_success(
 					handle_large_result(data, 'web_search_fused'),
 				);

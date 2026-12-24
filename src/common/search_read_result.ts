@@ -86,6 +86,9 @@ const source_schema = v.looseObject({
 export const search_read_data_schema = v.variant('presentation', [
 	v.object({
 		presentation: v.literal('complete'),
+		result_id: v.optional(v.string()),
+		total_lines: v.optional(v.number()),
+		expires_at: v.optional(v.string()),
 		sources: v.array(source_schema),
 		metadata: metadata_schema,
 	}),
@@ -114,19 +117,39 @@ export type SearchReadResult = {
 	metadata: v.InferOutput<typeof metadata_schema>;
 };
 
+export const has_failed_target = (
+	source: SearchReadResult['sources'][number],
+) =>
+	source.status === 'error' &&
+	source.error?.kind === 'no_content' &&
+	source.error.http_status !== undefined;
+
 // The injected renderer budgets the exact client-visible envelope.
 export const present_search_read = (
 	result: SearchReadResult,
 	query: string,
 	budget: number,
 	measure: (value: unknown) => number,
+	retain = false,
 ): unknown => {
-	if (measure(result) <= budget) return result;
+	const fits = measure(result) <= budget;
+	if (fits && !retain) return result;
 	let stored;
 	try {
-		stored = store_result(JSON.stringify(result, null, 2));
+		stored = store_result(
+			JSON.stringify(result, null, 2),
+			!retain
+				? 'overflow'
+				: fits
+					? 'explicit_inline'
+					: 'explicit_overflow',
+		);
 	} catch (failure) {
 		throw retention_error('presentation', failure);
+	}
+	if (fits) {
+		const inline = { ...result, ...stored };
+		if (measure(inline) <= budget) return inline;
 	}
 	const retained = {
 		presentation: 'retained',
@@ -145,9 +168,7 @@ export const present_search_read = (
 	};
 	// Atoms, terms and hits are found once per source, not per allowance.
 	const selectors = result.sources.map((source) =>
-		source.status === 'error' &&
-		source.error?.kind === 'no_content' &&
-		source.error.http_status !== undefined
+		has_failed_target(source)
 			? null
 			: prepare_passages(source.content ?? '', query),
 	);

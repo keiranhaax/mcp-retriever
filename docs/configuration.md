@@ -215,6 +215,64 @@ the final quota check and publication. Contention longer than about
 can reclaim an abandoned slot when the previous process no longer
 exists. A five-minute expiry covers reused process IDs.
 
+For compact/full reads and workflows, the stored document is the
+complete canonical JSON. See
+[local evidence operations](tools.md#saving-and-checking-evidence) for
+explicit retention, source lookup, quote checking and the 1 MiB
+decoded lookup limit. Larger documents keep their paging support.
+
+## Measuring agent calls
+
+Read `retriever://providers/status`. The original `metrics` still
+counts provider outcomes, including some local rejections. The new
+`invocations` section (version 1) measures the following separately.
+
+- `tools[name].calls` counts completed validated handlers, including
+  `result_read`. Outcomes are `ok`, `partial`, `empty`, `failed` or
+  `cancelled`. Input-schema rejections never enter a handler.
+  `handler_ms` measures handler time before transport and final
+  library validation. Percentiles use the latest 256 completions.
+- `operations` counts provider operations started after spending and
+  cooldown checks. An operation can still fail validation locally or
+  use a cached response. `refused` counts failures at those checks.
+  `http_attempts` counts actual dispatches including retries, polls
+  and free requests. It excludes cache hits. A workflow with one
+  search, two reads and one retry can be one invocation, three
+  operations and four attempts. In-flight operations can appear before
+  the handler finishes. Late dispatches after completion appear under
+  `late_attempts` and in the per-provider totals.
+- `overlaps` counts eligible requests that start while another handler
+  has the same cache key in flight, even with caching off. No calls
+  are joined. `dropped_keys` records tracking capacity limits. Under
+  `http_cache`, misses split into `absent` and `expired`. Capacity
+  evictions and oversized bypasses count events. An absent key alone
+  cannot establish eviction.
+- `evidence` groups successful handles by automatic `overflow`,
+  `explicit_inline` (would otherwise fit) and `explicit_overflow`. Fit
+  is relative to the selected mode and budget before adding the
+  receipt. For example, retention implies compact mode on `web_read`.
+  An explicit overflow might have fit in legacy mode. Error receipts
+  are separate. For each group use `redeemed_mature / mature` only
+  when the denominator is positive. A full observation lasts 24 hours
+  or until earlier expiry. Pending, observed early evictions and
+  dropped correlations are outside that denominator. Early eviction
+  includes a tracked file found missing before its window closes.
+  Losses in another process can go unobserved. Only 4,096 hashes are
+  tracked at once. Counts cannot identify which client used a handle.
+- `first_redemptions` and `repeat_reads` use successful local lookups.
+  `continuations` counts repeated pages matching the preceding page
+  cursor. Zero matches and quote mismatches are successful lookups. A
+  successful read can be unmatched after a restart, a window ends, a
+  dropped correlation, an error receipt or cancellation, or when
+  another process issued the handle. `expired` covers observed
+  expirations only. A file already cleaned up appears as `missing`.
+
+Counters and correlations are process-local. Check `started_at` before
+comparing snapshots. Restart an observation period if the process
+restarted. No request bodies, URLs, IDs or queries are written to a
+metrics history. Overlap and usage are workload signals. They cannot
+establish spending or the value of a quote.
+
 ## Optional capability groups
 
 `RETRIEVER_TOOL_GROUPS` selects process-wide startup groups:

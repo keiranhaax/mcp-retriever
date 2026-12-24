@@ -1,4 +1,5 @@
 import { get_job_failure } from '../../common/job_state.js';
+import { note_operation } from '../../common/invocation_metrics.js';
 import { get_request_signal } from '../../common/request_context.js';
 import {
 	get_response_metadata,
@@ -125,6 +126,7 @@ export const run_provider_call = async <T>(
 			assert_provider_not_cooling(call.category, call.provider);
 		}
 	} catch (error) {
+		note_operation('refused');
 		lease?.release();
 		if (!call.local_failure?.(error))
 			mark_provider_error(call.category, call.provider, error, {
@@ -149,6 +151,7 @@ export const run_provider_call = async <T>(
 	let observed: SpendUsage | null | undefined;
 	try {
 		try {
+			note_operation('started');
 			result = await with_http_usage(
 				call.provider,
 				run,

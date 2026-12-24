@@ -4,7 +4,10 @@ export interface Passage {
 	text: string;
 }
 
-function splits_surrogate(text: string, offset: number): boolean {
+export function splits_surrogate(
+	text: string,
+	offset: number,
+): boolean {
 	const before = text.charCodeAt(offset - 1);
 	const after = text.charCodeAt(offset);
 	return (

@@ -54,7 +54,8 @@ discovery for the current schema.
 - `context_classify`: classify companies using NAICS, SIC, or EIC.
 - `context_transaction_identify`: resolve transaction descriptors to
   brands or companies.
-- `result_read`: paginate oversized results using opaque result IDs.
+- Use `result_read` to page a saved result, list its sources, find
+  literal text or verify a quote locally.
 
 The exact tool list is dynamic. A tool is omitted from MCP discovery
 when its required provider key is unavailable.
@@ -275,9 +276,10 @@ semantic-relevance guarantee. Limited budgets can omit whole sources;
 An exact duplicate aggregate `content` is removed only when it equals
 all `raw_contents[].content` joined with two newlines. Distinct
 summaries, fields, metadata, URLs, and citations remain canonical.
-Small complete results avoid storage. Any local omission retains the
-canonical JSON first, even below the old offload threshold. Storage
-failure returns a bounded error, never an unusable handle.
+Small complete results avoid storage by default. Any local omission
+retains the canonical JSON first, even below the old offload
+threshold. Storage failure returns a bounded error, never an unusable
+handle.
 
 Read `result_id` with `result_read`. Follow `next_offset` and
 `next_byte_offset` (passed as `byte_offset`); insert a newline between
@@ -286,6 +288,92 @@ remains. The reconstructed JSON has `metadata` and `result`, without a
 second readable copy of the canonical text. Existing `.txt`/`.omr`
 results and legacy readable views remain supported. TTL, oldest-first
 eviction, per-result quotas, and aggregate quotas still apply.
+
+### Saving and checking evidence
+
+Use `retain: true` on `web_read` or `search_and_read` to save even a
+small answer. A successful response includes `result_id`,
+`total_lines` and `expires_at`. The receipt counts toward the output
+budget. If it displaces inline text, page the saved document. The
+server writes the document once, without its own receipt. A required
+write that fails returns `storage_failure`, even when the provider
+already charged for the read.
+
+For `web_read`, retention implies compact mode unless full is
+selected. Explicit legacy with retention is invalid. Compared with
+legacy, compact mode can change the Tavily query sent upstream and
+miss a cached response. Compare like modes when checking cost. The
+retention step itself makes no upstream request.
+
+These example arguments all target the same saved workflow. Replace
+`ID` with its handle. The first source begins with `timeout details`.
+
+```json
+[
+	{ "result_id": "ID", "operation": "sources" },
+	{
+		"result_id": "ID",
+		"operation": "find",
+		"source_id": "/sources/0",
+		"find": "timeout"
+	},
+	{
+		"result_id": "ID",
+		"operation": "verify",
+		"source_id": "/sources/0",
+		"start": 0,
+		"end": 7,
+		"quote": "timeout"
+	}
+]
+```
+
+Each operation returns JSON text and echoes its name. The last call
+returns `verified: true`. Changing the quote to `Timeout` returns
+`verified: false`. A page from an older server without the operation
+field is never proof of a match. These operations make zero provider
+requests, including on errors.
+
+- `sources` lists up to 20 entries per page with stable IDs, UTF-16
+  lengths and text kinds. Treat IDs as opaque within one handle. For
+  example, a presented read can use `/raw_contents/0/content`. Only
+  public URL fields already present are eligible. Long titles can be
+  clipped and URLs omitted. A workflow reports its count of
+  `excluded_sources` and each included source's `partial` flag.
+  Presented results report `provider_partial` for the whole batch. One
+  failed URL says nothing about the completeness of a successful page.
+- `find` accepts a case-sensitive literal of 1–500 UTF-16 units. It
+  returns up to 20 non-overlapping matches in order. `match_count`
+  counts this page. Each match has a range and a surrounding
+  `passage`. `context_chars` defaults to 120 units per side, up
+  to 400. Zero matches applies only to this source from `start`
+  onward.
+- For either listing or finding, pass `next_start` as `start` until
+  absent. This is a source index for listing or a UTF-16 position for
+  finding. Keep the same handle and search parameters.
+- `verify` compares a nonempty quote of up to 40,000 UTF-16 units
+  exactly with `[start, end)` on the named source. Positions are
+  zero-based and must not split a surrogate pair. A snippet, excerpt
+  or formatted aggregate can match. Page coverage and freshness remain
+  unknown.
+
+Both `find` and `verify` include `text_kind`. A `snippet` comes from
+search. An `excerpt` can contain joined highlights. An `aggregate` can
+include adapter-written headings, URLs or several pages. `generated`
+identifies Firecrawl summary and structured extraction modes. Other
+`provider_text` can still be transformed, generated or excerpted. For
+example, Tavily may join chunks when reranking is requested. A match
+spanning a join need not occur on the original page.
+
+Keep `offset`, `byte_offset` and `limit` for ordinary paging only.
+Lookup accepts canonical workflow and compact/full JSON up to 1 MiB
+decoded. Each lookup reply fits in 12,000 serialized bytes. Use paging
+for `too_large` or `unsupported_layout`. Correct `invalid_arguments`,
+`invalid_range` or `unknown_source` using the listed fields and IDs.
+`not_found` includes expired and evicted handles. A damaged document
+can return `corrupt`. A local read failure can return
+`storage_failure`. Check local storage before considering a new
+provider request, which can cost credits.
 
 **Privacy boundary:** this instance's clients are mutually trusted.
 Opaque handles and private filesystem permissions do **not** enforce

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ValibotJsonSchemaAdapter } from '@tmcp/adapter-valibot';
@@ -6,6 +6,7 @@ import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { output_schema } from '../../common/tool_output.js';
+import { get_invocation_snapshot } from '../../common/invocation_metrics.js';
 import { run_with_request_context } from '../../common/request_context.js';
 import { config } from '../../config/env.js';
 import {
@@ -167,6 +168,64 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	rmSync(directory, { recursive: true, force: true });
+});
+
+it.each([undefined, 'compact', 'full'])(
+	'retains an inline page once with mode %s and no extra dispatch',
+	async (response_mode) => {
+		respond_read('timeout details 😀');
+		const response = await call('web_read', {
+			provider: 'tavily',
+			url,
+			response_mode,
+			retain: true,
+		});
+		const data = parsed(response);
+		expect(data).toMatchObject({
+			response_mode: response_mode ?? 'compact',
+			result_id: expect.any(String),
+			expires_at: expect.any(String),
+			total_lines: expect.any(Number),
+			metadata: { local_completeness: 'complete' },
+		});
+		expect(response.result.structuredContent.data).toEqual(data);
+		const original = await recover(data.result_id);
+		expect(original).not.toHaveProperty('result_id');
+		expect(original.result).toEqual(data.result);
+		expect(original.metadata).toEqual(data.metadata);
+		expect(readdirSync(directory)).toHaveLength(1);
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
+	},
+);
+
+it('rejects explicit legacy retention before charging and preserves false', async () => {
+	respond_read();
+	const input = { provider: 'tavily', url, response_mode: 'legacy' };
+	const invalid = await call('web_read', { ...input, retain: true });
+	expect(invalid.result.structuredContent.error.kind).toBe(
+		'bad_input',
+	);
+	expect(fetch_mock).not.toHaveBeenCalled();
+	const old = parsed(await call('web_read', input));
+	expect(
+		parsed(await call('web_read', { ...input, retain: false })),
+	).toEqual(old);
+	expect(readdirSync(directory)).toHaveLength(0);
+});
+
+it('fails closed if an explicitly retained small page cannot be saved', async () => {
+	vi.stubEnv('RETRIEVER_RESULT_STORE_MAX_BYTES', '1');
+	respond_read();
+	const response = await call('web_read', {
+		provider: 'tavily',
+		url,
+		retain: true,
+	});
+	expect(response.result.structuredContent.error.kind).toBe(
+		'storage_failure',
+	);
+	expect(fetch_mock).toHaveBeenCalledTimes(1);
+	expect(readdirSync(directory)).toHaveLength(0);
 });
 
 it.each(['tavily', 'exa', 'firecrawl'] as const)(
@@ -980,9 +1039,11 @@ it('advertises strict focused schemas, byte bounds, output contracts and safety 
 					'provider',
 					'query',
 					'response_mode',
+					'retain',
 					'url',
 				],
 			);
+			expect(tool.inputSchema.properties.retain.type).toBe('boolean');
 			expect(tool.inputSchema.properties.url.anyOf).toEqual([
 				expect.objectContaining({
 					type: 'string',
@@ -1037,6 +1098,12 @@ it.each(['web_read', 'web_map', 'web_crawl'])(
 		expect(response.result).toMatchObject({
 			isError: true,
 			structuredContent: { ok: false, error: { kind: 'cancelled' } },
+		});
+		expect(get_invocation_snapshot().tools[name]).toMatchObject({
+			calls: 1,
+			cancelled: 1,
+			failed: 0,
+			http_attempts: 0,
 		});
 		expect(fetch_mock).not.toHaveBeenCalled();
 	},
@@ -1469,55 +1536,156 @@ it.each([
 	},
 );
 
-it('recovers a blank Tavily read once with visible usage even in a retained reply', async () => {
-	enable_read('exa');
-	fetch_mock.mockImplementation(async (target) =>
-		String(target).endsWith('/extract')
-			? Response.json({
-					results: [{ url, raw_content: ' ' }],
-					failed_results: [],
-					usage: { credits: 1 },
-				})
-			: Response.json({
-					results: [{ url, text: 'evidence '.repeat(4000) }],
-					costDollars: { total: 0.001 },
-				}),
-	);
-	const input = {
-		url,
-		provider: 'tavily',
-		response_mode: 'full',
-		output_budget_bytes: 2048,
-	};
-	expect(
-		(await call('web_read', input)).result.structuredContent.error
-			.kind,
-	).toBe('no_content');
-	expect(fetch_mock).toHaveBeenCalledTimes(1);
-	const response = await call('web_read', {
-		...input,
-		fallback_provider: 'exa',
-	});
-	expect(response.result.structuredContent.data).toEqual(
-		parsed(response),
-	);
-	expect(parsed(response)).toMatchObject({
-		result_id: expect.any(String),
-		metadata: {
-			provider: 'exa',
-			usage: { usd: 0.001 },
-			recovery: {
-				primary_error: { kind: 'no_content' },
-				primary_usage: { credits: 1 },
-				age: 'unknown',
+it('distinguishes an unusable target response from a partially useful batch in default mode', async () => {
+	enable_firecrawl();
+	fetch_mock.mockImplementation(async (_target, init) => {
+		const bad = JSON.parse(init.body).url === url;
+		return Response.json({
+			success: true,
+			data: {
+				markdown: bad ? 'error page' : 'evidence',
+				metadata: { statusCode: bad ? 503 : 200 },
 			},
-		},
+		});
 	});
-	expect(fetch_mock).toHaveBeenCalledTimes(3);
-	expect(
-		Buffer.byteLength(JSON.stringify(response.result)),
-	).toBeLessThanOrEqual(2048);
+	for (const target of [url, [url, 'https://example.test/good']]) {
+		const response = await call('web_read', {
+			provider: 'firecrawl',
+			url: target,
+		});
+		expect(response.result.isError).not.toBe(true);
+	}
+	expect(get_invocation_snapshot().tools.web_read).toMatchObject({
+		calls: 2,
+		empty: 1,
+		partial: 1,
+		failed: 0,
+	});
 });
+
+it('looks up and verifies an inline read without replaying a request', async () => {
+	const text = 'timeout details 😀\n漢字 timeout';
+	respond_read(text);
+	const { result_id } = parsed(
+		await call('web_read', { url, provider: 'tavily', retain: true }),
+	);
+	const lookup = (input: Record<string, unknown>) =>
+		call('result_read', { result_id, ...input });
+	const sources = parsed(await lookup({ operation: 'sources' }));
+	const source_id = '/raw_contents/0/content';
+	expect(sources).toMatchObject({
+		operation: 'sources',
+		sources: [{ source_id, length: text.length, url }],
+	});
+	const found = parsed(
+		await lookup({ operation: 'find', source_id, find: 'timeout' }),
+	);
+	expect(found.operation).toBe('find');
+	expect(found.matches).toHaveLength(2);
+	for (const { start, end, passage } of found.matches) {
+		expect(passage.text).toBe(text.slice(passage.start, passage.end));
+		const args = { operation: 'verify', source_id, start, end };
+		expect(
+			parsed(await lookup({ ...args, quote: 'timeout' })),
+		).toMatchObject({ operation: 'verify', verified: true });
+		expect(
+			parsed(await lookup({ ...args, quote: 'Timeout' })).verified,
+		).toBe(false);
+	}
+	expect(
+		parsed(
+			await lookup({ operation: 'find', source_id, find: 'absent' }),
+		),
+	).toMatchObject({ matches: [], match_count: 0 });
+	for (const invalid of [
+		{ operation: 'sources', limit: 1 },
+		{ operation: 'find', source_id, find: 'timeout', byte_offset: 0 },
+		{ operation: 'find', source_id, find: 'timeout', offset: 1 },
+		{
+			operation: 'verify',
+			source_id,
+			quote: 'timeout',
+			start: 0,
+			end: 7,
+			find: 'timeout',
+		},
+		{ operation: 'sources', source_id },
+		{ source_id, find: 'timeout' },
+	]) {
+		const bad = await lookup(invalid);
+		expect(bad.result.isError).toBe(true);
+		expect(parsed(bad)).toMatchObject({
+			reason: 'invalid_arguments',
+			hint: expect.stringContaining('offset'),
+		});
+	}
+	expect(
+		(await recover(result_id)).result.raw_contents[0].content,
+	).toBe(text);
+	expect(fetch_mock).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])(
+	'recovers a blank Tavily read once with visible usage even in a retained reply (retain %s)',
+	async (retain) => {
+		enable_read('exa');
+		fetch_mock.mockImplementation(async (target) =>
+			String(target).endsWith('/extract')
+				? Response.json({
+						results: [{ url, raw_content: ' ' }],
+						failed_results: [],
+						usage: { credits: 1 },
+					})
+				: Response.json({
+						results: [{ url, text: 'evidence '.repeat(4000) }],
+						costDollars: { total: 0.001 },
+					}),
+		);
+		const input = {
+			url,
+			provider: 'tavily',
+			response_mode: 'full',
+			output_budget_bytes: 2048,
+		};
+		expect(
+			(await call('web_read', input)).result.structuredContent.error
+				.kind,
+		).toBe('no_content');
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
+		const response = await call('web_read', {
+			...input,
+			fallback_provider: 'exa',
+			...(retain ? { retain } : {}),
+		});
+		expect(response.result.structuredContent.data).toEqual(
+			parsed(response),
+		);
+		expect(parsed(response)).toMatchObject({
+			result_id: expect.any(String),
+			metadata: {
+				provider: 'exa',
+				usage: { usd: 0.001 },
+				recovery: {
+					primary_error: { kind: 'no_content' },
+					primary_usage: { credits: 1 },
+					age: 'unknown',
+				},
+			},
+		});
+		expect(fetch_mock).toHaveBeenCalledTimes(3);
+		const saved = await recover(parsed(response).result_id);
+		expect(saved.metadata.recovery).toEqual(
+			parsed(response).metadata.recovery,
+		);
+		expect(saved.result.raw_contents[0].content).toBe(
+			'evidence '.repeat(4000),
+		);
+		expect(readdirSync(directory)).toHaveLength(1);
+		expect(
+			Buffer.byteLength(JSON.stringify(response.result)),
+		).toBeLessThanOrEqual(2048);
+	},
+);
 it.each([403, 404, 410, 429, 503])(
 	'does not recover Firecrawl target %i',
 	async (statusCode) => {
@@ -1634,6 +1802,14 @@ it.each(['transient', 'blank', 'cap'])(
 		expect(fetch_mock).toHaveBeenCalledTimes(
 			scenario === 'cap' ? 1 : 2,
 		);
+		const dispatched = scenario === 'cap' ? 1 : 2;
+		expect(get_invocation_snapshot().tools.web_read).toMatchObject({
+			calls: 1,
+			failed: 1,
+			operations: dispatched,
+			http_attempts: dispatched,
+			refused: scenario === 'cap' ? 1 : 0,
+		});
 	},
 );
 it('fits recovered cooldown provenance at minimum budget with long request IDs', async () => {

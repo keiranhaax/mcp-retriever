@@ -1,4 +1,5 @@
 import { capture_http_usage } from './response_metadata.js';
+import { note_attempt } from './invocation_metrics.js';
 import { handle_rate_limit, safe_endpoint } from './errors.js';
 export { safe_endpoint } from './errors.js';
 import {
@@ -200,15 +201,18 @@ export const http_json = async <T = any>(
 	const signal = combine_request_signal(options.signal);
 	const { cacheable, on_http_error, ...fetch_options } = options;
 	const method = (options.method || 'GET').toUpperCase();
+	const eligible_key = cacheable
+		? cache_key(
+				provider,
+				method,
+				url,
+				typeof options.body === 'string' ? options.body : undefined,
+				options.headers as Record<string, string> | undefined,
+			)
+		: undefined;
 	const key =
-		cacheable && cache_settings().bytes > 0
-			? cache_key(
-					provider,
-					method,
-					url,
-					typeof options.body === 'string' ? options.body : undefined,
-					options.headers as Record<string, string> | undefined,
-				)
+		eligible_key && cache_settings().bytes > 0
+			? eligible_key
 			: undefined;
 	if (key !== undefined) {
 		const cached = cache_get(key);
@@ -232,43 +236,48 @@ export const http_json = async <T = any>(
 					// Keep the permit until fetch itself settles, not just its abort race.
 					throw_if_aborted(signal);
 					consume_http_request();
-					// Never follow a redirect: fetch would resend provider
-					// keys, prompts and bodies to whatever the target names.
-					const res = await fetch(url, {
-						...fetch_options,
-						signal,
-						redirect: 'manual',
-					});
-					apply_body_usage = capture_http_usage(
-						provider,
-						res.headers,
-					);
-					if (signal?.aborted) {
-						void res.body?.cancel().catch(() => {});
-						throw_if_aborted(signal);
-					}
-					if (REDIRECT_STATUSES.has(res.status)) {
-						void res.body?.cancel().catch(() => {});
-						throw new ProviderError(
-							ErrorType.PROVIDER_ERROR,
-							'Provider redirected the request; redirects are not followed',
+					const finished = note_attempt(provider, eligible_key);
+					try {
+						// Never follow a redirect: fetch would resend provider
+						// keys, prompts and bodies to whatever the target names.
+						const res = await fetch(url, {
+							...fetch_options,
+							signal,
+							redirect: 'manual',
+						});
+						apply_body_usage = capture_http_usage(
 							provider,
-							{
-								status: res.status,
-								url: safe_endpoint(url),
-								method,
-								retryable: false,
-								cause: 'redirect',
-							},
+							res.headers,
 						);
+						if (signal?.aborted) {
+							void res.body?.cancel().catch(() => {});
+							throw_if_aborted(signal);
+						}
+						if (REDIRECT_STATUSES.has(res.status)) {
+							void res.body?.cancel().catch(() => {});
+							throw new ProviderError(
+								ErrorType.PROVIDER_ERROR,
+								'Provider redirected the request; redirects are not followed',
+								provider,
+								{
+									status: res.status,
+									url: safe_endpoint(url),
+									method,
+									retryable: false,
+									cause: 'redirect',
+								},
+							);
+						}
+						const raw = await read_bounded_body(
+							res,
+							provider,
+							max_response_bytes,
+							signal,
+						);
+						return { res, raw };
+					} finally {
+						finished?.();
 					}
-					const raw = await read_bounded_body(
-						res,
-						provider,
-						max_response_bytes,
-						signal,
-					);
-					return { res, raw };
 				}),
 			signal,
 		));

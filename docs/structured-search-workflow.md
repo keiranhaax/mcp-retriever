@@ -24,11 +24,11 @@ the parsed text on success. Legacy input schemas and provider defaults
 are unchanged. Code should inspect `isError` before assuming
 structured output: input-schema rejection and protocol/transport
 errors occur before these handlers and retain the installed MCP
-library's existing error contract. Other tools, including
-`result_read`, are unchanged. In every mode a processing result omits
-`content` when `raw_contents` rebuilds it exactly (the contents joined
-with a blank line); a `content` that differs, such as a formatted
-aggregate, stays.
+library's existing error contract. `result_read` keeps its text-only
+paging response. In every mode a processing result omits `content`
+when `raw_contents` rebuilds it exactly (the contents joined with a
+blank line); a `content` that differs, such as a formatted aggregate,
+stays.
 
 In `compact` and `full` modes the envelope's `warnings` also carries
 the caller-facing notes a result reports in its own
@@ -57,6 +57,14 @@ framing. They are not token estimates. Mirroring text into structured
 output costs bytes and may cause earlier retention or fewer inline
 passages.
 
+For explicit retention and new local evidence lookups the server
+reserves room for the modern proxy's `resultType` and `_meta` on both
+transports. Its upstream connection hides the client version. The text
+copy of an explicitly retained reply uses compact JSON. Stored JSON
+and ordinary paging keep their existing formatting. Requests without
+these options preserve the previous budget boundary at the server. On
+modern HTTP the proxy adds its own fields to those replies afterward.
+
 - Web-tool legacy mode: the 80000-byte ceiling applies to the text
   block alone. `structuredContent` repeats it and is not counted, so a
   legacy response can reach about twice that on the wire. The
@@ -80,6 +88,22 @@ received, not provider-omitted page content.
 Legacy retention failures preserve their prior redacted text while
 reporting `storage_failure` with `retryable: false`. Local quota and
 filesystem failures do not mark the upstream provider unhealthy.
+
+### Retained workflow evidence
+
+With `retain: true`, a complete inline workflow also returns
+`result_id`, `total_lines` and `expires_at`. Without it, only overflow
+creates a handle. In both cases the handle selects the original
+complete document, including errors and usage metadata. The same page
+retrieved later can have different text and offsets.
+
+The local [evidence operations](tools.md#saving-and-checking-evidence)
+on `result_read` use IDs such as `/sources/0`. The range belongs to
+the saved source's text. It cannot be used as a line or byte cursor
+into the escaped JSON. Skipped hits and failed HTTP targets are
+excluded. A source with usable partial text keeps its original ID and
+is marked partial. An exact match does not establish page completeness
+or correctness of a claim.
 
 ## `search_and_read` experiment
 
@@ -127,11 +151,11 @@ are read at once, and each read holds one request of the budget before
 it starts, so request accounting, per-source errors, and cancellation
 stay predictable. This is not batch-optimized.
 
-Only basic extraction is used. No synthesized answer, advanced
-extraction, crawl, map, actions, paid research job, provider fallback,
-or local fetch is introduced. Existing search-adapter defaults and
-provider query limits still apply, including Brave's narrower query
-limit.
+Only basic extraction is used. Recovery through `fallback_provider` is
+opt-in and can add one paid attempt. There is no synthesized answer,
+advanced extraction, crawl, map, actions, paid research job or local
+fetch. Existing search-adapter defaults and provider query limits
+still apply, including Brave's narrower query limit.
 
 Actual HTTP attempts consume a shared request-scoped budget
 immediately before dispatch. Nested adapter retries share that budget

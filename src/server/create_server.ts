@@ -21,29 +21,38 @@ export const create_server = (identity: {
 	version: string;
 }) => {
 	const groups = configured_tool_groups();
-	const server = new McpServer<GenericSchema>(
-		{
-			...identity,
-			description:
-				'MCP server for multi-provider web search and content retrieval',
+	const server_info = {
+		...identity,
+		description:
+			'MCP server for multi-provider web search and content retrieval',
+	};
+	// The proxy strips the downstream protocol version on the stdio
+	// leg. Reserve its modern fields for both clients on new evidence
+	// replies. A comma replaces the opening brace in a nonempty result.
+	const proxy_result_bytes =
+		Buffer.byteLength(
+			JSON.stringify({
+				resultType: 'complete',
+				_meta: { 'io.modelcontextprotocol/serverInfo': server_info },
+			}),
+		) - 1;
+	const server = new McpServer<GenericSchema>(server_info, {
+		adapter: new ValibotJsonSchemaAdapter(),
+		// The tool and resource lists are fixed at startup, so the
+		// server never sends list-changed notifications.
+		capabilities: {
+			tools: {},
+			resources: {},
 		},
-		{
-			adapter: new ValibotJsonSchemaAdapter(),
-			// The tool and resource lists are fixed at startup, so the
-			// server never sends list-changed notifications.
-			capabilities: {
-				tools: {},
-				resources: {},
-			},
-			instructions:
-				groups === 'daily' ? daily_instructions : server_instructions,
-		},
-	);
+		instructions:
+			groups === 'daily' ? daily_instructions : server_instructions,
+	});
 	const receive = server.receive.bind(server);
 	server.receive = (message, context) =>
 		run_with_request_context(
 			(context as { signal?: AbortSignal } | undefined)?.signal,
 			() => receive(message, context),
+			{ proxy_result_bytes },
 		);
 
 	validate_config();

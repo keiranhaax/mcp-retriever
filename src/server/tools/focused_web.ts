@@ -27,6 +27,7 @@ import {
 } from './web_extract.js';
 import {
 	invalid_input,
+	optional_boolean,
 	optional_described,
 	optional_integer,
 } from './tool_inputs.js';
@@ -69,6 +70,7 @@ export const register_web_read = (
 				}
 				return input.response_mode === undefined &&
 					(input.output_budget_bytes !== undefined ||
+						input.retain ||
 						input.fallback_provider)
 					? { ...input, response_mode: 'compact' as const }
 					: input;
@@ -118,6 +120,9 @@ export const register_web_read = (
 			schema: v.strictObject({
 				...presentation_schema.entries,
 				...fallback_fields(available),
+				retain: optional_boolean(
+					'Save even an inline answer for result_read. Implies compact. Incompatible with legacy.',
+				),
 				output_budget_bytes: optional_integer(
 					2048,
 					80000,

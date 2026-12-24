@@ -2,6 +2,7 @@ import {
 	chmodSync,
 	closeSync,
 	existsSync,
+	fstatSync,
 	mkdirSync,
 	renameSync,
 	rmdirSync,
@@ -13,7 +14,12 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import {
+	note_eviction,
+	note_stored,
+	type RetentionOrigin,
+} from './invocation_metrics.js';
 import { randomUUID } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { with_cause } from './errors.js';
@@ -63,6 +69,22 @@ const RESULT_ID_PATTERN =
 
 const result_error = (message: string) =>
 	new ProviderError(ErrorType.INVALID_INPUT, message, 'result_read');
+
+// Preserve the public paging error while allowing process-local counters
+// to distinguish an observed expiry from a file that is already gone.
+const unavailable = new WeakMap<Error, 'expired' | 'missing'>();
+const unavailable_result = (reason: 'expired' | 'missing') => {
+	const error = result_error('Result not found or expired');
+	unavailable.set(error, reason);
+	return error;
+};
+export const lookup_failure = (error: unknown) =>
+	error instanceof Error
+		? (unavailable.get(error) ??
+			((error as NodeJS.ErrnoException).code === 'ENOENT'
+				? 'missing'
+				: 'failed'))
+		: 'failed';
 
 // The stored file is damaged or changed underneath the read: a local
 // storage failure, not something the caller can fix with other input.
@@ -227,6 +249,7 @@ const prune_to_fit = (
 		if (total_bytes + required_bytes <= max_store_bytes) break;
 		try {
 			unlinkSync(file.path);
+			note_eviction(basename(file.path).slice(0, -4));
 			forget_result(file.path);
 			total_bytes -= file.size;
 		} catch (error) {
@@ -353,7 +376,10 @@ const publish_result = (
 	}
 };
 
-export const store_result = (content: string): StoredResult => {
+export const store_result = (
+	content: string,
+	origin?: RetentionOrigin,
+): StoredResult => {
 	const result_dir = ensure_result_dir();
 	scan_results(result_dir, Date.now());
 	const content_bytes = Buffer.byteLength(content, 'utf8');
@@ -407,18 +433,40 @@ export const store_result = (content: string): StoredResult => {
 	)
 		total_lines++;
 
-	return {
-		result_id,
-		total_lines,
-		expires_at: new Date(
-			created_at + get_result_ttl_ms(),
-		).toISOString(),
-	};
+	const expires_at = new Date(
+		created_at + get_result_ttl_ms(),
+	).toISOString();
+	note_stored(result_id, expires_at, origin);
+	return { result_id, total_lines, expires_at };
 };
 
 type ReadBytes = (buffer: Buffer, position: number) => number;
 
-const decode_result = (fd: number, size: number): Buffer => {
+const read_bytes = (fd: number, length: number, offset: number) => {
+	const bytes = Buffer.alloc(length);
+	let position = 0;
+	while (position < length) {
+		const count = readSync(
+			fd,
+			bytes,
+			position,
+			length - position,
+			position + offset,
+		);
+		if (!count) throw new Error('Short result read');
+		position += count;
+	}
+	return bytes;
+};
+
+const lookup_too_large = new Error(
+	'Result too large for local lookup',
+);
+const decode_result = (
+	fd: number,
+	size: number,
+	lookup_limit?: number,
+): Buffer => {
 	try {
 		// Bound both allocation and inflate, even for forged on-disk headers.
 		if (size < 8 || size > MAX_LOGICAL_BYTES + INDEX_BLOCK_BYTES)
@@ -430,26 +478,17 @@ const decode_result = (fd: number, size: number): Buffer => {
 		)
 			throw new Error();
 		const expected = header.readUInt32LE(4);
+		if (lookup_limit !== undefined && expected > lookup_limit)
+			throw lookup_too_large;
 		if (expected > MAX_LOGICAL_BYTES) throw new Error();
-		const encoded = Buffer.alloc(size - 8);
-		let position = 0;
-		while (position < encoded.length) {
-			const count = readSync(
-				fd,
-				encoded,
-				position,
-				encoded.length - position,
-				position + 8,
-			);
-			if (count === 0) throw new Error();
-			position += count;
-		}
+		const encoded = read_bytes(fd, size - 8, 8);
 		const bytes = gunzipSync(encoded, {
 			maxOutputLength: Math.max(1, expected),
 		});
 		if (bytes.length !== expected) throw new Error();
 		return bytes;
 	} catch (failure) {
+		if (failure === lookup_too_large) throw failure;
 		// Keep the fs/zlib failure reachable for diagnostics; an EIO or
 		// EBADF is not the same operator problem as a corrupt file.
 		throw with_cause(
@@ -459,6 +498,46 @@ const decode_result = (fd: number, size: number): Buffer => {
 			failure,
 		);
 	}
+};
+
+// Lookup parses one complete document synchronously. It never populates
+// the larger paging cache or trusts a length from before open.
+export const EVIDENCE_MAX_BYTES = 1024 * 1024;
+export const read_result_document = (result_id: string) => {
+	const path = result_path(result_id);
+	const fd = openSync(path, 'r');
+	try {
+		const stats = fstatSync(fd);
+		if (!stats.isFile())
+			throw stored_result_error('Invalid stored result');
+		if (Date.now() > stats.mtimeMs + get_result_ttl_ms())
+			throw unavailable_result('expired');
+		const compressed = path.endsWith('.omr');
+		if (
+			stats.size >
+			EVIDENCE_MAX_BYTES + (compressed ? INDEX_BLOCK_BYTES : 0)
+		)
+			throw lookup_too_large;
+		const bytes = compressed
+			? decode_result(fd, stats.size, EVIDENCE_MAX_BYTES)
+			: read_bytes(fd, stats.size, 0);
+		return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+	} finally {
+		closeSync(fd);
+	}
+};
+
+export const document_failure = (error: unknown) => {
+	if (error === lookup_too_large) return 'too_large';
+	if (lookup_failure(error) !== 'failed') return 'not_found';
+	// A local I/O failure says nothing about the integrity of the result.
+	// decode_result preserves the original read error in its cause.
+	const cause =
+		error instanceof Error ? (error.cause ?? error) : error;
+	const code = (cause as NodeJS.ErrnoException | null)?.code;
+	return code && /^E[A-Z]+$/.test(code)
+		? 'storage_failure'
+		: 'corrupt';
 };
 
 const get_line_index = (
@@ -560,7 +639,7 @@ export const read_result_chunk = (
 	const path = result_path(result_id);
 	if (!existsSync(path)) {
 		forget_result(path);
-		throw result_error('Result not found or expired');
+		throw unavailable_result('missing');
 	}
 
 	const stats = statSync(path);
@@ -568,7 +647,7 @@ export const read_result_chunk = (
 	if (Date.now() > expires_at_ms) {
 		unlinkSync(path);
 		forget_result(path);
-		throw result_error('Result not found or expired');
+		throw unavailable_result('expired');
 	}
 
 	const fd = openSync(path, 'r');

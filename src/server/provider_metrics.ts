@@ -1,4 +1,5 @@
 import type { PublicErrorKind } from '../common/errors.js';
+import { reset_invocation_metrics } from '../common/invocation_metrics.js';
 import type { ProviderCategory } from './provider_health.js';
 
 /**
@@ -267,6 +268,7 @@ export const get_provider_metrics_snapshot = () => ({
 });
 
 export const reset_provider_metrics = () => {
+	reset_invocation_metrics();
 	providers.clear();
 	tools.clear();
 	job_marks.clear();

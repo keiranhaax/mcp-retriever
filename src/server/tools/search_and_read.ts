@@ -1,3 +1,5 @@
+import { observed_tool } from './observed_tool.js';
+import { note_quality } from '../../common/invocation_metrics.js';
 import {
 	eligible_failure,
 	fallback_fields,
@@ -16,8 +18,10 @@ import {
 	tool_success,
 	tool_error,
 	tool_success_bytes,
+	retained_success_bytes,
 } from '../../common/tool_output.js';
 import {
+	has_failed_target,
 	present_search_read,
 	search_read_data_schema,
 	type SearchReadResult,
@@ -40,7 +44,10 @@ import {
 import { ErrorType, ProviderError } from '../../common/types.js';
 import { is_valid_url } from '../../common/validation.js';
 import { run_provider_call } from './provider_call.js';
-import { defaulted_integer } from './tool_inputs.js';
+import {
+	defaulted_integer,
+	optional_boolean,
+} from './tool_inputs.js';
 import {
 	get_available_providers as search_providers,
 	get_search_provider,
@@ -70,7 +77,8 @@ export const register_search_and_read = (
 		(name) => name in default_modes,
 	);
 	if (!searches.length || !extracts.length) return;
-	server.tool(
+	observed_tool(
+		server,
 		{
 			name: 'search_and_read',
 			title: 'search_and_read',
@@ -88,6 +96,9 @@ export const register_search_and_read = (
 				search_provider: v.picklist(searches),
 				extract_provider: v.picklist(extracts),
 				...fallback_fields(extracts),
+				retain: optional_boolean(
+					'Save even an inline answer for result_read.',
+				),
 				max_sources: defaulted_integer(
 					1,
 					5,
@@ -125,6 +136,7 @@ export const register_search_and_read = (
 			search_provider,
 			extract_provider,
 			fallback_provider,
+			retain,
 			max_sources = 3,
 			search_limit = 5,
 			max_requests = 8,
@@ -439,13 +451,23 @@ export const register_search_and_read = (
 					},
 					{ http_budget: budget },
 				);
+				if (
+					!result.sources.some(
+						(source) =>
+							!has_failed_target(source) && source.content?.trim(),
+					)
+				)
+					note_quality('empty');
+				else if (!result.metadata.complete) note_quality('partial');
 				return tool_success(
 					present_search_read(
 						result,
 						query,
 						output_budget_bytes,
-						tool_success_bytes,
+						retain ? retained_success_bytes : tool_success_bytes,
+						retain,
 					),
+					retain,
 				);
 			} catch (error) {
 				return tool_error(error);

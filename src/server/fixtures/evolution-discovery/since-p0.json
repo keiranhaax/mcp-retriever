@@ -452,6 +452,10 @@
 							"type": "string",
 							"description": "Allow one paid Exa read after blank Tavily/Firecrawl text, a generic Tavily retrieval miss or Firecrawl throttling. No format or chunks. Age unknown."
 						},
+						"retain": {
+							"type": "boolean",
+							"description": "Save even an inline answer for result_read."
+						},
 						"max_sources": {
 							"type": "integer",
 							"minimum": 1,
@@ -509,6 +513,15 @@
 									"properties": {
 										"presentation": {
 											"const": "complete"
+										},
+										"result_id": {
+											"type": "string"
+										},
+										"total_lines": {
+											"type": "number"
+										},
+										"expires_at": {
+											"type": "string"
 										},
 										"sources": {
 											"type": "array",
@@ -1149,6 +1162,10 @@
 							"enum": ["exa"],
 							"type": "string",
 							"description": "Allow one paid Exa read after blank Tavily/Firecrawl text, a generic Tavily retrieval miss or Firecrawl throttling. No format or chunks. Age unknown."
+						},
+						"retain": {
+							"type": "boolean",
+							"description": "Save even an inline answer for result_read. Implies compact. Incompatible with legacy."
 						},
 						"provider": {
 							"enum": ["tavily", "exa", "firecrawl", "context"],
@@ -3878,6 +3895,10 @@
 							"type": "string",
 							"description": "Allow one paid Exa read after blank Tavily/Firecrawl text, a generic Tavily retrieval miss or Firecrawl throttling. No format or chunks. Age unknown."
 						},
+						"retain": {
+							"type": "boolean",
+							"description": "Save even an inline answer for result_read."
+						},
 						"max_sources": {
 							"type": "integer",
 							"minimum": 1,
@@ -3935,6 +3956,15 @@
 									"properties": {
 										"presentation": {
 											"const": "complete"
+										},
+										"result_id": {
+											"type": "string"
+										},
+										"total_lines": {
+											"type": "number"
+										},
+										"expires_at": {
+											"type": "string"
 										},
 										"sources": {
 											"type": "array",
@@ -4575,6 +4605,10 @@
 							"enum": ["exa"],
 							"type": "string",
 							"description": "Allow one paid Exa read after blank Tavily/Firecrawl text, a generic Tavily retrieval miss or Firecrawl throttling. No format or chunks. Age unknown."
+						},
+						"retain": {
+							"type": "boolean",
+							"description": "Save even an inline answer for result_read. Implies compact. Incompatible with legacy."
 						},
 						"provider": {
 							"enum": ["tavily", "exa", "firecrawl", "context"],
@@ -6869,6 +6903,10 @@
 							"enum": ["tavily"],
 							"type": "string"
 						},
+						"retain": {
+							"type": "boolean",
+							"description": "Save even an inline answer for result_read."
+						},
 						"max_sources": {
 							"type": "integer",
 							"minimum": 1,
@@ -6926,6 +6964,15 @@
 									"properties": {
 										"presentation": {
 											"const": "complete"
+										},
+										"result_id": {
+											"type": "string"
+										},
+										"total_lines": {
+											"type": "number"
+										},
+										"expires_at": {
+											"type": "string"
 										},
 										"sources": {
 											"type": "array",
@@ -7561,6 +7608,10 @@
 							"minimum": 2048,
 							"maximum": 80000,
 							"description": "Serialized MCP bytes. Implies compact if mode omitted. Explicit legacy rejects a budget."
+						},
+						"retain": {
+							"type": "boolean",
+							"description": "Save even an inline answer for result_read. Implies compact. Incompatible with legacy."
 						},
 						"provider": {
 							"enum": ["tavily"],

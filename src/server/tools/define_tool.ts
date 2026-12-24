@@ -1,3 +1,5 @@
+import { observed_tool } from './observed_tool.js';
+import { note_quality } from '../../common/invocation_metrics.js';
 import { get_request_signal } from '../../common/request_context.js';
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
@@ -17,6 +19,7 @@ import {
 	output_schema,
 	tool_success,
 	tool_success_bytes,
+	retained_success_bytes,
 	tool_error,
 } from '../../common/tool_output.js';
 import {
@@ -76,6 +79,7 @@ export interface PresentedOutcome {
 }
 
 interface PresentationInput {
+	retain?: boolean;
 	response_mode?: 'legacy' | 'compact' | 'full';
 	output_budget_bytes?: number;
 }
@@ -121,7 +125,8 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 		context: { started: number },
 	) => Promise<PresentedOutcome>,
 ) => {
-	server.tool(
+	observed_tool(
+		server,
 		{
 			name: contract.name,
 			title: contract.name,
@@ -143,6 +148,7 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 				if (contract.prepare)
 					input = contract.prepare(input) as typeof input;
 				validate_presentation({
+					retain: input.retain,
 					response_mode: input.response_mode,
 					output_budget_bytes: input.output_budget_bytes,
 				});
@@ -195,11 +201,15 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 						operation: outcome.operation,
 						query: outcome.query,
 						urls: outcome.urls,
+						retain: input.retain,
 						response_mode: input.response_mode,
 						output_budget_bytes: input.output_budget_bytes,
-						measure_bytes: tool_success_bytes,
+						measure_bytes: input.retain
+							? retained_success_bytes
+							: tool_success_bytes,
 						elapsed_ms: call.elapsed_ms,
 					}),
+					input.retain,
 				);
 			} catch (error) {
 				return tool_error(error);
@@ -217,7 +227,8 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 	contract: ToolContract<TSchema>,
 	run: (input: v.InferOutput<TSchema>) => Promise<unknown>,
 ) => {
-	server.tool(
+	observed_tool(
+		server,
 		{
 			name: contract.name,
 			title: contract.name,
@@ -247,6 +258,9 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 				);
 				try {
 					incomplete = provider_partial(result);
+					if (Array.isArray(result) && !result.length)
+						note_quality('empty');
+					else if (incomplete) note_quality('partial');
 					safe_result = handle_large_result(result, contract.name);
 				} catch (failure) {
 					// The result store is local; its failure is not the

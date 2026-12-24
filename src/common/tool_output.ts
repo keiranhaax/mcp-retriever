@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { get_proxy_result_bytes } from './request_context.js';
 import type { PublicErrorMetadata } from './errors.js';
 import {
 	create_error_response,
@@ -75,7 +76,7 @@ export const retained_schema = v.looseObject({
 	read_hint: v.string(),
 	metadata: v.optional(metadata_schema),
 });
-const presentation_result_schema = v.looseObject({
+export const presentation_result_schema = v.looseObject({
 	response_mode: v.picklist(['compact', 'full']),
 	metadata: v.looseObject({
 		provider: v.string(),
@@ -146,15 +147,26 @@ export const output_schema: v.GenericSchema<{
 	]),
 );
 
-export const tool_success = <T>(value: T) => ({
+export const tool_success = <T>(value: T, compact_text = false) => ({
 	content: [
-		{ type: 'text' as const, text: JSON.stringify(value, null, 2) },
+		{
+			type: 'text' as const,
+			text: JSON.stringify(value, null, compact_text ? 0 : 2),
+		},
 	],
 	structuredContent: { ok: true as const, data: value },
 });
 
 export const tool_success_bytes = (value: unknown): number =>
 	Buffer.byteLength(JSON.stringify(tool_success(value)), 'utf8');
+
+// The pre-receipt measurement classifies what would have fit without
+// retention. Only the new explicit receipts use compact JSON on the wire.
+export const retained_success_bytes = (value: unknown): number =>
+	value && typeof value === 'object' && 'result_id' in value
+		? Buffer.byteLength(JSON.stringify(tool_success(value, true))) +
+			get_proxy_result_bytes()
+		: tool_success_bytes(value);
 
 export const tool_error = (error: unknown) => ({
 	content: [

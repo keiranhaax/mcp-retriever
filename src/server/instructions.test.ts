@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { tool_groups } from './capability_groups.js';
 import {
+	daily_guide,
 	daily_instructions,
 	server_instructions,
 } from './instructions.js';
@@ -38,5 +39,20 @@ describe('server instructions', () => {
 		expect(server_instructions).toContain(
 			'skill://retriever-research/SKILL.md',
 		);
+	});
+
+	it('explains how to recognize a local quote check in the pilot guide', () => {
+		for (const instructions of [
+			daily_instructions,
+			server_instructions,
+		]) {
+			expect(instructions).toContain('retain');
+			expect(instructions).toContain('result_read');
+		}
+		expect(daily_guide).toContain(
+			'operation=verify and verified=true',
+		);
+		expect(daily_guide).toContain('next_start');
+		expect(daily_guide).toContain('next_byte_offset');
 	});
 });

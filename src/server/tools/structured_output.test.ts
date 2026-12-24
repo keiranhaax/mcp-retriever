@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { build_info } from '../../build_info.js';
 import { config } from '../../config/env.js';
 import { create_server } from '../create_server.js';
 
@@ -149,6 +150,101 @@ it.each(['web_search', 'web_extract'])(
 		expect(fetch_mock).not.toHaveBeenCalled();
 	},
 );
+
+const modern_measure = async (expected_name: string) => {
+	const init = (await server.receive({
+		jsonrpc: '2.0',
+		id: ++sequence,
+		method: 'initialize',
+		params: {
+			protocolVersion: '2025-11-25',
+			capabilities: {},
+			clientInfo: { name: 'fixture', version: '1' },
+		},
+	})) as any;
+	const serverInfo = init.result.serverInfo;
+	expect(serverInfo.name).toBe(expected_name);
+	return (result: object) =>
+		Buffer.byteLength(
+			JSON.stringify({
+				...result,
+				resultType: 'complete',
+				_meta: { 'io.modelcontextprotocol/serverInfo': serverInfo },
+			}),
+		);
+};
+
+it.each(['web_read', 'search_and_read'])(
+	'fits explicit %s retention including the modern proxy fields',
+	async (name) => {
+		const measure = await modern_measure('structured-fixture');
+		respond('x'.repeat(60000));
+		for (const budget of [2048, 6000, 12000, 16000, 20000, 80000]) {
+			const input =
+				name === 'web_read'
+					? { provider: 'tavily', url }
+					: {
+							query: 'missing',
+							search_provider: 'tavily',
+							extract_provider: 'tavily',
+						};
+			const result = await call(name, {
+				...input,
+				retain: true,
+				output_budget_bytes: budget,
+			});
+			expect(result.structuredContent.ok).toBe(true);
+			const data = JSON.parse(result.content[0].text);
+			expect(result.structuredContent.data).toEqual(data);
+			expect(data.result_id).toEqual(expect.any(String));
+			expect(measure(result)).toBeLessThanOrEqual(budget);
+			if (budget === 12000)
+				expect(
+					data.sources[0].passages[0].text.length,
+				).toBeGreaterThan(4096);
+		}
+	},
+);
+
+it('fits a retained cooldown recovery at 2048 bytes with the actual server identity', async () => {
+	config.processing.firecrawl_scrape.api_key =
+		'structured-fixture-key';
+	config.processing.exa_contents.api_key = 'structured-fixture-key';
+	const { name, version } = build_info;
+	server = create_server({ name, version });
+	const measure = await modern_measure(name);
+	const requestId = 'a'.repeat(128);
+	fetch_mock.mockImplementation(async (target) =>
+		String(target).endsWith('/contents')
+			? Response.json({
+					results: [{ url, text: 'evidence '.repeat(4000) }],
+					requestId,
+					costDollars: { total: 0.001 },
+				})
+			: Response.json(
+					{},
+					{ status: 429, headers: { 'retry-after': '60' } },
+				),
+	);
+	const input = { url, provider: 'firecrawl' };
+	expect((await call('web_read', input)).isError).toBe(true);
+	const result = await call('web_read', {
+		...input,
+		fallback_provider: 'exa',
+		response_mode: 'full',
+		output_budget_bytes: 2048,
+		retain: true,
+	});
+	expect(measure(result)).toBeLessThanOrEqual(2048);
+	const data = result.structuredContent.data;
+	expect(data.metadata.recovery.primary_error.kind).toBe(
+		'provider_cooldown',
+	);
+	expect(
+		JSON.parse(await reconstruct(data.result_id)).metadata.request_id,
+	).toBe(requestId);
+	expect(fetch_mock).toHaveBeenCalledTimes(2);
+});
 
 it('keeps helper serialization exact and arbitrary errors bounded', async () => {
 	const {

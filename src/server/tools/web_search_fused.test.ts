@@ -18,6 +18,7 @@ import {
 	reset_provider_health,
 } from '../provider_health.js';
 import { get_provider_metrics_snapshot } from '../provider_metrics.js';
+import { get_invocation_snapshot } from '../../common/invocation_metrics.js';
 import {
 	get_spend_snapshot,
 	reset_spend_ledger,
@@ -229,6 +230,14 @@ it('queries the listed providers in parallel and merges them with RRF', async ()
 		bodies.map((body) => body.max_results ?? body.numResults),
 	).toEqual([10, 10]);
 	const metrics = get_provider_metrics_snapshot();
+	expect(
+		get_invocation_snapshot().tools.web_search_fused,
+	).toMatchObject({
+		calls: 1,
+		operations: 2,
+		http_attempts: 2,
+		ok: 1,
+	});
 	expect(metrics.tools.web_search_fused).toMatchObject({
 		calls: 2,
 		ok: 2,

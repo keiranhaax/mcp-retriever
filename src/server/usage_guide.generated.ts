@@ -61,7 +61,7 @@ tool's input schema is the authority on its providers and options.
 - \`context_classify\`: industry classification for a company.
 - \`context_transaction_identify\`: the company behind a bank or card
   descriptor.
-- \`result_read\`: page a stored result by its \`result_id\`.
+- \`result_read\` pages, searches or checks a quote in a saved result.
 
 For \`web_search\` with Exa, try
 \`contents={"highlights":{"maxCharacters":600}}\` without text to get
@@ -81,7 +81,34 @@ Tavily search try \`search_depth=fast\`.
    primary source. Not every provider cites its sources.
 5. Say which findings are cited, inferred or uncertain.
 
-## Large results
+## Follow-ups and large results
+
+If the listed schema offers \`retain\`, set it to true on \`web_read\` or
+\`search_and_read\` when you expect a follow-up. This saves even small
+answers. On \`web_read\` it selects compact mode unless you request
+full. Keep the returned \`result_id\`.
+
+For a saved workflow or compact/full read, use \`result_read\` locally.
+Pass the same ID each time.
+
+1. Set \`operation=sources\` and choose a \`source_id\`. A selected
+   passage's \`id\` also works.
+2. Set \`operation=find\` with that \`source_id\` and a case-sensitive
+   literal in \`find\`. \`match_count\` counts this page. Zero matches
+   applies only to this source from \`start\` onward. Check other
+   sources before claiming absence. For more sources or matches pass
+   \`next_start\` as \`start\` with the same inputs.
+3. Set \`operation=verify\` with \`source_id\`, \`start\`, \`end\` and
+   \`quote\`. For \`timeout\` at the start of a source, use 0 and 7. Trust
+   a match only when the response has \`operation=verify\` and
+   \`verified=true\`. Changing the case gives \`verified=false\`. Offsets
+   count UTF-16 units from zero and exclude the end. A match
+   establishes the saved wording only. Check \`text_kind\` and context
+   before citing it. Summaries and joined excerpts can also match.
+
+If lookup reports \`too_large\` or \`unsupported_layout\`, use the
+original paging controls alone. If a handle is gone, a fresh read may
+cost credits. Check the task budget first.
 
 - Output over the inline limit is stored and returned with a
   \`result_id\`. Page it with \`result_read\`: pass \`next_offset\` as

@@ -297,6 +297,68 @@ describe('P0 configured discovery contract', () => {
 		const tools = await discover();
 		expect(tools.map(({ name }) => name)).toEqual(['result_read']);
 		await expect_p0_compatibility(tools, 'no-providers');
+		const { result_id } = store_result(
+			JSON.stringify({
+				presentation: 'complete',
+				sources: [
+					{
+						id: '/sources/0',
+						status: 'ok',
+						content: 'timeout details',
+						search_provider: 'brave',
+						extract_provider: 'tavily',
+					},
+				],
+				metadata: {
+					search_provider: 'brave',
+					extract_provider: 'tavily',
+					http_requests: 2,
+					complete: true,
+				},
+			}),
+		);
+		const response: any = await make_server().receive({
+			jsonrpc: '2.0',
+			id: 3,
+			method: 'tools/call',
+			params: {
+				name: 'result_read',
+				arguments: {
+					result_id,
+					operation: 'verify',
+					source_id: '/sources/0',
+					start: 0,
+					end: 7,
+					quote: 'timeout',
+				},
+			},
+		});
+		expect(JSON.parse(response.result.content[0].text)).toMatchObject(
+			{ operation: 'verify', verified: true },
+		);
+		expect(fetch_mock).not.toHaveBeenCalled();
+	});
+
+	it('offers explicit retention on exactly two tools and local operations on result_read', async () => {
+		const tools = await discover();
+		expect(
+			tools
+				.filter((tool) =>
+					Object.hasOwn(
+						tool.inputSchema.properties as object,
+						'retain',
+					),
+				)
+				.map((tool) => tool.name)
+				.sort(),
+		).toEqual(['search_and_read', 'web_read']);
+		const local = tools.find(
+			(tool) => tool.name === 'result_read',
+		)!.inputSchema;
+		expect(local.required).toEqual(['result_id']);
+		expect(local.properties).toMatchObject({
+			operation: { enum: ['sources', 'find', 'verify'] },
+		});
 	});
 
 	it('removes only github_search when the GitHub key is missing', async () => {
@@ -353,6 +415,7 @@ describe('P0 configured discovery contract', () => {
 				'max_sources',
 				'output_budget_bytes',
 				'query',
+				'retain',
 				'search_limit',
 				'search_provider',
 				'timeout_ms',

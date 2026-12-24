@@ -7,12 +7,16 @@ const request_context = new AsyncLocalStorage<{
 	signal: AbortSignal | undefined;
 	response_budget: { bytes: number };
 	http_budget?: { limit: number; used: number };
+	proxy_result_bytes: number;
 }>();
 
 export const run_with_request_context = <T>(
 	signal: AbortSignal | undefined,
 	fn: () => T,
-	options: { http_budget?: { limit: number; used: number } } = {},
+	options: {
+		http_budget?: { limit: number; used: number };
+		proxy_result_bytes?: number;
+	} = {},
 ): T =>
 	request_context.run(
 		{
@@ -22,9 +26,16 @@ export const run_with_request_context = <T>(
 			http_budget:
 				request_context.getStore()?.http_budget ??
 				options.http_budget,
+			proxy_result_bytes:
+				request_context.getStore()?.proxy_result_bytes ??
+				options.proxy_result_bytes ??
+				0,
 		},
 		fn,
 	);
+
+export const get_proxy_result_bytes = () =>
+	request_context.getStore()?.proxy_result_bytes ?? 0;
 
 // Count immediately before fetch, including adapter retries. Existing
 // callers have no attempt budget and retain their original behavior.

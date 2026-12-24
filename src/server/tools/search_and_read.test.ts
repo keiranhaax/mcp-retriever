@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { config } from '../../config/env.js';
+import { reset_http_cache } from '../../common/http_cache.js';
 import { create_server } from '../create_server.js';
 import {
 	get_provider_health_snapshot,
@@ -193,6 +194,140 @@ it.each(['exa', 'firecrawl'] as const)(
 		});
 		expect(result.sources[0].content).toContain('read evidence');
 		expect(result.metadata.http_requests).toBe(2);
+	},
+);
+
+const status = async () => {
+	const response = (await server.receive({
+		jsonrpc: '2.0',
+		id: ++sequence,
+		method: 'resources/read',
+		params: { uri: 'retriever://providers/status' },
+	})) as any;
+	return JSON.parse(response.result.contents[0].text);
+};
+
+it('counts validated handlers separately from provider operations, HTTP attempts and local calls', async () => {
+	respond();
+	await call('search_and_read', { ...args, max_sources: 0 });
+	const response = await call('search_and_read', {
+		...args,
+		output_budget_bytes: 2048,
+	});
+	const result_id = parsed(response).result_id;
+	expect(result_id).toEqual(expect.any(String));
+	for (let n = 0; n < 2; n++)
+		await call('result_read', { result_id });
+	await call('result_read', { result_id: 'bad-id' });
+	await call('result_read', {
+		result_id: '11111111-1111-4111-8111-111111111111',
+	});
+	const snapshot = await status();
+	expect(snapshot.metrics.tools.search_and_read.calls).toBe(3);
+	expect(snapshot.invocations).toMatchObject({
+		version: 1,
+		tools: {
+			search_and_read: {
+				calls: 1,
+				ok: 1,
+				operations: 3,
+				http_attempts: 3,
+			},
+			result_read: {
+				calls: 3,
+				ok: 2,
+				failed: 1,
+				operations: 0,
+				http_attempts: 0,
+			},
+		},
+		evidence: { issued: 1, first_redemptions: 1, repeat_reads: 1 },
+	});
+	expect(fetch_mock).toHaveBeenCalledTimes(3);
+	const serialized = JSON.stringify(snapshot.invocations);
+	for (const needle of [
+		first,
+		result_id,
+		args.query,
+		'workflow-fixture-key',
+	])
+		expect(serialized).not.toContain(needle);
+});
+
+it.each(['retry', 'cache'])(
+	'counts actual dispatches on a %s without changing operations',
+	async (scenario) => {
+		respond();
+		try {
+			if (scenario === 'retry') {
+				fetch_mock.mockResolvedValueOnce(
+					Response.json({}, { status: 503 }),
+				);
+			} else {
+				vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '100000');
+				await call('web_read', { url: first, provider: 'tavily' });
+				fetch_mock.mockClear();
+			}
+			const document = parsed(await call('search_and_read'));
+			const attempts = scenario === 'retry' ? 4 : 2;
+			expect(document.metadata.complete).toBe(true);
+			expect(document.metadata.http_requests).toBe(attempts);
+			expect(fetch_mock).toHaveBeenCalledTimes(attempts);
+			expect(
+				(await status()).invocations.tools.search_and_read,
+			).toMatchObject({
+				calls: 1,
+				ok: 1,
+				operations: 3,
+				http_attempts: attempts,
+			});
+		} finally {
+			reset_http_cache();
+		}
+	},
+);
+
+it('counts a partial workflow separately from returning no readable sources', async () => {
+	respond();
+	await call('search_and_read', { ...args, max_requests: 2 });
+	respond([]);
+	await call('search_and_read');
+	expect(
+		(await status()).invocations.tools.search_and_read,
+	).toMatchObject({
+		calls: 2,
+		partial: 1,
+		empty: 1,
+		failed: 0,
+	});
+});
+
+it.each([false, true])(
+	'retains an inline workflow only on request (retain %s)',
+	async (retain) => {
+		respond();
+		const response = await call('search_and_read', {
+			...args,
+			retain,
+		});
+		const data = parsed(response);
+		expect(data.presentation).toBe('complete');
+		expect(response.result.structuredContent.data).toEqual(data);
+		expect(readdirSync(directory)).toHaveLength(retain ? 1 : 0);
+		if (retain) {
+			expect(data.result_id).toEqual(expect.any(String));
+			const chunk = parsed(
+				await call('result_read', { result_id: data.result_id }),
+			);
+			const canonical = JSON.parse(chunk.content);
+			expect(canonical).toEqual({
+				presentation: 'complete',
+				sources: data.sources,
+				metadata: data.metadata,
+			});
+			expect(chunk.total_lines).toBe(data.total_lines);
+		} else expect(data).not.toHaveProperty('result_id');
+		expect(fetch_mock).toHaveBeenCalledTimes(3);
 	},
 );
 
@@ -641,6 +776,9 @@ it('retains partial provider evidence while marking that source incomplete', asy
 		error: { kind: 'upstream_failure' },
 	});
 	expect(result.metadata.complete).toBe(false);
+	expect(
+		(await status()).invocations.tools.search_and_read,
+	).toMatchObject({ partial: 1, empty: 0 });
 });
 
 it('returns completed evidence on deadline and does not start further reads', async () => {

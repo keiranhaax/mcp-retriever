@@ -1,3 +1,4 @@
+import { observed_tool } from './observed_tool.js';
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
@@ -47,7 +48,8 @@ export const register_firecrawl_agent = (
 	if (!provider) return;
 	const ceiling = firecrawl_agent_credit_ceiling();
 
-	server.tool(
+	observed_tool(
+		server,
 		{
 			name: 'firecrawl_agent',
 			title: 'firecrawl_agent',

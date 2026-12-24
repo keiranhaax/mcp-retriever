@@ -27,6 +27,13 @@ provider. On 2026-11-15 `capture.mjs --update` recaptured all layers
 from a fresh build of `531dddd` plus the WS5 audit fixes; the P0 files
 and phase additions came out unchanged and `since-p0.json` was added.
 
+On 2026-12-24 the isolated evidence build based on `e883608`
+recaptured the four P0 profiles with the optional local operations and
+description changes on `result_read`. The `since-p0.json` layer adds
+optional `retain` on `web_read` and `search_and_read` plus the three
+optional inline receipt fields on the complete workflow variant. The
+required fields and tool sets are unchanged.
+
 ## Checking a build
 
 Run from an approved isolated worktree after `vp pack`:
