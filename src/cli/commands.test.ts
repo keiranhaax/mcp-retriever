@@ -61,7 +61,7 @@ const cli = (options: Options = {}) => {
 	// Wide enough that messages with temporary paths stay on one row.
 	const terminal = fake_terminal({
 		tty: options.tty ?? false,
-		columns: 200,
+		columns: 2000,
 	});
 	const printed: string[] = [];
 	const fetcher = vi.fn<typeof fetch>(
@@ -609,7 +609,6 @@ describe('setup', () => {
 				KEY.enter,
 			);
 			expect(await run('setup')).toBe(0);
-			// The terminal wraps this line before the second path.
 			expect(terminal.text()).toContain(
 				`Cursor: the entry sets RETRIEVER_CREDENTIALS_FILE inline, so this client reads ${other}, not`,
 			);
@@ -949,7 +948,6 @@ describe('when the server ignores the credentials file', () => {
 			);
 			expect(await run('keys')).toBe(0);
 			const text = terminal.text();
-			// The terminal wraps this line before the quoted path.
 			expect(text).toContain(
 				`! The server ignores ${path}: readable by other users. Run: chmod 600`,
 			);
