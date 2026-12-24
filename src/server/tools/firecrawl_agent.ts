@@ -34,6 +34,7 @@ export const initialize_firecrawl_agent = (): boolean => {
 		provider = new FirecrawlAgentProvider();
 		return true;
 	}
+	provider = null;
 	return false;
 };
 

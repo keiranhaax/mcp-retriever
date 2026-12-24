@@ -427,20 +427,11 @@ describe('P0 configured discovery contract', () => {
 		}
 	});
 
-	it('records stale singleton registration after in-process key removal', async () => {
+	it('drops singleton registrations after in-process key removal', async () => {
 		await discover();
 		configure(() => false);
 		const tools = await discover();
-		// Baseline gap, not desired hot-reload behavior. These initializers
-		// do not clear their existing provider when configuration disappears.
-		expect(tools.map(({ name }) => name).sort()).toEqual([
-			'brave_llm_context',
-			'brave_media_search',
-			'brave_news_search',
-			'firecrawl_agent',
-			'github_search',
-			'result_read',
-		]);
+		expect(tools.map(({ name }) => name)).toEqual(['result_read']);
 	});
 });
 
