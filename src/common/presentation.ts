@@ -2,7 +2,7 @@ import * as v from 'valibot';
 import { canonical_result, handle_large_result } from './results.js';
 import { store_result } from './result_store.js';
 import { failed_target_status } from './firecrawl_utils.js';
-import { prepare_passages } from './passages.js';
+import { fit_passages, prepare_passages } from './passages.js';
 import {
 	get_response_metadata,
 	provider_partial,
@@ -349,24 +349,28 @@ export const present_result = (
 			Math.max(1, Math.floor(budget / 512)),
 		);
 		while (count > 0) {
-			let allowance = Math.min(4000, Math.floor(budget / count));
-			for (;;) {
-				compact.sources = sources
-					.slice(0, count)
-					.map(({ text: _text, ...source }, index) => {
-						const selected = select(index, allowance);
-						return {
-							...source,
-							selection_method: selected.method,
-							passages: selected.passages,
-							omitted: selected.omitted,
-						};
-					});
-				compact.omitted_sources = sources.length - count;
-				if (measure_bytes(compact) <= budget) return compact;
-				if (allowance <= 64) break;
-				allowance = Math.floor(allowance / 2);
-			}
+			const selected = fit_passages(
+				Math.floor(budget / count),
+				4000,
+				32,
+				(allowance) => ({
+					...compact,
+					omitted_sources: sources.length - count,
+					sources: sources
+						.slice(0, count)
+						.map(({ text: _text, ...source }, index) => {
+							const selected = select(index, allowance);
+							return {
+								...source,
+								selection_method: selected.method,
+								passages: selected.passages,
+								omitted: selected.omitted,
+							};
+						}),
+				}),
+				(value) => measure_bytes(value) <= budget,
+			);
+			if (selected) return selected;
 			count = Math.floor(count / 2);
 		}
 		compact.sources = [];

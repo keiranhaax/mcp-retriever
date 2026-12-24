@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { prepare_passages } from './passages.js';
+import { fit_passages, prepare_passages } from './passages.js';
 import { store_result } from './result_store.js';
 import { retention_error } from './errors.js';
 import { ErrorType, ProviderError } from './types.js';
@@ -148,15 +148,11 @@ export const present_search_read = (
 			? null
 			: prepare_passages(source.content ?? '', query),
 	);
-	for (
-		let allowance = Math.min(
-			2000,
-			Math.floor(budget / Math.max(1, result.sources.length)),
-		);
-		allowance >= 64;
-		allowance = Math.floor(allowance / 2)
-	) {
-		const selected = {
+	const selected = fit_passages(
+		Math.floor(budget / Math.max(1, result.sources.length)),
+		2000,
+		64,
+		(allowance) => ({
 			...retained,
 			presentation: 'selected',
 			offset_unit: 'utf16_code_units_in_canonical_source',
@@ -179,9 +175,10 @@ export const present_search_read = (
 					omitted: passages.omitted,
 				};
 			}),
-		};
-		if (measure(selected) <= budget) return selected;
-	}
+		}),
+		(value) => measure(value) <= budget,
+	);
+	if (selected) return selected;
 	if (measure(retained) <= budget) return retained;
 	throw new ProviderError(
 		ErrorType.INVALID_INPUT,

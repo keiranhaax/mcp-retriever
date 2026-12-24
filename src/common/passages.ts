@@ -367,3 +367,52 @@ export function prepare_passages(
 		};
 	};
 }
+
+// Keep the first fitting geometric step as a floor. Atomic spans can
+// make larger allowances yield less text, even when the envelope fits.
+export function fit_passages<
+	T extends { sources: { passages: Passage[] }[] },
+>(
+	upper: number,
+	initial: number,
+	minimum: number,
+	render: (allowance: number) => T,
+	fits: (value: T) => boolean,
+): T | undefined {
+	let high = upper + 1;
+	let low = Math.min(initial, upper);
+	let best: T | undefined;
+	while (low >= minimum) {
+		const candidate = render(low);
+		if (fits(candidate)) {
+			best = candidate;
+			break;
+		}
+		high = low;
+		low = Math.floor(low / 2);
+	}
+	if (!best) return;
+	const lengths = (value: T) =>
+		value.sources.map((source) =>
+			source.passages.reduce((sum, p) => sum + p.text.length, 0),
+		);
+	const floor = lengths(best);
+	let total = floor.reduce((sum, n) => sum + n, 0);
+	// Bound extra selections and serializations even for the largest budget.
+	for (let step = 0; step < 7 && high - low > 1; step++) {
+		const mid = Math.floor((low + high) / 2);
+		const candidate = render(mid);
+		if (!fits(candidate)) {
+			high = mid;
+			continue;
+		}
+		low = mid;
+		const sizes = lengths(candidate);
+		const size = sizes.reduce((sum, n) => sum + n, 0);
+		if (size > total && sizes.every((n, i) => n >= floor[i])) {
+			best = candidate;
+			total = size;
+		}
+	}
+	return best;
+}

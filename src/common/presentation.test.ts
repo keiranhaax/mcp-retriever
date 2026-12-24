@@ -1,3 +1,4 @@
+import { present_search_read } from './search_read_result.js';
 import {
 	mkdtempSync,
 	readdirSync,
@@ -456,6 +457,68 @@ it.each([
 			vi.mocked(prepare_passages).mockImplementation(
 				actual.prepare_passages,
 			);
+		}
+	},
+);
+
+it.each([6000, 12000, 16000, 20000])(
+	'uses spare envelope space at %i bytes without losing a source',
+	(budget) => {
+		const content = 'x'.repeat(22000);
+		for (const count of [1, 3]) {
+			const sources = Array.from({ length: count }, (_, index) => ({
+				id: '/sources/' + index,
+				url: 'https://example.test/' + index,
+				content,
+				status: 'ok' as const,
+				search_provider: 'brave',
+				extract_provider: 'tavily',
+			}));
+			const read = present_result(
+				{
+					...fixture(content),
+					raw_contents: sources.map(({ url, content }) => ({
+						url,
+						content,
+					})),
+					content: sources.map((s) => s.content).join('\n\n'),
+				},
+				{
+					...options,
+					output_budget_bytes: budget,
+					measure_bytes: tool_success_bytes,
+				},
+			);
+			const combined = present_search_read(
+				{
+					presentation: 'complete',
+					sources,
+					metadata: {
+						search_provider: 'brave',
+						extract_provider: 'tavily',
+						http_requests: count + 1,
+						complete: true,
+					},
+				},
+				'missing',
+				budget,
+				tool_success_bytes,
+			);
+			for (const response of [read, combined] as any[]) {
+				expect(tool_success_bytes(response)).toBeLessThanOrEqual(
+					budget,
+				);
+				expect(response.sources).toHaveLength(count);
+				for (const source of response.sources) {
+					const passage = source.passages[0];
+					expect(passage.text).toBe(
+						content.slice(passage.start, passage.end),
+					);
+					expect(passage.text.length).toBeGreaterThan(
+						(budget - 3400) / 2 / count,
+					);
+				}
+			}
 		}
 	},
 );
