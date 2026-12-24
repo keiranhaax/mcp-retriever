@@ -351,7 +351,7 @@ export const http_json = async <T = any>(
 				);
 			if (context_mode && body?.error_code === 'NOT_FOUND')
 				throw new ProviderError(
-					ErrorType.PROVIDER_ERROR,
+					ErrorType.API_ERROR,
 					'Page not found. Try another URL.',
 					provider,
 					{

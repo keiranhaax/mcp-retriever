@@ -463,6 +463,8 @@ describe('ContextHighlightsProvider highlights', () => {
 
 	it.each([
 		[400, { error: 'bad url' }],
+		[400, { error_code: 'NOT_FOUND' }],
+		[404, { error_code: 'NOT_FOUND' }],
 		[403, { message: 'Target site blocks scraping' }],
 		[404, { message: 'Page not found' }],
 		[422, { message: 'Unsupported content type' }],
