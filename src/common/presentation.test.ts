@@ -464,59 +464,81 @@ it.each([
 it.each([6000, 12000, 16000, 20000])(
 	'uses spare envelope space at %i bytes without losing a source',
 	(budget) => {
-		const content = 'x'.repeat(22000);
-		for (const count of [1, 3]) {
-			const sources = Array.from({ length: count }, (_, index) => ({
-				id: '/sources/' + index,
-				url: 'https://example.test/' + index,
-				content,
-				status: 'ok' as const,
-				search_provider: 'brave',
-				extract_provider: 'tavily',
-			}));
-			const read = present_result(
-				{
-					...fixture(content),
-					raw_contents: sources.map(({ url, content }) => ({
-						url,
-						content,
-					})),
-					content: sources.map((s) => s.content).join('\n\n'),
-				},
-				{
-					...options,
-					output_budget_bytes: budget,
-					measure_bytes: tool_success_bytes,
-				},
-			);
-			const combined = present_search_read(
-				{
-					presentation: 'complete',
-					sources,
-					metadata: {
-						search_provider: 'brave',
-						extract_provider: 'tavily',
-						http_requests: count + 1,
-						complete: true,
+		// Floors measured on bab0304 with the Markdown fixture below,
+		// in budget order and per source for a one- or three-page reply.
+		const index = [6000, 12000, 16000, 20000].indexOf(budget);
+		const markdown = (
+			'## Report\n\n' +
+			'Useful evidence. '.repeat(22) +
+			'\n\n~~~js\nconst value = 42;\n~~~\n\n'
+		).repeat(80);
+		for (const content of ['x'.repeat(22000), markdown]) {
+			for (const count of [1, 3]) {
+				const sources = Array.from({ length: count }, (_, index) => ({
+					id: '/sources/' + index,
+					url: 'https://example.test/' + index,
+					content,
+					status: 'ok' as const,
+					search_provider: 'brave',
+					extract_provider: 'tavily',
+				}));
+				const read = present_result(
+					{
+						...fixture(content),
+						raw_contents: sources.map(({ url, content }) => ({
+							url,
+							content,
+						})),
+						content: sources.map((s) => s.content).join('\n\n'),
 					},
-				},
-				'missing',
-				budget,
-				tool_success_bytes,
-			);
-			for (const response of [read, combined] as any[]) {
-				expect(tool_success_bytes(response)).toBeLessThanOrEqual(
-					budget,
+					{
+						...options,
+						output_budget_bytes: budget,
+						measure_bytes: tool_success_bytes,
+					},
 				);
-				expect(response.sources).toHaveLength(count);
-				for (const source of response.sources) {
-					const passage = source.passages[0];
-					expect(passage.text).toBe(
-						content.slice(passage.start, passage.end),
+				const combined = present_search_read(
+					{
+						presentation: 'complete',
+						sources,
+						metadata: {
+							search_provider: 'brave',
+							extract_provider: 'tavily',
+							http_requests: count + 1,
+							complete: true,
+						},
+					},
+					'missing',
+					budget,
+					tool_success_bytes,
+				);
+				for (const response of [read, combined] as any[]) {
+					expect(tool_success_bytes(response)).toBeLessThanOrEqual(
+						budget,
 					);
-					expect(passage.text.length).toBeGreaterThan(
-						(budget - 3400) / 2 / count,
-					);
+					expect(response.sources).toHaveLength(count);
+					for (const source of response.sources) {
+						const passage = source.passages[0];
+						expect(passage.text).toBe(
+							content.slice(passage.start, passage.end),
+						);
+						if (content === markdown) {
+							const floors =
+								response === read
+									? count === 1
+										? [1000, 4000, 4000, 4000]
+										: [250, 1000, 2000, 2000]
+									: count === 1
+										? [2000, 2000, 2000, 2000]
+										: [500, 1000, 2000, 2000];
+							expect(passage.text.length).toBeGreaterThanOrEqual(
+								floors[index],
+							);
+						} else
+							expect(passage.text.length).toBeGreaterThan(
+								(budget - 3400) / 2 / count,
+							);
+					}
 				}
 			}
 		}
