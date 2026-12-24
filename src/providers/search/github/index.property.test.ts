@@ -9,34 +9,6 @@ import {
 } from 'vitest';
 import { config } from '../../../config/env.js';
 
-// Plain functions, not vi.fn(): see firecrawl_utils.property.test.ts.
-const octokit = vi.hoisted(() => ({
-	impl: (async () => ({
-		data: { items: [] },
-	})) as () => Promise<unknown>,
-	calls: 0,
-}));
-vi.mock('octokit', () => ({
-	Octokit: class {
-		rest = {
-			search: {
-				code: () => {
-					octokit.calls++;
-					return octokit.impl();
-				},
-				repos: () => {
-					octokit.calls++;
-					return octokit.impl();
-				},
-				users: () => {
-					octokit.calls++;
-					return octokit.impl();
-				},
-			},
-		};
-	},
-}));
-
 import { GitHubSearchProvider } from './index.js';
 
 // Property tests for c05d136 (cosmetic GitHub fields optional with
@@ -98,10 +70,10 @@ const garbage = fc
 
 describe('GitHub search item validation (c05d136)', () => {
 	beforeEach(() => {
-		octokit.calls = 0;
 		config.search.github.api_key = 'github-test-key';
 	});
 	afterEach(() => {
+		vi.unstubAllGlobals();
 		config.search.github.api_key = previous_api_key;
 	});
 
@@ -110,7 +82,9 @@ describe('GitHub search item validation (c05d136)', () => {
 			fc.asyncProperty(
 				fc.array(fc.oneof(code_item, garbage), { maxLength: 8 }),
 				async (items) => {
-					octokit.impl = async () => ({ data: { items } });
+					vi.stubGlobal('fetch', async () =>
+						Response.json({ items }),
+					);
 					const valid = items.filter(
 						(item) =>
 							item !== null &&
@@ -158,7 +132,9 @@ describe('GitHub search item validation (c05d136)', () => {
 			fc.asyncProperty(
 				fc.array(repo_item, { maxLength: 6 }),
 				async (items) => {
-					octokit.impl = async () => ({ data: { items } });
+					vi.stubGlobal('fetch', async () =>
+						Response.json({ items }),
+					);
 					const found =
 						await new GitHubSearchProvider().search_repositories({
 							query: 'q',
@@ -177,12 +153,12 @@ describe('GitHub search item validation (c05d136)', () => {
 
 describe('GitHub error classification (70d3f50)', () => {
 	beforeEach(() => {
-		octokit.calls = 0;
 		config.search.github.api_key = 'github-test-key';
 		// No backoff jitter: a retried rate limit must not slow the run.
 		vi.spyOn(Math, 'random').mockReturnValue(0);
 	});
 	afterEach(() => {
+		vi.unstubAllGlobals();
 		config.search.github.api_key = previous_api_key;
 		vi.restoreAllMocks();
 	});
@@ -213,12 +189,12 @@ describe('GitHub error classification (70d3f50)', () => {
 						headers['x-ratelimit-remaining'] = remaining;
 					if (retry_after !== undefined)
 						headers['retry-after'] = retry_after;
-					octokit.impl = async () => {
-						throw Object.assign(new Error('octokit'), {
-							status,
-							response: { headers, data: { message: text_message } },
-						});
-					};
+					vi.stubGlobal('fetch', async () =>
+						Response.json(
+							{ message: text_message },
+							{ status, headers },
+						),
+					);
 					const error = await new GitHubSearchProvider()
 						.search({ query: 'q' })
 						.then(

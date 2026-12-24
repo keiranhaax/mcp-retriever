@@ -155,7 +155,12 @@ Brave accepts operators directly in the query string:
 - `"exact phrase"`, `+required`, `-excluded`
 
 GitHub search supports qualifiers such as `filename:`, `path:`,
-`repo:`, `user:`, `language:`, and `in:file`.
+`repo:`, `user:`, `language:`, and `in:file`. It uses the shared HTTP
+client without caching.
+[Code searches](https://docs.github.com/en/rest/search/search) request
+text matches. The client pins
+[REST version 2022-11-28](https://docs.github.com/en/rest/about-the-rest-api/api-versions).
+A partial-result warning means the search may have missed matches.
 
 Tavily and Exa expose provider-aware domain and retrieval options
 through their tool schemas. Inspect MCP discovery for the current

@@ -13,24 +13,22 @@ const code_mock = vi.fn();
 const repos_mock = vi.fn();
 const users_mock = vi.fn();
 
-vi.mock('octokit', () => ({
-	Octokit: class {
-		rest = {
-			search: {
-				code: code_mock,
-				repos: repos_mock,
-				users: users_mock,
-			},
-		};
-	},
-}));
-
 import { GitHubSearchProvider } from './index.js';
 
 const previous_api_key = config.search.github.api_key;
 
 describe('GitHubSearchProvider response validation', () => {
 	beforeEach(() => {
+		vi.stubGlobal('fetch', async (url: string) => {
+			const route = new URL(url).pathname;
+			const request =
+				route === '/search/code'
+					? code_mock
+					: route === '/search/repositories'
+						? repos_mock
+						: users_mock;
+			return Response.json((await request()).data);
+		});
 		code_mock.mockReset();
 		repos_mock.mockReset();
 		users_mock.mockReset();
@@ -39,6 +37,7 @@ describe('GitHubSearchProvider response validation', () => {
 
 	afterEach(() => {
 		config.search.github.api_key = previous_api_key;
+		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 	});
 

@@ -21,6 +21,8 @@ import { ErrorType, ProviderError } from './types.js';
 
 export interface HttpJsonOptions extends RequestInit {
 	expectedStatuses?: number[];
+	/** Provider-specific classification after the shared bounded read. */
+	on_http_error?: (response: Response, body: unknown) => never;
 	max_response_bytes?: number;
 	/**
 	 * Allow an identical successful response to be served from the
@@ -196,7 +198,7 @@ export const http_json = async <T = any>(
 		);
 	}
 	const signal = combine_request_signal(options.signal);
-	const { cacheable, ...fetch_options } = options;
+	const { cacheable, on_http_error, ...fetch_options } = options;
 	const method = (options.method || 'GET').toUpperCase();
 	const key =
 		cacheable && cache_settings().bytes > 0
@@ -291,6 +293,7 @@ export const http_json = async <T = any>(
 			options.expectedStatuses.includes(res.status));
 
 	if (!okOrExpected) {
+		if (on_http_error) on_http_error(res, body);
 		// Only structured error fields are trusted for classification. A
 		// raw body may echo caller input or a maintenance page and must
 		// not turn into an entitlement verdict.
