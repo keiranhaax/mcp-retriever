@@ -50,6 +50,7 @@ export const register_firecrawl_agent = (
 	server.tool(
 		{
 			name: 'firecrawl_agent',
+			title: 'firecrawl_agent',
 			description: tool_descriptions.firecrawl_agent,
 			// A start launches a billable autonomous job and cancel stops
 			// one; neither is a read.

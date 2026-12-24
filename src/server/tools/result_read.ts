@@ -17,6 +17,7 @@ export const register_result_read = (
 	server.tool(
 		{
 			name: 'result_read',
+			title: 'result_read',
 			description: `Read up to ${RESULT_READ_MAX_BYTES} UTF-8 bytes by opaque result_id. Follow next_offset and next_byte_offset as byte_offset within that line. Join byte continuations directly, ordinary line pages with LF. Results expire or may be evicted.`,
 			annotations: {
 				readOnlyHint: true,

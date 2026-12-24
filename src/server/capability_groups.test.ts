@@ -234,3 +234,16 @@ it('daily keeps the twelve routine tools, hides the others and still honors cred
 	for (const item of settings) item.api_key = undefined;
 	expect(await discover(make())).toEqual(['result_read']);
 });
+
+it('uses short distinct titles for every discovered tool', async () => {
+	const response: any = await make().receive({
+		jsonrpc: '2.0',
+		id: ++sequence,
+		method: 'tools/list',
+		params: {},
+	});
+	for (const tool of response.result.tools) {
+		expect(tool.title).toBe(tool.name);
+		expect(tool.description.length).toBeGreaterThan(0);
+	}
+});

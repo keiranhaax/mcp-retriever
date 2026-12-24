@@ -7,8 +7,8 @@
 		"tools": [
 			{
 				"name": "web_search_fused",
-				"title": "Search 2-3 explicit web providers in parallel and merge their results with reciprocal rank fusion (k=60) after URL canonicalisation; each provider is asked for at least 10 hits. After the first answer the others get 3 s, or 3x that answer's time, before they count as timeouts. Reports each provider's outcome and cost; partial results when some fail. No synthesis or fallback.",
-				"description": "Search 2-3 explicit web providers in parallel and merge their results with reciprocal rank fusion (k=60) after URL canonicalisation; each provider is asked for at least 10 hits. After the first answer the others get 3 s, or 3x that answer's time, before they count as timeouts. Reports each provider's outcome and cost; partial results when some fail. No synthesis or fallback.",
+				"title": "web_search_fused",
+				"description": "Merge 2-3 parallel searches by reciprocal rank. Each asks for at least 10 hits. Slow providers may time out. Returns partial results and per-provider usage.",
 				"inputSchema": {
 					"type": "object",
 					"properties": {
@@ -429,8 +429,8 @@
 			},
 			{
 				"name": "search_and_read",
-				"title": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
-				"description": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
+				"title": "search_and_read",
+				"description": "Search and read top pages with bounded requests and per-source evidence. For manual selection use separate search and read calls.",
 				"inputSchema": {
 					"type": "object",
 					"properties": {
@@ -450,7 +450,7 @@
 						"fallback_provider": {
 							"enum": ["exa"],
 							"type": "string",
-							"description": "Optional paid Exa read once if no usable Tavily or Firecrawl page. One URL, no format or chunks. Age unknown."
+							"description": "Allow one paid Exa read after blank Tavily/Firecrawl text, a generic Tavily retrieval miss or Firecrawl throttling. No format or chunks. Age unknown."
 						},
 						"max_sources": {
 							"type": "integer",
@@ -1129,8 +1129,8 @@
 			},
 			{
 				"name": "web_read",
-				"title": "Read 1-20 public URLs with basic Tavily extraction, Exa contents, Firecrawl scraping, or Context.dev query highlights (query required). Returns source evidence, not synthesis. No crawl, actions, or advanced provider options.",
-				"description": "Read 1-20 public URLs with basic Tavily extraction, Exa contents, Firecrawl scraping, or Context.dev query highlights (query required). Returns source evidence, not synthesis. No crawl, actions, or advanced provider options.",
+				"title": "web_read",
+				"description": "Read 1-20 known URLs. Try Exa or Tavily for text, Firecrawl for rendering. Context.dev highlights require a query.",
 				"inputSchema": {
 					"type": "object",
 					"properties": {
@@ -1148,7 +1148,7 @@
 						"fallback_provider": {
 							"enum": ["exa"],
 							"type": "string",
-							"description": "Optional paid Exa read once if no usable Tavily or Firecrawl page. One URL, no format or chunks. Age unknown."
+							"description": "Allow one paid Exa read after blank Tavily/Firecrawl text, a generic Tavily retrieval miss or Firecrawl throttling. No format or chunks. Age unknown."
 						},
 						"provider": {
 							"enum": ["tavily", "exa", "firecrawl", "context"],
@@ -1633,7 +1633,7 @@
 			},
 			{
 				"name": "web_crawl",
-				"title": "Start an expensive Firecrawl crawl from one public URL and wait for page content. Basic: up to 20 pages; advanced: up to 50. Creates a paid job; do not repeat this tool call to retry an existing job.",
+				"title": "web_crawl",
 				"description": "Start an expensive Firecrawl crawl from one public URL and wait for page content. Basic: up to 20 pages; advanced: up to 50. Creates a paid job; do not repeat this tool call to retry an existing job.",
 				"inputSchema": {
 					"type": "object",
@@ -2101,7 +2101,7 @@
 			},
 			{
 				"name": "web_map",
-				"title": "Discover URLs using Firecrawl without reading page content. One public starting URL; basic returns up to 50 links, advanced up to 200. Use web_read to read selected URLs.",
+				"title": "web_map",
 				"description": "Discover URLs using Firecrawl without reading page content. One public starting URL; basic returns up to 50 links, advanced up to 200. Use web_read to read selected URLs.",
 				"inputSchema": {
 					"type": "object",
@@ -3433,8 +3433,8 @@
 		"tools": [
 			{
 				"name": "web_search_fused",
-				"title": "Search 2-3 explicit web providers in parallel and merge their results with reciprocal rank fusion (k=60) after URL canonicalisation; each provider is asked for at least 10 hits. After the first answer the others get 3 s, or 3x that answer's time, before they count as timeouts. Reports each provider's outcome and cost; partial results when some fail. No synthesis or fallback.",
-				"description": "Search 2-3 explicit web providers in parallel and merge their results with reciprocal rank fusion (k=60) after URL canonicalisation; each provider is asked for at least 10 hits. After the first answer the others get 3 s, or 3x that answer's time, before they count as timeouts. Reports each provider's outcome and cost; partial results when some fail. No synthesis or fallback.",
+				"title": "web_search_fused",
+				"description": "Merge 2-3 parallel searches by reciprocal rank. Each asks for at least 10 hits. Slow providers may time out. Returns partial results and per-provider usage.",
 				"inputSchema": {
 					"type": "object",
 					"properties": {
@@ -3855,8 +3855,8 @@
 			},
 			{
 				"name": "search_and_read",
-				"title": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
-				"description": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
+				"title": "search_and_read",
+				"description": "Search and read top pages with bounded requests and per-source evidence. For manual selection use separate search and read calls.",
 				"inputSchema": {
 					"type": "object",
 					"properties": {
@@ -3876,7 +3876,7 @@
 						"fallback_provider": {
 							"enum": ["exa"],
 							"type": "string",
-							"description": "Optional paid Exa read once if no usable Tavily or Firecrawl page. One URL, no format or chunks. Age unknown."
+							"description": "Allow one paid Exa read after blank Tavily/Firecrawl text, a generic Tavily retrieval miss or Firecrawl throttling. No format or chunks. Age unknown."
 						},
 						"max_sources": {
 							"type": "integer",
@@ -4555,8 +4555,8 @@
 			},
 			{
 				"name": "web_read",
-				"title": "Read 1-20 public URLs with basic Tavily extraction, Exa contents, Firecrawl scraping, or Context.dev query highlights (query required). Returns source evidence, not synthesis. No crawl, actions, or advanced provider options.",
-				"description": "Read 1-20 public URLs with basic Tavily extraction, Exa contents, Firecrawl scraping, or Context.dev query highlights (query required). Returns source evidence, not synthesis. No crawl, actions, or advanced provider options.",
+				"title": "web_read",
+				"description": "Read 1-20 known URLs. Try Exa or Tavily for text, Firecrawl for rendering. Context.dev highlights require a query.",
 				"inputSchema": {
 					"type": "object",
 					"properties": {
@@ -4574,7 +4574,7 @@
 						"fallback_provider": {
 							"enum": ["exa"],
 							"type": "string",
-							"description": "Optional paid Exa read once if no usable Tavily or Firecrawl page. One URL, no format or chunks. Age unknown."
+							"description": "Allow one paid Exa read after blank Tavily/Firecrawl text, a generic Tavily retrieval miss or Firecrawl throttling. No format or chunks. Age unknown."
 						},
 						"provider": {
 							"enum": ["tavily", "exa", "firecrawl", "context"],
@@ -5059,7 +5059,7 @@
 			},
 			{
 				"name": "web_crawl",
-				"title": "Start an expensive Firecrawl crawl from one public URL and wait for page content. Basic: up to 20 pages; advanced: up to 50. Creates a paid job; do not repeat this tool call to retry an existing job.",
+				"title": "web_crawl",
 				"description": "Start an expensive Firecrawl crawl from one public URL and wait for page content. Basic: up to 20 pages; advanced: up to 50. Creates a paid job; do not repeat this tool call to retry an existing job.",
 				"inputSchema": {
 					"type": "object",
@@ -5527,7 +5527,7 @@
 			},
 			{
 				"name": "web_map",
-				"title": "Discover URLs using Firecrawl without reading page content. One public starting URL; basic returns up to 50 links, advanced up to 200. Use web_read to read selected URLs.",
+				"title": "web_map",
 				"description": "Discover URLs using Firecrawl without reading page content. One public starting URL; basic returns up to 50 links, advanced up to 200. Use web_read to read selected URLs.",
 				"inputSchema": {
 					"type": "object",
@@ -6851,8 +6851,8 @@
 		"tools": [
 			{
 				"name": "search_and_read",
-				"title": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
-				"description": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
+				"title": "search_and_read",
+				"description": "Search and read top pages with bounded requests and per-source evidence. For manual selection use separate search and read calls.",
 				"inputSchema": {
 					"type": "object",
 					"properties": {
@@ -7546,8 +7546,8 @@
 			},
 			{
 				"name": "web_read",
-				"title": "Read 1-20 public URLs with basic Tavily extraction, Exa contents, Firecrawl scraping, or Context.dev query highlights (query required). Returns source evidence, not synthesis. No crawl, actions, or advanced provider options.",
-				"description": "Read 1-20 public URLs with basic Tavily extraction, Exa contents, Firecrawl scraping, or Context.dev query highlights (query required). Returns source evidence, not synthesis. No crawl, actions, or advanced provider options.",
+				"title": "web_read",
+				"description": "Read 1-20 known URLs. Try Exa or Tavily for text, Firecrawl for rendering. Context.dev highlights require a query.",
 				"inputSchema": {
 					"type": "object",
 					"properties": {

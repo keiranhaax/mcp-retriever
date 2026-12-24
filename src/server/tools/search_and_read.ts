@@ -73,9 +73,10 @@ export const register_search_and_read = (
 	server.tool(
 		{
 			name: 'search_and_read',
+			title: 'search_and_read',
 			outputSchema: workflow_output_schema,
 			description:
-				'Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.',
+				'Search and read top pages with bounded requests and per-source evidence. For manual selection use separate search and read calls.',
 			annotations: {
 				readOnlyHint: true,
 				destructiveHint: false,

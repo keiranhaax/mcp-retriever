@@ -16,7 +16,7 @@ export const fallback_fields = (available: string[]) => {
 	const fields = {
 		fallback_provider: optional_described(
 			v.picklist(['exa']),
-			'Optional paid Exa read once if no usable Tavily or Firecrawl page. One URL, no format or chunks. Age unknown.',
+			'Allow one paid Exa read after blank Tavily/Firecrawl text, a generic Tavily retrieval miss or Firecrawl throttling. No format or chunks. Age unknown.',
 		),
 	};
 	// The field is optional in the inferred input. A strict schema without

@@ -109,7 +109,7 @@ export const register_web_read = (
 				};
 			},
 			description:
-				'Read 1-20 public URLs with basic Tavily extraction, Exa contents, Firecrawl scraping, or Context.dev query highlights (query required). Returns source evidence, not synthesis. No crawl, actions, or advanced provider options.',
+				'Read 1-20 known URLs. Try Exa or Tavily for text, Firecrawl for rendering. Context.dev highlights require a query.',
 			annotations: read_only_annotations,
 			category: 'processing',
 			provider: (input) => input.provider,

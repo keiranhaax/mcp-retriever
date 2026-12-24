@@ -124,6 +124,7 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 	server.tool(
 		{
 			name: contract.name,
+			title: contract.name,
 			description: contract.description,
 			outputSchema: output_schema,
 			annotations: contract.annotations,
@@ -219,6 +220,7 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 	server.tool(
 		{
 			name: contract.name,
+			title: contract.name,
 			description: contract.description,
 			annotations: contract.annotations,
 			schema: contract.schema as never,

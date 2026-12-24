@@ -157,9 +157,10 @@ export const register_web_search_fused = (
 	server.tool(
 		{
 			name: 'web_search_fused',
+			title: 'web_search_fused',
 			outputSchema: fused_output_schema,
 			description:
-				"Search 2-3 explicit web providers in parallel and merge their results with reciprocal rank fusion (k=60) after URL canonicalisation; each provider is asked for at least 10 hits. After the first answer the others get 3 s, or 3x that answer's time, before they count as timeouts. Reports each provider's outcome and cost; partial results when some fail. No synthesis or fallback.",
+				'Merge 2-3 parallel searches by reciprocal rank. Each asks for at least 10 hits. Slow providers may time out. Returns partial results and per-provider usage.',
 			annotations: read_only_annotations,
 			schema: v.strictObject({
 				query: v.pipe(v.string(), v.minLength(1), v.maxLength(5000)),

@@ -150,6 +150,7 @@ export const register_ai_search = (
 	server.tool(
 		{
 			name: 'ai_search',
+			title: 'ai_search',
 			description: describe_ai_search(provider_names),
 			annotations: {
 				readOnlyHint: true,

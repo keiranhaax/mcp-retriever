@@ -16,8 +16,10 @@ tool's input schema is the authority on its providers and options.
 
 - \`search_and_read\`: the default for quick grounded research. One
   bounded call searches and reads the top pages with the
-  \`search_provider\` and \`extract_provider\` you name. No synthesis, no
-  crawling and no fallback to another provider.
+  \`search_provider\` and \`extract_provider\` you name. For a quick check
+  try Brave search, Exa extraction, \`max_sources=2\`, \`max_requests=8\`
+  and \`timeout_ms=15000\`. Leave room for retries. A shorter deadline
+  can still cost credits.
 - \`web_search\`: find pages. Brave for search operators, Exa for
   semantic or deep search, Tavily for factual results, Context.dev for
   highlights, You.com as a fast fallback, SearXNG when configured.
@@ -26,7 +28,10 @@ tool's input schema is the authority on its providers and options.
   usage when the provider reports one, and returns partial results if
   one fails.
 - \`web_read\`: read 1 to 20 known URLs. Returns source text, not
-  synthesis.
+  synthesis. Try Exa or Tavily first for text. Use Firecrawl for
+  rendering. Compact and full Tavily reads keep the query local unless
+  you ask for \`chunks_per_source\`. Leave chunks unset for tables or
+  quotes.
 - \`web_extract\`: provider-specific processing of known URLs, such as
   Firecrawl scrape, summarize, crawl, map, extract, actions and
   search, Exa contents and similar pages, Tavily extract, Context.dev
@@ -58,6 +63,11 @@ tool's input schema is the authority on its providers and options.
   descriptor.
 - \`result_read\`: page a stored result by its \`result_id\`.
 
+For \`web_search\` with Exa, try
+\`contents={"highlights":{"maxCharacters":600}}\` without text to get
+passages. This setting is specific to standalone search. For a quick
+Tavily search try \`search_depth=fast\`.
+
 ## Workflow
 
 1. Start with \`search_and_read\` or \`web_search\`. Name the provider
@@ -85,12 +95,19 @@ tool's input schema is the authority on its providers and options.
   Otherwise it returns selected evidence with a \`result_id\` for the
   rest, or only the \`result_id\` when no selection fits. \`full\` allows
   a larger budget before it falls back to a \`result_id\`. On these
-  tools \`output_budget_bytes\` works only with \`compact\` or \`full\`. Use
+  tools give an explicit mode with \`output_budget_bytes\`. On
+  \`web_read\` a budget alone, such as 8000 bytes, selects compact. Use
   \`full\` for tables and long threads, where the omitted text matters.
 - \`search_and_read\` has no \`response_mode\`. It keeps its result within
   \`output_budget_bytes\` the way \`compact\` does.
 
 ## Cost and retries
+
+- On \`web_read\` or \`search_and_read\`, \`fallback_provider=exa\` opts
+  into one extra paid attempt for an empty Tavily or Firecrawl read or
+  Firecrawl throttling when no read succeeded. The age of the Exa copy
+  is unknown. Use a single basic URL for standalone recovery. The
+  default is off.
 
 - \`web_crawl\`, \`firecrawl_agent\`, \`web_extract\`
   (\`provider: firecrawl\`, \`mode: crawl\`), and \`context_web_extract\`
