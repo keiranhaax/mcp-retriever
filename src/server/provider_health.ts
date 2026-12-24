@@ -205,6 +205,20 @@ export const mark_provider_error = (
 			);
 		return;
 	}
+	const mode = error.details?.context_mode;
+	const context_mode = [
+		'markdown',
+		'html',
+		'images',
+		'screenshot',
+		'scrape',
+	].includes(mode)
+		? mode
+		: undefined;
+	if (context_mode && kind === 'no_content')
+		console.warn(
+			`Provider page missing: provider=${provider} tool=${tool} mode=${context_mode} reason=NOT_FOUND`,
+		);
 	if (
 		is_empty_outcome(error) ||
 		error.details?.cause === 'response_budget'
@@ -253,6 +267,9 @@ export const mark_provider_error = (
 			? [`http_status=${http_status}`]
 			: []),
 		...(code ? [`code=${code}`] : []),
+		...(context_mode && kind === 'endpoint_mismatch'
+			? [`mode=${context_mode} reason=ENDPOINT_NOT_FOUND`]
+			: []),
 		...(state.last_endpoint
 			? [`endpoint=${state.last_endpoint}`]
 			: []),

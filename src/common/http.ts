@@ -327,6 +327,41 @@ export const http_json = async <T = any>(
 				'API key does not have access to this endpoint',
 			);
 
+		if (
+			['context_dev', 'context', 'context_highlights'].includes(
+				provider,
+			) &&
+			(res.status === 400 || res.status === 404)
+		) {
+			const path = new URL(url).pathname;
+			const mode =
+				/\/web\/(?:scrape\/(markdown|html|images)|(screenshot|scrape))$/.exec(
+					path,
+				);
+			const context_mode = mode?.[1] ?? mode?.[2];
+			if (
+				res.status === 404 &&
+				body?.error_code === 'ENDPOINT_NOT_FOUND'
+			)
+				throw new ProviderError(
+					ErrorType.ENDPOINT_NOT_FOUND,
+					'Endpoint not found',
+					provider,
+					{ ...details, context_mode, retryable: false },
+				);
+			if (context_mode && body?.error_code === 'NOT_FOUND')
+				throw new ProviderError(
+					ErrorType.PROVIDER_ERROR,
+					'Page not found. Try another URL.',
+					provider,
+					{
+						...details,
+						context_mode,
+						retryable: false,
+						cause: 'no_content',
+					},
+				);
+		}
 		switch (res.status) {
 			case 401:
 				throw fail(ErrorType.API_ERROR, 'Invalid API key');

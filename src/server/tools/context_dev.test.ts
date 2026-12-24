@@ -80,6 +80,52 @@ describe('Context.dev tools', () => {
 		]);
 	});
 
+	it.each([
+		[404, 'NOT_FOUND', 'Page not found', false],
+		[400, 'NOT_FOUND', 'Page not found', false],
+		[401, 'NOT_FOUND', 'Invalid API key', true],
+		[404, 'ENDPOINT_NOT_FOUND', 'Endpoint not found', true],
+		[404, 'UNKNOWN', 'HTTP 404', true],
+	] as const)(
+		'distinguishes Context page and API failures on %i %s',
+		async (status, error_code, message, active) => {
+			reset_provider_health();
+			const warn = vi
+				.spyOn(console, 'warn')
+				.mockImplementation(() => {});
+			fetch_mock.mockImplementation(async () =>
+				Response.json(
+					{ error_code, message: 'PRIVATE_MARKER' },
+					{ status },
+				),
+			);
+			const { server, tools } = create_server();
+			initialize_context_dev();
+			register_context_dev_tools(server as any);
+			const response = await tools
+				.find((t) => t.definition.name === 'context_web_extract')!
+				.handler({
+					mode: 'markdown',
+					url: 'https://example.test/PRIVATE_MARKER',
+				});
+			expect(response.isError).toBe(true);
+			expect(response.content[0].text).toContain(message);
+			expect(
+				JSON.stringify([response, warn.mock.calls]),
+			).not.toContain('PRIVATE_MARKER');
+			expect(
+				Boolean(
+					get_provider_health_snapshot().processing.context_dev
+						?.active_error,
+				),
+			).toBe(active);
+			if (!active)
+				expect(warn).toHaveBeenCalledWith(
+					expect.stringContaining('mode=markdown reason=NOT_FOUND'),
+				);
+			reset_provider_health();
+		},
+	);
 	it('maps markdown web extraction to the documented scrape endpoint', async () => {
 		fetch_mock.mockResolvedValue(
 			new Response(

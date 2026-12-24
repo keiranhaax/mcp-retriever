@@ -473,6 +473,7 @@ const public_provider_messages = new Set([
 	'Job timed out - try again later or with a smaller scope',
 	'No data extracted from URL',
 	'No URLs discovered during mapping',
+	'Page not found. Try another URL.',
 	'No content extracted from URL',
 	'Firecrawl returned legacy v1 search data for a v2 request',
 	'No search results returned',
