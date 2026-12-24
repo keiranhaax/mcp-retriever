@@ -110,6 +110,9 @@ describe('Context.dev tools', () => {
 				});
 			expect(response.isError).toBe(true);
 			expect(response.content[0].text).toContain(message);
+			expect(response.content[0].text).not.toContain(
+				'FIRECRAWL_AGENT_URL',
+			);
 			expect(
 				JSON.stringify([response, warn.mock.calls]),
 			).not.toContain('PRIVATE_MARKER');

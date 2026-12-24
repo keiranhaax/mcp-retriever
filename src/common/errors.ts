@@ -532,7 +532,9 @@ export const create_error_response = (
 			error.type === ErrorType.ENTITLEMENT_REQUIRED
 				? ' Verify API key plan/entitlement for this endpoint.'
 				: error.type === ErrorType.ENDPOINT_NOT_FOUND
-					? ' Verify endpoint configuration or set FIRECRAWL_AGENT_URL.'
+					? error.provider === 'firecrawl_agent'
+						? ' Verify endpoint configuration or set FIRECRAWL_AGENT_URL.'
+						: ' Verify endpoint configuration.'
 					: '';
 		const metadata = public_error_metadata(error);
 		const provider = metadata.provider ?? 'provider';
