@@ -551,8 +551,10 @@ cache, except a scrape, or the hit scrapes of a search, that sets any
 entry cannot prove how old its page is, so a caller bounding the age
 always reaches Firecrawl. A response is cached only after it passed
 validation, so a failed, empty or malformed answer is never replayed:
-an empty scrape, a search with no hits or a map with no links reaches
-Firecrawl again on the next call.
+a blank scrape, a target HTTP error, a search with no hits or a map
+with no links reaches Firecrawl again on the next call. Tavily reads
+keep nonblank pages and report blank pages as failed. A partial
+batch is never replayed.
 
 Extraction URL and Context domain/direct-URL checks reject literal
 private/reserved addresses and local names. They are not an SSRF

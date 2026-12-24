@@ -37,7 +37,7 @@ describe('Tavily extract response tolerance (#283, c05d136, 4eb4245)', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('extracts every result whatever the descriptive fields hold', async () => {
+	it('extracts every readable result whatever the descriptive fields hold', async () => {
 		await fc.assert(
 			fc.asyncProperty(
 				fc.array(
@@ -69,18 +69,31 @@ describe('Tavily extract response tolerance (#283, c05d136, 4eb4245)', () => {
 							}),
 						),
 					);
-					const result =
-						await new TavilyExtractProvider().process_content(
-							items.map(([base]) => base.url),
-						);
+					const request = new TavilyExtractProvider().process_content(
+						items.map(([base]) => base.url),
+					);
+					const readable = items.filter(([base]) =>
+						base.raw_content.trim(),
+					);
+					if (!readable.length) {
+						await expect(request).rejects.toMatchObject({
+							details: { cause: 'no_content', retryable: false },
+						});
+						return;
+					}
+					const result = await request;
+					const blank = items
+						.filter(([base]) => !base.raw_content.trim())
+						.map(([base]) => base.url);
+					expect(result.metadata.failed_urls ?? []).toEqual(blank);
 					expect(result.raw_contents).toEqual(
-						items.map(([base]) => ({
+						readable.map(([base]) => ({
 							url: base.url,
 							content: base.raw_content,
 						})),
 					);
 					expect(result.metadata.successful_extractions).toBe(
-						items.length,
+						readable.length,
 					);
 				},
 			),

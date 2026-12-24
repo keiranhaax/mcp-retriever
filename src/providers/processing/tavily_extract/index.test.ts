@@ -510,4 +510,53 @@ describe('TavilyExtractProvider response validation', () => {
 			},
 		});
 	});
+
+	it('keeps paid readable siblings without replaying a blank page', async () => {
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1000000');
+		reset_http_cache();
+		try {
+			const urls = [
+				'https://example.test/a',
+				'https://example.test/b',
+			];
+			const answer = (texts: string[]) =>
+				Response.json({
+					results: texts.map((raw_content, i) => ({
+						url: urls[i],
+						raw_content,
+					})),
+					failed_results: [],
+					usage: { credits: 1 },
+				});
+			fetch_mock
+				.mockResolvedValueOnce(answer(['A', ' \t']))
+				.mockResolvedValueOnce(answer(['A', 'B']))
+				.mockResolvedValueOnce(answer([' ']));
+			const provider = new TavilyExtractProvider();
+			const partial = await provider.process_content(urls);
+			expect(partial.raw_contents).toEqual([
+				{ url: urls[0], content: 'A' },
+			]);
+			expect(partial.metadata).toMatchObject({
+				failed_urls: [urls[1]],
+				successful_extractions: 1,
+			});
+			expect(get_response_metadata(partial)?.usage).toEqual({
+				credits: 1,
+			});
+			expect(
+				(await provider.process_content(urls)).raw_contents,
+			).toHaveLength(2);
+			await provider.process_content(urls);
+			await expect(
+				provider.process_content(urls[0]),
+			).rejects.toMatchObject({
+				details: { cause: 'no_content', retryable: false },
+			});
+			expect(fetch_mock).toHaveBeenCalledTimes(3);
+		} finally {
+			reset_http_cache();
+			vi.unstubAllEnvs();
+		}
+	});
 });
