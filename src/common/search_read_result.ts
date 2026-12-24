@@ -136,6 +136,9 @@ export const present_search_read = (
 			extract_provider: result.metadata.extract_provider,
 			http_requests: result.metadata.http_requests,
 			complete: result.metadata.complete,
+			...(result.metadata.recovery
+				? { recovery: result.metadata.recovery }
+				: {}),
 		},
 		read_hint:
 			'Read complete canonical JSON with result_read; follow next_offset and next_byte_offset.',

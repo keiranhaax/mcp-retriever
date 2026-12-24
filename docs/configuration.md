@@ -553,8 +553,8 @@ always reaches Firecrawl. A response is cached only after it passed
 validation, so a failed, empty or malformed answer is never replayed:
 a blank scrape, a target HTTP error, a search with no hits or a map
 with no links reaches Firecrawl again on the next call. Tavily reads
-keep nonblank pages and report blank pages as failed. A partial
-batch is never replayed.
+keep nonblank pages and report blank pages as failed. A partial batch
+is never replayed.
 
 Extraction URL and Context domain/direct-URL checks reject literal
 private/reserved addresses and local names. They are not an SSRF

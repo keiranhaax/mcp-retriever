@@ -971,6 +971,7 @@ it('advertises strict focused schemas, byte bounds, output contracts and safety 
 			expect(Object.keys(tool.inputSchema.properties).sort()).toEqual(
 				[
 					'chunks_per_source',
+					'fallback_provider',
 					'format',
 					'output_budget_bytes',
 					'provider',
@@ -1464,3 +1465,113 @@ it.each([
 		}
 	},
 );
+
+it('recovers a blank Tavily read once with visible usage even in a retained reply', async () => {
+	enable_read('exa');
+	fetch_mock.mockImplementation(async (target) =>
+		String(target).endsWith('/extract')
+			? Response.json({
+					results: [{ url, raw_content: ' ' }],
+					failed_results: [],
+					usage: { credits: 1 },
+				})
+			: Response.json({
+					results: [{ url, text: 'evidence '.repeat(4000) }],
+					costDollars: { total: 0.001 },
+				}),
+	);
+	const input = {
+		url,
+		provider: 'tavily',
+		response_mode: 'full',
+		output_budget_bytes: 2048,
+	};
+	expect(
+		(await call('web_read', input)).result.structuredContent.error
+			.kind,
+	).toBe('no_content');
+	expect(fetch_mock).toHaveBeenCalledTimes(1);
+	const response = await call('web_read', {
+		...input,
+		fallback_provider: 'exa',
+	});
+	expect(response.result.structuredContent.data).toEqual(
+		parsed(response),
+	);
+	expect(parsed(response)).toMatchObject({
+		result_id: expect.any(String),
+		metadata: {
+			provider: 'exa',
+			usage: { usd: 0.001 },
+			recovery: {
+				primary_error: { kind: 'no_content' },
+				primary_usage: { credits: 1 },
+				age: 'unknown',
+			},
+		},
+	});
+	expect(fetch_mock).toHaveBeenCalledTimes(3);
+	expect(
+		Buffer.byteLength(JSON.stringify(response.result)),
+	).toBeLessThanOrEqual(2048);
+});
+it.each([403, 404, 410, 429, 503])(
+	'does not recover Firecrawl target %i',
+	async (statusCode) => {
+		enable_read('exa');
+		enable_firecrawl();
+		fetch_mock.mockImplementation(async () =>
+			Response.json({
+				success: true,
+				data: { markdown: ' ', metadata: { statusCode } },
+			}),
+		);
+		const response = await call('web_read', {
+			url,
+			provider: 'firecrawl',
+			fallback_provider: 'exa',
+		});
+		expect(response.result.structuredContent.error.kind).toBe(
+			'no_content',
+		);
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
+	},
+);
+it('recovers a Firecrawl API 429 and its cooldown but still validates before spending', async () => {
+	enable_read('exa');
+	enable_firecrawl();
+	fetch_mock.mockImplementation(async (target) =>
+		String(target).endsWith('/contents')
+			? Response.json({ results: [{ url, text: 'alternate page' }] })
+			: Response.json(
+					{},
+					{ status: 429, headers: { 'retry-after': '60' } },
+				),
+	);
+	const input = {
+		url,
+		provider: 'firecrawl',
+		fallback_provider: 'exa',
+	};
+	for (const kind of ['rate_limit', 'provider_cooldown']) {
+		const response = await call('web_read', input);
+		expect(
+			parsed(response).metadata.recovery.primary_error.kind,
+		).toBe(kind);
+	}
+	const before = fetch_mock.mock.calls.length;
+	for (const change of [
+		{ provider: 'exa' },
+		{ url: [url] },
+		{ query: ' ' },
+		{ url: 'invalid' },
+		{ format: 'text' },
+		{ response_mode: 'legacy' },
+	]) {
+		expect(
+			(await call('web_read', { ...input, ...change })).result
+				.structuredContent.error.kind,
+		).toBe('bad_input');
+	}
+	expect(fetch_mock).toHaveBeenCalledTimes(before);
+});

@@ -65,6 +65,8 @@ export interface ToolContract<TSchema extends GenericSchema> {
 }
 
 export interface PresentedOutcome {
+	provider?: string;
+	recovery?: Record<string, unknown>;
 	/** Raw provider result, presented by `present_result`. */
 	result: unknown;
 	operation: string;
@@ -104,7 +106,14 @@ const resolve_provider = <TSchema extends GenericSchema>(
 export const define_presented_tool = <TSchema extends GenericSchema>(
 	server: McpServer<GenericSchema>,
 	contract: ToolContract<TSchema> & {
-		budget_implies_compact?: boolean;
+		prepare?: (
+			input: v.InferOutput<TSchema>,
+		) => v.InferOutput<TSchema>;
+		recover?: (
+			input: v.InferOutput<TSchema>,
+			error: unknown,
+			started: number,
+		) => Promise<PresentedOutcome>;
 	},
 	run: (
 		input: v.InferOutput<TSchema>,
@@ -126,15 +135,11 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 		(async (raw_input: unknown) => {
 			let input = raw_input as v.InferOutput<TSchema> &
 				PresentationInput;
-			if (
-				contract.budget_implies_compact &&
-				input.response_mode === undefined &&
-				input.output_budget_bytes !== undefined
-			)
-				input = { ...input, response_mode: 'compact' };
 			const provider = resolve_provider(contract, input);
 			const started = performance.now();
 			try {
+				if (contract.prepare)
+					input = contract.prepare(input) as typeof input;
 				validate_presentation({
 					response_mode: input.response_mode,
 					output_budget_bytes: input.output_budget_bytes,
@@ -161,13 +166,27 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 					() => run(input, { started }),
 				);
 			} catch (error) {
-				return tool_error(error);
+				if (!contract.recover) return tool_error(error);
+				try {
+					const result = await contract.recover(
+						input,
+						error,
+						started,
+					);
+					call = {
+						result,
+						elapsed_ms: Math.round(performance.now() - started),
+					};
+				} catch (failure) {
+					return tool_error(failure);
+				}
 			}
 			try {
 				const outcome = call.result;
 				return tool_success(
 					present_result(outcome.result, {
-						provider,
+						provider: outcome.provider ?? provider,
+						recovery: outcome.recovery,
 						operation: outcome.operation,
 						query: outcome.query,
 						urls: outcome.urls,

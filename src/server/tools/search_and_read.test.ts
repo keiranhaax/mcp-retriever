@@ -918,7 +918,7 @@ it('treats an empty provider extraction as a failed source, not complete evidenc
 	const result = parsed(await call('search_and_read'));
 	expect(result.sources[0]).toMatchObject({
 		status: 'error',
-		error: { kind: 'upstream_failure' },
+		error: { kind: 'no_content', retryable: false },
 	});
 	expect(result.metadata.complete).toBe(false);
 });
@@ -1198,3 +1198,77 @@ it('records the spend of a read it rejects as incomplete', async () => {
 		snapshot.enabled && snapshot.accounts.tavily.day.credits,
 	).toBe(4);
 });
+
+it.each([
+	'blank',
+	'useful',
+	'limited',
+	'transient',
+	'gone',
+	'capped',
+])(
+	'limits opt-in recovery to one ranked source on %s reads',
+	async (scenario) => {
+		config.processing.exa_contents.api_key = 'workflow-fixture-key';
+		vi.stubEnv(
+			'RETRIEVER_SPEND_CAPS',
+			scenario === 'capped'
+				? 'exa:daily:usd=0.0005'
+				: 'exa:daily:usd=1',
+		);
+		server = create_server({
+			name: 'workflow-offline',
+			version: '1',
+		});
+		respond([first, second]);
+		const ordinary = fetch_mock.getMockImplementation()!;
+		const alternates: string[] = [];
+		fetch_mock.mockImplementation(async (target, options) => {
+			const urls = JSON.parse(options.body).urls;
+			if (!urls) return ordinary(target, options);
+			if (String(target).endsWith('/contents')) {
+				alternates.push(...urls);
+				if (scenario === 'transient')
+					return Response.json({}, { status: 503 });
+				return Response.json({
+					results: [{ url: urls[0], text: 'recovered' }],
+					costDollars: { total: 0.001 },
+				});
+			}
+			if (scenario === 'useful' && urls[0] === second)
+				return ordinary(target, options);
+			return Response.json({
+				results: [],
+				failed_results:
+					scenario === 'gone'
+						? [{ url: urls[0], error: '404 not found' }]
+						: [],
+			});
+		});
+		const response = await call('search_and_read', {
+			...args,
+			max_requests: scenario === 'limited' ? 3 : 8,
+			fallback_provider: 'exa',
+		});
+		const data = parsed(response);
+		const attempted = ['blank', 'transient'].includes(scenario);
+		expect(alternates).toEqual(attempted ? [first] : []);
+		expect(data.metadata.http_requests).toBe(attempted ? 4 : 3);
+		if (scenario === 'blank') {
+			expect(data.sources[0]).toMatchObject({
+				status: 'ok',
+				extract_provider: 'exa',
+				content: expect.stringContaining('recovered'),
+			});
+			expect(data.metadata.recovery).toMatchObject({
+				primary_error: { kind: 'no_content' },
+				source_id: '/sources/0',
+				usage: { usd: 0.001 },
+			});
+			const snapshot = get_spend_snapshot();
+			expect(
+				snapshot.enabled && snapshot.accounts.exa.day.usd,
+			).toBeCloseTo(0.001);
+		} else expect(data.sources[0].error.kind).toBe('no_content');
+	},
+);

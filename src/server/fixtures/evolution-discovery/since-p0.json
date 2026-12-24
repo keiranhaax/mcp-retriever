@@ -429,8 +429,8 @@
 			},
 			{
 				"name": "search_and_read",
-				"title": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis, crawling or fallback. Use separate search/extract when selecting sources needs judgment.",
-				"description": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis, crawling or fallback. Use separate search/extract when selecting sources needs judgment.",
+				"title": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
+				"description": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
 				"inputSchema": {
 					"type": "object",
 					"properties": {
@@ -446,6 +446,11 @@
 						"extract_provider": {
 							"enum": ["tavily", "firecrawl", "exa", "context"],
 							"type": "string"
+						},
+						"fallback_provider": {
+							"enum": ["exa"],
+							"type": "string",
+							"description": "Optional paid Exa read once if no usable Tavily or Firecrawl page. One URL, no format or chunks. Age unknown."
 						},
 						"max_sources": {
 							"type": "integer",
@@ -1139,6 +1144,11 @@
 							"minimum": 2048,
 							"maximum": 80000,
 							"description": "Serialized MCP bytes. Implies compact if mode omitted. Explicit legacy rejects a budget."
+						},
+						"fallback_provider": {
+							"enum": ["exa"],
+							"type": "string",
+							"description": "Optional paid Exa read once if no usable Tavily or Firecrawl page. One URL, no format or chunks. Age unknown."
 						},
 						"provider": {
 							"enum": ["tavily", "exa", "firecrawl", "context"],
@@ -3845,8 +3855,8 @@
 			},
 			{
 				"name": "search_and_read",
-				"title": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis, crawling or fallback. Use separate search/extract when selecting sources needs judgment.",
-				"description": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis, crawling or fallback. Use separate search/extract when selecting sources needs judgment.",
+				"title": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
+				"description": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
 				"inputSchema": {
 					"type": "object",
 					"properties": {
@@ -3862,6 +3872,11 @@
 						"extract_provider": {
 							"enum": ["tavily", "firecrawl", "exa", "context"],
 							"type": "string"
+						},
+						"fallback_provider": {
+							"enum": ["exa"],
+							"type": "string",
+							"description": "Optional paid Exa read once if no usable Tavily or Firecrawl page. One URL, no format or chunks. Age unknown."
 						},
 						"max_sources": {
 							"type": "integer",
@@ -4555,6 +4570,11 @@
 							"minimum": 2048,
 							"maximum": 80000,
 							"description": "Serialized MCP bytes. Implies compact if mode omitted. Explicit legacy rejects a budget."
+						},
+						"fallback_provider": {
+							"enum": ["exa"],
+							"type": "string",
+							"description": "Optional paid Exa read once if no usable Tavily or Firecrawl page. One URL, no format or chunks. Age unknown."
 						},
 						"provider": {
 							"enum": ["tavily", "exa", "firecrawl", "context"],
@@ -6831,8 +6851,8 @@
 		"tools": [
 			{
 				"name": "search_and_read",
-				"title": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis, crawling or fallback. Use separate search/extract when selecting sources needs judgment.",
-				"description": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis, crawling or fallback. Use separate search/extract when selecting sources needs judgment.",
+				"title": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
+				"description": "Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.",
 				"inputSchema": {
 					"type": "object",
 					"properties": {

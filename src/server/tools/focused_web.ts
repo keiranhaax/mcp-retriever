@@ -1,3 +1,14 @@
+import {
+	eligible_failure,
+	fallback_fields,
+	recover_read,
+	supports_fallback,
+} from './read_fallback.js';
+import { config } from '../../config/env.js';
+import {
+	combine_request_signal,
+	run_with_request_context,
+} from '../../common/request_context.js';
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
@@ -40,7 +51,57 @@ export const register_web_read = (
 		server,
 		{
 			name: 'web_read',
-			budget_implies_compact: true,
+			prepare: (input) => {
+				if (input.fallback_provider) {
+					if (
+						!supports_fallback(input.provider) ||
+						typeof input.url !== 'string' ||
+						input.chunks_per_source !== undefined ||
+						input.format !== undefined ||
+						input.response_mode === 'legacy' ||
+						(input.query !== undefined && !input.query.trim())
+					)
+						throw input_error(
+							'Fallback requires a single basic Tavily or Firecrawl read in compact or full mode',
+							'web_read',
+						);
+					validate_processing_urls(input.url, 'web_read');
+				}
+				return input.response_mode === undefined &&
+					(input.output_budget_bytes !== undefined ||
+						input.fallback_provider)
+					? { ...input, response_mode: 'compact' as const }
+					: input;
+			},
+			recover: async (input, error, started) => {
+				if (
+					!input.fallback_provider ||
+					typeof input.url !== 'string' ||
+					!eligible_failure(input.provider, error)
+				)
+					throw error;
+				const timeout =
+					input.provider === 'tavily'
+						? config.processing.tavily_extract.timeout
+						: config.processing.firecrawl_scrape.timeout;
+				const remaining = Math.floor(
+					timeout - (performance.now() - started),
+				);
+				if (remaining <= 0) throw error;
+				const signal = combine_request_signal(
+					AbortSignal.timeout(remaining),
+				);
+				const recovered = await run_with_request_context(signal, () =>
+					recover_read('web_read', input.url as string, error),
+				);
+				return {
+					...recovered,
+					provider: 'exa',
+					operation: 'contents',
+					urls: input.url,
+					query: input.query,
+				};
+			},
 			description:
 				'Read 1-20 public URLs with basic Tavily extraction, Exa contents, Firecrawl scraping, or Context.dev query highlights (query required). Returns source evidence, not synthesis. No crawl, actions, or advanced provider options.',
 			annotations: read_only_annotations,
@@ -50,6 +111,7 @@ export const register_web_read = (
 			units: (input) => distinct_urls(input.url),
 			schema: v.strictObject({
 				...presentation_schema.entries,
+				...fallback_fields(available),
 				output_budget_bytes: optional_integer(
 					2048,
 					80000,

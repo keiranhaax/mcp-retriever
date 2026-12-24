@@ -1,3 +1,9 @@
+import {
+	eligible_failure,
+	fallback_fields,
+	recover_read,
+	supports_fallback,
+} from './read_fallback.js';
 import { McpServer } from 'tmcp';
 import * as v from 'valibot';
 import {
@@ -69,7 +75,7 @@ export const register_search_and_read = (
 			name: 'search_and_read',
 			outputSchema: workflow_output_schema,
 			description:
-				'Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis, crawling or fallback. Use separate search/extract when selecting sources needs judgment.',
+				'Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis or crawling. Use separate search/extract when selecting sources needs judgment.',
 			annotations: {
 				readOnlyHint: true,
 				destructiveHint: false,
@@ -80,6 +86,7 @@ export const register_search_and_read = (
 				query: v.pipe(v.string(), v.minLength(1), v.maxLength(5000)),
 				search_provider: v.picklist(searches),
 				extract_provider: v.picklist(extracts),
+				...fallback_fields(extracts),
 				max_sources: defaulted_integer(
 					1,
 					5,
@@ -116,6 +123,7 @@ export const register_search_and_read = (
 			query,
 			search_provider,
 			extract_provider,
+			fallback_provider,
 			max_sources = 3,
 			search_limit = 5,
 			max_requests = 8,
@@ -135,7 +143,11 @@ export const register_search_and_read = (
 			timer.unref();
 			const signal = combine_request_signal(deadline.signal);
 			try {
-				if (!query.trim() || search_limit < max_sources)
+				if (
+					!query.trim() ||
+					search_limit < max_sources ||
+					(fallback_provider && !supports_fallback(extract_provider))
+				)
 					throw input_error(
 						'Invalid search/read limits',
 						'search_and_read',
@@ -232,6 +244,7 @@ export const register_search_and_read = (
 							signal?.reason?.name === 'TimeoutError'
 								? 'timeout'
 								: 'cancelled';
+						const eligible = new Map<string, ProviderError>();
 						const read = async (
 							source: SearchReadResult['sources'][number],
 						) => {
@@ -301,6 +314,11 @@ export const register_search_and_read = (
 							} catch (error) {
 								source.status = 'error';
 								source.error = public_error_metadata(error);
+								if (
+									fallback_provider &&
+									eligible_failure(extract_provider, error)
+								)
+									eligible.set(source.id, error);
 							}
 						};
 						// Bounded parallel reads. Each in-flight read reserves one
@@ -344,6 +362,48 @@ export const register_search_and_read = (
 								worker,
 							),
 						);
+						let recovery;
+						if (
+							eligible.size &&
+							!signal?.aborted &&
+							budget.used < budget.limit &&
+							!sources.some((source) => source.status === 'ok')
+						) {
+							const source = sources.find((source) =>
+								eligible.has(source.id),
+							)!;
+							const primary = eligible.get(source.id)!;
+							try {
+								const recovered = await recover_read(
+									'search_and_read',
+									source.url!,
+									primary,
+								);
+								const { result } = recovered;
+								recovery = {
+									source_id: source.id,
+									...recovered.recovery,
+								};
+								source.status = 'ok';
+								delete source.error;
+								source.extract_provider = 'exa';
+								source.content = result.content;
+								source.extraction = {
+									source_provider: result.source_provider,
+									metadata: result.metadata,
+								};
+								source.request_metadata = {
+									...get_response_metadata(result),
+								};
+							} catch (error) {
+								recovery = {
+									source_id: source.id,
+									provider: 'exa',
+									primary_error: source.error,
+									error: public_error_metadata(error),
+								};
+							}
+						}
 						return {
 							presentation: 'complete' as const,
 							sources,
@@ -351,6 +411,7 @@ export const register_search_and_read = (
 								search_provider,
 								extract_provider,
 								http_requests: budget.used,
+								...(recovery ? { recovery } : {}),
 								max_requests,
 								max_sources,
 								search_limit,

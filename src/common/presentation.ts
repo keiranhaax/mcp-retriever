@@ -33,6 +33,7 @@ export const presentation_schema = v.object({
 	),
 });
 export interface PresentationOptions {
+	recovery?: Record<string, unknown>;
 	response_mode?: 'legacy' | 'compact' | 'full';
 	output_budget_bytes?: number;
 	query?: string;
@@ -238,6 +239,7 @@ export const present_result = (
 		response_mode: options.response_mode,
 		metadata: {
 			provider: options.provider,
+			...(options.recovery ? { recovery: options.recovery } : {}),
 			operation: options.operation,
 			elapsed_ms: options.elapsed_ms,
 			...reported,

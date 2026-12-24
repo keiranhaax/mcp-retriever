@@ -143,6 +143,9 @@ export class TavilyExtractProvider implements ProcessingProvider {
 						this.name,
 						{
 							cause: 'no_content',
+							...(data.failed_results.length
+								? { failed_target: true }
+								: {}),
 							...(gone_urls.length ? { gone_urls } : {}),
 						},
 					);

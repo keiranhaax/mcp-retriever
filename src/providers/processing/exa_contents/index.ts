@@ -64,6 +64,7 @@ export class ExaContentsProvider implements ProcessingProvider {
 	async process_content(
 		idsOrUrls: string | string[],
 		extract_depth: 'basic' | 'advanced' = 'basic',
+		options?: { max_retries?: 0 },
 	): Promise<ProcessingResult> {
 		const api_key = validate_api_key(
 			config.processing.exa_contents.api_key,
@@ -125,6 +126,7 @@ export class ExaContentsProvider implements ProcessingProvider {
 				timeout_ms: config.processing.exa_contents.timeout,
 				schema: exa_contents_response_schema,
 				operation: 'extract contents',
+				...(options?.max_retries === 0 ? { max_retries: 0 } : {}),
 				// A batch with failed URLs is returned but not replayed.
 				cache_if: (result) => !result.metadata.failed_urls,
 			},

@@ -31,11 +31,11 @@ discovery for the current schema.
 
 - `web_read`: basic public-URL reading via Tavily, Exa, Firecrawl, or
   Context.dev highlights (which need a `query`), without mode
-  selection, crawling, or synthesis. A byte budget alone selects compact
-  mode on this tool. Explicit legacy mode rejects a budget. In compact
-  and full modes Tavily gets the query only with `chunks_per_source`.
-  Otherwise the server can select passages from all returned text.
-  Legacy still forwards the query.
+  selection, crawling, or synthesis. A byte budget alone selects
+  compact mode on this tool. Explicit legacy mode rejects a budget. In
+  compact and full modes Tavily gets the query only with
+  `chunks_per_source`. Otherwise the server can select passages from
+  all returned text. Legacy still forwards the query.
 - `web_crawl`: a Firecrawl crawl from one public URL, using existing
   depth presets and bounded polling.
 - `web_map`: Firecrawl URL discovery without page-content crawling.
@@ -106,6 +106,24 @@ title and snippet. The response lists every provider's outcome,
 latency and reported usage; a provider that fails is reported there
 beside partial results, and the call fails only when every provider
 failed. Oversized results are retained through `result_read`.
+
+## Optional Exa recovery
+
+Set `fallback_provider` to `exa` to allow **one additional paid
+request** after a blank Tavily or Firecrawl read, a Firecrawl API 429,
+or its cooldown. Both readers must be configured. This reserves $0.001
+against the Exa cap. A cached response adds no charge. The primary
+attempt may already have cost credits. The Exa copy can be stale.
+Check `metadata.recovery` for the original error and usage. No
+automatic recovery runs by default or for known target failures.
+
+- `web_read` accepts this on one URL string without explicit format or
+  chunks. Omitted mode implies compact. Explicit legacy is invalid.
+  The alternate gets only the remaining primary timeout.
+- `search_and_read` tries the first eligible URL in ranking order only
+  when no read succeeded and the existing deadline and request budget
+  allow it. Check the actual reader on the source. Other failures
+  remain.
 
 ## Archive fallback for gone pages
 
