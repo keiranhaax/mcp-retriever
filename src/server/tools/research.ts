@@ -49,6 +49,7 @@ import {
 	type ResearchRoute,
 } from '../research_budget.js';
 import { read_only_annotations } from './define_tool.js';
+import { omitted_doc_versions } from './documentation_versions.js';
 import { observed_tool } from './observed_tool.js';
 import { run_provider_call } from './provider_call.js';
 import { defaulted_integer } from './tool_inputs.js';
@@ -244,9 +245,6 @@ const public_hit = (url: string) =>
 	);
 
 const ranker = (input: Input) => {
-	const preferred = (input.prefer_domains ?? []).map(
-		(item) => parse_domain_filter(item)!,
-	);
 	const words = [
 		...new Set(
 			input.objective
@@ -263,11 +261,6 @@ const ranker = (input: Input) => {
 		].join(' ');
 		const lower = lead.toLowerCase();
 		return (
-			(preferred.some((filter) =>
-				matches_domain_filter(hit.url, filter),
-			)
-				? 100
-				: 0) +
 			missing.filter((i) => lead.includes(input.required_terms![i]))
 				.length *
 				10 +
@@ -336,9 +329,11 @@ const gather = async (
 		default_modes[input.extract_provider],
 	)!;
 	const rank = ranker(input);
-	const seen = new Set(
-		state.sources.map((source) => canonical_key(source.url)),
+	const domains = (input.prefer_domains ?? []).map(
+		(item) => parse_domain_filter(item)!,
 	);
+	const prefers = (url: string) =>
+		domains.some((filter) => matches_domain_filter(url, filter));
 	const { sources } = state;
 	let reads = sources.filter(
 		(source) => source.status !== 'skipped',
@@ -405,6 +400,10 @@ const gather = async (
 			extract_provider: input.extract_provider,
 		};
 		const { missing_terms } = coverage(input, sources);
+		const seen = new Set(
+			sources.map((source) => canonical_key(source.url)),
+		);
+		const repeated = [];
 		const queue = [];
 		for (const [index, hit] of filter_by_domains(
 			found,
@@ -429,7 +428,11 @@ const gather = async (
 				});
 				continue;
 			}
+			// A recurring hit can still establish which edition was
+			// requested, even if its earlier read failed.
+			const preferred = prefers(hit.url);
 			if (seen.has(key)) {
+				repeated.push({ key, preferred });
 				state.duplicates_removed++;
 				continue;
 			}
@@ -438,13 +441,37 @@ const gather = async (
 				hit,
 				key,
 				position,
-				score: rank(hit, missing_terms),
+				preferred,
+				score: (preferred ? 100 : 0) + rank(hit, missing_terms),
 			});
 		}
-		// Ties preserve provider rank. Exhaust unread hits before the next query.
-		for (const { hit, key, position } of queue.sort(
-			(a, b) => b.score - a.score,
-		)) {
+		// A saved page can cover another edition only when it is
+		// eligible under this query's site restrictions.
+		const saved = filter_by_domains(
+			sources.flatMap(({ status, url }) =>
+				status === 'ok' && url ? [{ url }] : [],
+			),
+			plan.include,
+			plan.exclude,
+		);
+		// Ties preserve provider rank, including among version spellings.
+		queue.sort((a, b) => b.score - a.score);
+		const omitted = omitted_doc_versions(
+			[
+				...saved.map(({ url }) => ({
+					key: canonical_key(url),
+					preferred: prefers(url),
+				})),
+				...queue,
+				...repeated,
+			],
+			plan.query,
+			input.objective,
+			...(input.required_terms ?? []),
+		);
+		// Exhaust unread hits before the next query.
+		for (const { hit, key, position } of queue) {
+			if (omitted.has(key)) continue;
 			const stop = gap();
 			if (stop) return stop;
 			const source: Sources[number] = {

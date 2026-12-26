@@ -48,6 +48,19 @@ further work only to fill a gap.
   or failed pages remain in the evidence. The next unused candidate is
   tried before another search. There is no alternate reader or
   automatic provider switch.
+- For
+  [documentation versions](structured-search-workflow.md#documentation-versions),
+  name the release in the query, objective or required terms. A
+  preferred path can select an edition when no named version matches.
+  The tool considers successful pages from earlier queries, including
+  after a pause, when they meet the current site restrictions. A saved
+  page can already cover a requested edition even if its directory
+  changes from `/v2/` to `/2/` in a later result. A skipped edition
+  keeps its original position in the hit count and uses no read. If a
+  failed page appears again, it still participates in version
+  selection. It is neither retried nor counted as evidence. If the
+  source target remains unmet, the task can pause, try the next
+  supplied query or end with a gap under the existing limits.
 - `target_sources` defaults to one distinct nonblank text. Texts
   differing only in surrounding whitespace count once. Up to eight
   `required_terms` of 100 characters each are checked literally and

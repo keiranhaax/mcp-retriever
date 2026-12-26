@@ -1075,6 +1075,372 @@ it('reads one page once however the search spells its URL', async () => {
 	});
 });
 
+const current = 'https://docs.python.org/3/library/functools.html';
+const archived = 'https://docs.python.org/3.3/library/functools.html';
+const related = 'https://docs.python.org/3/howto/functional.html';
+
+it.each([
+	['Python functools lru_cache maxsize documentation', current],
+	['Python 3.3 functools', archived],
+	['Python 3.30 functools', current],
+	['current Python 3 functools', current],
+	['Python 3.3.1 functools', archived],
+	['Python functools -3.3', current],
+	['functools NOT 3.3', current],
+	['functools NOT (3.2 OR 3.3)', current],
+	['functools NOT (3.3 OR 3.2)', current],
+	['functools NOT (3.2 OR (3.1 OR 3.3))', current],
+	['functools NOT (3.2 OR 3.1) 3.3', archived],
+	['functools (NOT 3.3)', current],
+	['functools (NOT (3.2 OR 3.1) AND 3.3)', archived],
+	['functools -(3.2 OR 3.3)', current],
+	['functools NOT intitle:"Python 3.3"', current],
+	['functools intitle:"Python 3.3"', archived],
+	[
+		'Compare 2 approaches to current working directory detection in Python 3.3',
+		archived,
+	],
+	['functools -"Python 3.3"', current],
+	['latest Python 3.3 documentation', archived],
+	['Python 3.3 get current working directory', archived],
+	[
+		'Python 3.3 script directory vs current working directory',
+		archived,
+	],
+	[
+		'Current working directory versus script directory in Python 3.3',
+		archived,
+	],
+	[
+		'Python 3.3 how to compare the current working directory with another path',
+		archived,
+	],
+	[
+		'Compare current working directory examples for Python 3.3',
+		archived,
+	],
+	['Python "3.3" functools', archived],
+])(
+	'chooses one edition before paying for %s',
+	async (query, chosen) => {
+		respond([current, archived, archived + '#toc', related]);
+		const result = parsed(
+			await call('search_and_read', {
+				...args,
+				query: query + ' site:docs.python.org',
+				max_sources: 2,
+				usage_receipt: true,
+			}),
+		);
+		expect(result.sources.map((row: any) => row.url)).toEqual([
+			chosen,
+			related,
+		]);
+		expect(result.metadata).toMatchObject({
+			considered_hits: 4,
+			duplicates_removed: 1,
+			sources_omitted: 1,
+			usage_receipt: { http_attempts: 3 },
+		});
+		expect(
+			fetch_mock.mock.calls
+				.slice(1)
+				.map(([, options]) => JSON.parse(options.body).urls[0]),
+		).toEqual([chosen, related]);
+	},
+);
+
+it.each([
+	'Compare Python 3.3 vs current functools',
+	'Compare Python 3.3 vs latest functools',
+	'Python 3.3 vs. current',
+	'Compare Python 3.3 to current',
+	'Compare current with Python 3.3',
+	'Compare Python 3 with 3.3 functools',
+	'Compare Python 3.3 and Python 3',
+])('keeps the two relevant editions for %s', async (query) => {
+	respond([archived.replace('3.3', '3.2'), archived, current]);
+	const result = parsed(
+		await call('search_and_read', {
+			...args,
+			query,
+			max_sources: 2,
+		}),
+	);
+	expect(result.sources.map((row: any) => row.url)).toEqual([
+		archived,
+		current,
+	]);
+});
+
+it.each([
+	[
+		['2.7', '3.3', '3'],
+		['3.3', '3'],
+	],
+	[['3.2', '3.1', '3.3'], ['3.3']],
+])(
+	'does not fill a comparison with other releases from %j',
+	async (versions, expected) => {
+		const guide = (version: string) =>
+			archived.replace('/3.3/', '/' + version + '/');
+		respond(versions.map(guide));
+		await call('search_and_read', {
+			...args,
+			query: 'Compare Python 3.3 vs current functools',
+			max_sources: 2,
+		});
+		expect(
+			fetch_mock.mock.calls
+				.slice(1)
+				.flatMap(([, opts]) => JSON.parse(opts.body).urls),
+		).toEqual(expected.map(guide));
+	},
+);
+
+it.each([
+	['https://example.test/3/guide', 'https://example.test/3.3/guide'],
+	[current, archived + '?edition=print'],
+	[current, archived + '#/another'],
+	[current, archived.replace('.org', '.net')],
+	[current, archived.replace('/3.3/', '/es/3.3/')],
+	[archived, archived.replace('3.3', '3.4')],
+])('keeps distinct hits %s and %s', async (a, b) => {
+	respond([a, b]);
+	const result = parsed(await call('search_and_read'));
+	expect(result.sources.map((row: any) => row.url)).toEqual([a, b]);
+	expect(fetch_mock).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+	['Getting started', 'stable'],
+	['Show 2 examples', 'stable'],
+	['Compare 2 examples', 'stable'],
+	['Compare 2 examples with 3 scenarios', 'stable'],
+	['Getting started v2', 'v2'],
+])(
+	'selects the documentation path for %s',
+	async (query, version) => {
+		const page = (v: string) =>
+			'https://example.test/docs/en/' + v + '/start';
+		respond([page('v2'), page('stable')]);
+		const result = parsed(
+			await call('search_and_read', { ...args, query }),
+		);
+		expect(result.sources.map((row: any) => row.url)).toEqual([
+			page(version),
+		]);
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+	},
+);
+
+it.each([
+	'stable vs latest',
+	'latest vs stable',
+	'current working directory in stable vs latest',
+	'Compare stable vs latest. How to get the current working directory?',
+	'Compare stable vs latest and show the current working directory',
+	'Stable vs latest. Compare relative vs absolute paths in the current working directory',
+	'current working directory in latest versus stable',
+	'current working directory in v2 vs stable vs latest',
+	'current working directory in stable vs v2 vs latest',
+])('keeps both requested channels for %s', async (query) => {
+	const stable = 'https://docs.example.test/stable/guide';
+	const latest = 'https://docs.example.test/latest/guide';
+	respond([
+		'https://docs.example.test/current/guide',
+		stable,
+		latest,
+	]);
+	const result = parsed(
+		await call('search_and_read', {
+			...args,
+			query,
+			max_sources: 2,
+		}),
+	);
+	expect(result.sources.map((row: any) => row.url)).toEqual([
+		stable,
+		latest,
+	]);
+	expect(result.metadata.sources_omitted).toBe(1);
+});
+
+const guide_url = (edition: string) =>
+	'https://docs.example.test/' + edition + '/guide';
+
+it('leaves different paths with the same label in order without an edition request', async () => {
+	const urls = ['v2', '2'].map(guide_url);
+	respond(urls);
+	const result = parsed(await call('search_and_read'));
+	expect(result.sources.map((row: any) => row.url)).toEqual(urls);
+});
+
+it('keeps a gap when the only requested version has two paths', async () => {
+	respond(['v2', '2'].map(guide_url));
+	const result = parsed(
+		await call('search_and_read', {
+			...args,
+			query: 'v2 vs latest',
+			max_sources: 2,
+		}),
+	);
+	expect(result.sources.map((row: any) => row.url)).toEqual([
+		guide_url('v2'),
+	]);
+	expect(result.metadata.sources_omitted).toBe(1);
+});
+
+it.each([
+	['v2', '2'],
+	['2', 'v2'],
+])(
+	'uses one comparison slot for %s and %s without merging canonical keys',
+	async (first, other) => {
+		respond([
+			guide_url(first),
+			guide_url(first) + '#toc',
+			guide_url(other),
+			guide_url('latest'),
+		]);
+		const result = parsed(
+			await call('search_and_read', {
+				...args,
+				query: 'v2 vs v3 vs latest',
+				max_sources: 2,
+			}),
+		);
+		expect(
+			fetch_mock.mock.calls
+				.slice(1)
+				.flatMap(([, options]) => JSON.parse(options.body).urls),
+		).toEqual([guide_url(first), guide_url('latest')]);
+		expect(result.metadata).toMatchObject({
+			considered_hits: 4,
+			duplicates_removed: 1,
+			sources_omitted: 1,
+		});
+	},
+);
+
+it.each([
+	'(v2 vs v3) AND (stable vs latest)',
+	'(stable vs latest) AND (v2 vs v3)',
+])('keeps both explicit comparisons for %s', async (query) => {
+	const urls = ['v2', 'v3', 'stable', 'latest'].map(guide_url);
+	respond([guide_url('current'), ...urls]);
+	const result = parsed(
+		await call('search_and_read', {
+			...args,
+			query: 'current working directory in ' + query,
+			max_sources: 4,
+		}),
+	);
+	expect(result.sources.map((row: any) => row.url)).toEqual(urls);
+	expect(result.metadata.sources_omitted).toBe(1);
+});
+
+it.each(['v2 vs v3 vs latest', 'latest versus v3 vs v2'])(
+	'keeps available endpoints when the middle release is absent in %s',
+	async (query) => {
+		const urls = ['v2', 'latest'].map(
+			(name) => 'https://docs.example.test/' + name + '/guide',
+		);
+		respond(['https://docs.example.test/current/guide', ...urls]);
+		const result = parsed(
+			await call('search_and_read', {
+				...args,
+				query,
+				max_sources: 2,
+			}),
+		);
+		expect(result.sources.map((row: any) => row.url)).toEqual(urls);
+		expect(result.metadata.sources_omitted).toBe(1);
+	},
+);
+
+it.each([
+	'v2 vs stable vs latest',
+	'stable vs v2 vs latest',
+	'latest versus stable vs v2',
+])('keeps all editions in the comparison %s', async (query) => {
+	const urls = ['v2', 'stable', 'latest'].map(
+		(name) => 'https://docs.example.test/' + name + '/guide',
+	);
+	respond(['https://docs.example.test/current/guide', ...urls]);
+	const result = parsed(
+		await call('search_and_read', {
+			...args,
+			query: 'current working directory in ' + query,
+			max_sources: 3,
+		}),
+	);
+	expect(result.sources.map((row: any) => row.url)).toEqual(urls);
+});
+
+it.each([
+	['3.3 vs current', 'stable', '3.3'],
+	['v2 vs current', 'stable', 'v2'],
+	['current vs version 2', 'latest', 'v2'],
+])(
+	'keeps the single rolling guide for %s',
+	async (query, channel, version) => {
+		const urls = [channel, version].map(
+			(name) => 'https://docs.example.test/' + name + '/guide',
+		);
+		respond(urls);
+		const result = parsed(
+			await call('search_and_read', { ...args, query }),
+		);
+		expect(result.sources.map((row: any) => row.url)).toEqual(urls);
+	},
+);
+
+it('does not let an inaccessible or out-of-window edition hide a readable hit', async () => {
+	respond([
+		current.replace('https://', 'https://user@'),
+		archived,
+		current,
+	]);
+	const result = parsed(
+		await call('search_and_read', {
+			...args,
+			max_sources: 1,
+			search_limit: 2,
+		}),
+	);
+	expect(result.sources).toMatchObject([
+		{ status: 'error', error: { kind: 'bad_input' } },
+		{ url: archived, status: 'ok' },
+	]);
+	expect(fetch_mock).toHaveBeenCalledTimes(2);
+});
+
+it('deduplicates unsafe aliases separately from readable pages', async () => {
+	respond([
+		'https://localhost/guide#one',
+		'https://localhost/guide#two',
+		first,
+	]);
+	const result = parsed(await call('search_and_read'));
+	expect(result.sources).toMatchObject([
+		{ status: 'error' },
+		{ status: 'ok', url: first },
+	]);
+	expect(result.metadata.duplicates_removed).toBe(1);
+	expect(fetch_mock).toHaveBeenCalledTimes(2);
+});
+
+it('keeps valid documentation when a malformed hit spells its canonical key', async () => {
+	respond([current.slice('https://'.length), current, archived]);
+	const result = parsed(await call('search_and_read'));
+	expect(result.sources).toMatchObject([
+		{ status: 'error' },
+		{ status: 'ok', url: current },
+	]);
+	expect(fetch_mock).toHaveBeenCalledTimes(2);
+});
+
 it('does not spend a source slot on a hit it cannot read', async () => {
 	respond([
 		'https://user:PRIVATE_URL_PASSWORD@127.0.0.1/secret',

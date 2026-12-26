@@ -1,3 +1,4 @@
+import { omitted_doc_versions } from './documentation_versions.js';
 import { observed_tool } from './observed_tool.js';
 import {
 	enable_usage_receipt,
@@ -218,22 +219,30 @@ export const register_search_and_read = (
 							found,
 							plan.include,
 							plan.exclude,
-						);
+						).slice(0, search_limit);
 						const seen = new Set<string>();
-						let duplicates_removed = 0;
+						const candidates = hits.flatMap((hit) => {
+							const canonical = canonical_key(hit.url);
+							const key =
+								hit.url.length <= 4096 && is_valid_url(hit.url)
+									? canonical
+									: undefined;
+							// Raw invalid text can equal a valid scheme-less key.
+							const identity = key ?? '//' + (canonical ?? hit.url);
+							if (seen.has(identity)) return [];
+							seen.add(identity);
+							return [{ hit, key }];
+						});
+						const omitted = omitted_doc_versions(
+							candidates,
+							plan.query,
+						);
 						const sources: SearchReadResult['sources'] = [];
 						// Indexes of sources still to read, in ranked order.
 						const pending: number[] = [];
-						// Spellings of one page share a key; the first hit's URL
-						// is the one read. Only readable hits take a slot.
-						for (const hit of hits.slice(0, search_limit)) {
-							const key = canonical_key(hit.url) ?? hit.url;
-							if (seen.has(key)) {
-								duplicates_removed++;
-								continue;
-							}
-							seen.add(key);
-							if (pending.length >= max_sources) continue;
+						for (const { hit, key } of candidates) {
+							if (pending.length >= max_sources) break;
+							if (key && omitted.has(key)) continue;
 							const source: SearchReadResult['sources'][number] = {
 								id: `/sources/${sources.length}`,
 								url: hit.url,
@@ -244,7 +253,7 @@ export const register_search_and_read = (
 								extract_provider,
 							};
 							sources.push(source);
-							if (!is_valid_url(hit.url) || hit.url.length > 4096) {
+							if (!key) {
 								delete source.url;
 								delete source.title;
 								delete source.snippet;
@@ -448,9 +457,9 @@ export const register_search_and_read = (
 								max_requests,
 								max_sources,
 								search_limit,
-								duplicates_removed,
-								considered_hits: Math.min(hits.length, search_limit),
-								sources_omitted: seen.size - sources.length,
+								duplicates_removed: hits.length - candidates.length,
+								considered_hits: hits.length,
+								sources_omitted: candidates.length - sources.length,
 								complete:
 									!provider_partial(found) &&
 									sources.length > 0 &&

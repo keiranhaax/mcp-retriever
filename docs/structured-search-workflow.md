@@ -137,19 +137,18 @@ Required: `query`, `search_provider`, `extract_provider`.
 }
 ```
 
-The tool preserves provider ordering and reads each page once. Hits
-are compared after normalization: scheme, a leading `www.`, default
-ports, host case, a trailing slash, tracking parameters, query order,
-percent-escape case and fragments are ignored, except hash routes
-(`#/`, `#!`), which name different pages. Redirects are not followed.
-The first hit's URL is read; later spellings count in
-`duplicates_removed`. Only readable hits count toward the source cap:
-an unsafe or invalid URL is reported as a `bad_input` source and the
-next readable hit takes its place. A hit that fails when read keeps
-its slot. No additional search is made. Up to four selected sources
-are read at once, and each read holds one request of the budget before
-it starts, so request accounting, per-source errors, and cancellation
-stay predictable. This is not batch-optimized.
+The tool keeps provider order among eligible hits and reads each page
+once. It ignores scheme, a leading `www.`, default ports, host case, a
+trailing slash, tracking parameters, query order, percent-escape case
+and fragments, except hash routes (`#/`, `#!`), which name different
+pages. Redirects are not followed. The first readable URL represents
+the page. Later spellings count in `duplicates_removed`. An unsafe or
+invalid URL is reported as a `bad_input` source. The next readable hit
+takes its place. A hit that fails when read keeps its slot. No
+additional search is made. Up to four selected sources are read at
+once, and each read holds one request of the budget before it starts,
+so request accounting, per-source errors, and cancellation stay
+predictable. This is not batch-optimized.
 
 Only basic extraction is used. Recovery through `fallback_provider` is
 opt-in and can add one paid attempt. There is no synthesized answer,
@@ -165,6 +164,39 @@ uncounted. Provider-internal page fetches and billing are outside this
 count. Caller cancellation and workflow deadlines propagate through
 existing HTTP, retry and concurrency helpers. Once exhausted/aborted,
 further sources are marked skipped instead of starting new requests.
+
+### Documentation versions
+
+When the search returns multiple editions of the same documentation
+page, specify a version in the query. For example,
+`Python 3.3 functools` prefers the `/3.3/` guide. A patch such as
+`3.3.1` can use the `/3.3/` guide if the exact patch page is absent.
+Use `v2` or `version 2` to distinguish a major release from a count.
+To compare editions, put `vs` between their names, as in
+`Python 3.3 vs current functools` or `stable vs latest`. If the hits
+for `v2 vs v3 vs latest` include only `v2` and `latest`, both remain
+eligible. A specific number or explicit comparison takes precedence
+over a word such as "current" elsewhere in the query.
+
+When a requested edition appears under both `/2/` and `/v2/` on the
+same page, one path represents that release. The first eligible hit in
+the workflow's ranking wins. The other path counts as an omission.
+Without an edition request, those paths remain distinct.
+
+By default, Retriever prefers a `stable`, `latest` or `current`
+directory, or a major series such as `/3/` over `/3.3/`. It only
+compares matching pages on documentation hosts such as
+`docs.example.org` or under paths such as `/docs/`. The locale,
+remaining path, meaningful query and hash route must match. It leaves
+unrelated pages and ambiguous numbered releases in provider order.
+Check the returned URL and text for applicability. Directory names
+cannot prove freshness.
+
+An excluded edition counts in `sources_omitted`. Its slot can go to
+another page within `search_limit`. With only those two editions the
+tool can return one source even when `max_sources` is two. If the
+selected read fails, the workflow reports the failure. It does not
+automatically switch to a different release.
 
 ### Usage receipts
 
