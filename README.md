@@ -90,8 +90,11 @@ lists; Brave, Tavily and SearXNG read them from the query.
 The server ships its own usage guide: which tool and provider to pick,
 how to page large results, and how to avoid repeating paid jobs. Any
 client can read it as the resource
-`skill://retriever-research/SKILL.md`. Its source is
-[`skills/retriever-research/SKILL.md`](https://github.com/keiranhaax/mcp-retriever/blob/main/skills/retriever-research/SKILL.md).
+`skill://retriever-research/SKILL.md`. The
+[full guide](https://github.com/keiranhaax/mcp-retriever/blob/main/skills/retriever-research/SKILL.md)
+covers the general catalog. The `daily` and `bounded` presets serve
+shorter guides for their tools.
+
 The server also sends short instructions that point at the guide: in
 its `initialize` result, over stdio and through the HTTP guard, and in
 its `server/discover` answer through the guard.
@@ -110,8 +113,11 @@ its `server/discover` answer through the guard.
   build from source and run checks.
 
 Each server instance shares one trust boundary. Do not use its result
-store for mutually untrusted clients. Spending caps depend on
-provider-reported usage, not estimated costs.
+store for mutually untrusted clients. Ordinary spending caps track
+provider-reported usage. The separate
+[bounded research preset](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/bounded-research.md)
+also reserves estimated costs before each provider request, including
+retries.
 
 ## License and origins
 

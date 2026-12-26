@@ -6,6 +6,23 @@
  * because tmcp needs it at construction, before tools register, so it
  * says that only configured tools are listed instead of naming them.
  */
+export const bounded_instructions = [
+	'Use research for evidence and result_read for local follow-ups. Use only listed providers.',
+	'Separate the objective from up to three queries. Set explicit USD and Tavily credit ceilings. Check stop_reason, missing_terms and remaining. A retry can cost money.',
+	'Resume only if can_resume is true. Repeat the original input with continuation set to result_id. Never retry a paid start automatically.',
+	'Guide at skill://retriever-research/SKILL.md. Health and spend at retriever://providers/status.',
+].join('\n');
+
+export const bounded_guide = [
+	'---',
+	'name: retriever-research',
+	'description: Collect evidence under explicit task limits.',
+	'---',
+	bounded_instructions,
+	'One query runs by default. Increase queries_per_call only to fill a gap. missing_terms contains zero-based required_terms indices. These are literal checks. Verify the conclusion yourself.',
+	'Use result_read with result_id and operation=sources, then find or verify with source_id. Quote offsets count UTF-16 units from zero, end excluded. Page the saved JSON for attempts and usage_receipt. A verified quote checks stored wording only.',
+].join('\n');
+
 export const daily_instructions = [
 	'Use only listed tools and configured providers.',
 	'Find links with web_search, merge rankings with web_search_fused or get pages with search_and_read. For a quick check try two sources, eight requests and 15 seconds.',
@@ -20,6 +37,7 @@ export const daily_guide = [
 	'description: Read and search with the daily toolkit.',
 	'---',
 	daily_instructions,
+	'For a pinned file use github_search with search_type=file, query=owner/repo, path and ref (tag or full commit). Cite the returned line URL. On search_and_read, usage_receipt=true counts attempts, cache hits and usage by account. Unknown charges can remain.',
 	'For web_read, a byte budget alone selects compact mode. Use response_mode full for tables or long quotes. Leave Tavily chunks unset to keep the whole returned page.',
 	'For result_read pass next_offset as offset and next_byte_offset as byte_offset. Join byte continuations directly. Join ordinary line pages with a newline.',
 	'Set retain=true on web_read (implies compact) or search_and_read to save small replies too. Use result_read with result_id and operation=sources, then find with source_id and find. Pass next_start as start. match_count covers this page of one source. For verify give source_id, start, end and quote. Require operation=verify and verified=true. Offsets count UTF-16 units from zero, end excluded. Check text_kind. This checks saved wording only. Page large or legacy saves. An expired save may require a new paid read.',

@@ -17,8 +17,9 @@ discovery for the current schema.
   fusion; see below.
 - `ai_search`: cited answers and research through Exa, Brave Answers,
   Tavily Research, Linkup, or Context.dev Answers.
-- `github_search`: search public GitHub code, repositories, and users
-  with standard GitHub qualifiers.
+- `github_search`: search GitHub code, repositories, and users with
+  standard qualifiers, or
+  [read a file at a tag or commit](#pinned-github-files).
 - `web_extract`: use Tavily extraction, Exa contents/similar pages,
   Context.dev highlights or markdown, or Firecrawl scrape, summarize,
   crawl, map, extract, actions, and search. Actions return a page
@@ -29,6 +30,10 @@ discovery for the current schema.
 
 ### Focused tools
 
+- Use [`research`](bounded-research.md) in the `bounded` preset to
+  collect evidence under separate task limits. It returns coverage
+  gaps, receipts, a stop reason and a saved result. Other presets keep
+  their existing tool lists.
 - `web_read`: basic public-URL reading via Tavily, Exa, Firecrawl, or
   Context.dev highlights (which need a `query`), without mode
   selection, crawling, or synthesis. A byte budget alone selects
@@ -78,6 +83,11 @@ or batch efficiency. See
 [contracts and offline evaluation](structured-search-workflow.md) for
 limits, compatibility boundaries, and the measured tradeoffs.
 
+Set `usage_receipt: true` on `search_and_read` for a
+[usage breakdown](structured-search-workflow.md#usage-receipts) by
+account. It includes retries and cache hits. Missing charges remain
+unknown.
+
 `search_and_read` applies top-level site restrictions before choosing
 pages to read. A Firecrawl target HTTP error is a per-source error.
 The canonical result retains its body, but passage selection skips it.
@@ -89,6 +99,45 @@ When this server's own per-provider request queue is full, a tool
 returns a `queue_full` error instead of waiting. The provider was not
 contacted, so the refusal never counts against its health or starts a
 cooldown; retry shortly.
+
+## Pinned GitHub files
+
+Use `github_search` with the repository in `query` and a known path.
+For example, to read lines 1 through 10 of a tagged file, send
+
+```json
+{
+	"search_type": "file",
+	"query": "octocat/Hello-World",
+	"ref": "v1.0",
+	"path": "README",
+	"start_line": 1,
+	"end_line": 10
+}
+```
+
+The example illustrates the input shape. Supply an existing tag or a
+full 40-character commit SHA. A missing tag fails even if a branch has
+the same name. Omit `sort` and `limit`. The response links the
+returned lines to the resolved `commit_sha`. Lines start at 1 and
+include both endpoints. Omit `end_line` to read as many whole lines as
+fit. If `truncated` is true, use the returned commit and the next line
+number to keep reading the same revision. When false, the requested
+range is complete. Only `start_line=1` and `end_line=total_lines`
+together indicate a whole file.
+
+One read uses up to three GitHub API requests under one deadline. An
+exhausted quota stops further requests. The limits are 512 KiB per API
+response, 256 KiB of decoded text and 200 lines per excerpt with at
+most 16 KiB of escaped content. Binary files are unsupported. Limit
+the [GitHub token](configuration.md#github-token) to the repositories
+your clients may read.
+
+Use a regular file for line citations. The
+[GitHub Contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content)
+can return the target text for a link within the same repository.
+Retriever rejects explicit symlink and submodule records, but cannot
+identify every link GitHub resolves before responding.
 
 ## Multi-provider fused search
 

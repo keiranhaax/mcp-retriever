@@ -82,7 +82,7 @@ const sources_from = (document: unknown): Catalog | undefined => {
 				url: source.url,
 				title: source.title,
 				text: source.content,
-				partial: source.status !== 'ok',
+				partial: source.status !== 'ok' || source.truncated === true,
 				text_kind:
 					source.extract_provider === 'context'
 						? 'excerpt'

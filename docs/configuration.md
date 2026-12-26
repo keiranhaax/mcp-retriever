@@ -280,9 +280,12 @@ establish spending or the value of a quote.
 preserves the full configured catalog; `none` leaves only
 `result_read`. Use `daily` alone for up to twelve routine tools,
 including the two mixed extraction tools. It still permits paid
-operations within those tools. Excluded tools cannot be discovered or
-called. Mixed-purpose legacy tools require every relevant group.
-Empty/invalid values reject startup. See
+operations within those tools. Use `bounded` alone for the
+[experimental research workflow](bounded-research.md) and local
+`result_read`. This is the only preset with a tool named `research`.
+The ordinary `research` group retains its existing tools. Excluded
+tools cannot be discovered or called. Mixed-purpose legacy tools
+require every relevant group. Empty/invalid values reject startup. See
 [focused-tool and group contracts](focused-tools-and-groups.md) for
 mappings, examples, and limits of this control. It is not per-user
 authorization or a provider-spend limit.
@@ -303,7 +306,18 @@ under `context_dev`, inside the `context` family. Periods are UTC days
 and months; USD and credits are tracked separately and never
 converted. A malformed entry or an unknown account fails startup with
 the list of valid names, and startup prints one line for each cap that
-no reported usage can reach, which can only block at `0`.
+no reported usage can reach in the ordinary ledger.
+
+The
+[bounded research preset](bounded-research.md#prices-and-accounting)
+also applies positive account limits to durable estimates, including
+Brave web searches without usage reports. Its separate ledger tracks
+unconfirmed charges. With caps enabled, the regular ledger also
+receives each recognized bounded report, including failed retries and
+reports that arrived while SQLite was locked. That ledger retains the
+subtotal from other tools to avoid double counting after a preset
+change. The startup warnings and the status resource describe the
+regular ledger. Its rules follow below.
 
 Only provider-reported usage from real requests counts. Exa returns
 USD, as does Brave Answers via its total cost header. Other Brave
@@ -360,8 +374,8 @@ Some paid work is never counted, because nothing reports its usage: a
 Tavily research job that is started and never polled to its end, a
 `web_search_fused` provider cut off by the grace period or the
 deadline, and the pages a call had already received when the client
-cancelled it. Providers that report no usage can only be stopped with
-a cap of `0`.
+cancelled it. To block ordinary calls that never report usage, set a
+cap of `0` on the corresponding account.
 
 Running totals persist in `spend-ledger.json` inside the result
 directory (mode `0600`, atomic writes). If a write fails, on a full

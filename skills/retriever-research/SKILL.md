@@ -17,7 +17,14 @@ tool's input schema is the authority on its providers and options.
   `search_provider` and `extract_provider` you name. For a quick check
   try Brave search, Exa extraction, `max_sources=2`, `max_requests=8`
   and `timeout_ms=15000`. Leave room for retries. A shorter deadline
-  can still cost credits.
+  can still cost credits. Request `usage_receipt=true` for attempts,
+  cache hits and usage by account. Check `unknown` before comparing
+  costs. If the reply is shortened, page the saved JSON for the
+  receipt.
+- `research`: available only in the bounded preset. Supply an
+  objective, focused queries, providers and explicit spending limits.
+  Read `stop_reason` before using a continuation. Reuse saved evidence
+  with `result_read`.
 - `web_search`: find pages. Brave for search operators, Exa for
   semantic or deep search, Tavily for factual results, Context.dev for
   highlights, You.com as a fast fallback, SearXNG when configured.
@@ -45,7 +52,10 @@ tool's input schema is the authority on its providers and options.
   Context.dev, and plain-text answers from Brave Answers. Use it to
   get oriented. Whether you get citations depends on the provider.
 - `github_search`: code, repositories and users, with GitHub search
-  qualifiers.
+  qualifiers. For a specific file use `search_type=file`,
+  `query=owner/repo`, `path` and `ref` (exact tag or full commit).
+  Cite regular files using the returned commit URL and line range. A
+  whole file requires `start_line=1` and `end_line=total_lines`.
 - `brave_news_search`: recent news with freshness filters.
 - `brave_media_search`: image and video results.
 - `brave_llm_context`: dense grounding passages from several pages in

@@ -207,6 +207,73 @@ const status = async () => {
 	return JSON.parse(response.result.contents[0].text);
 };
 
+it('returns an opt-in usage receipt for this workflow without changing provider work', async () => {
+	respond();
+	const ordinary = parsed(await call('search_and_read'));
+	expect(ordinary.metadata).not.toHaveProperty('usage_receipt');
+	const reply = await call('search_and_read', {
+		...args,
+		usage_receipt: true,
+	});
+	expect(reply.result?.isError).not.toBe(true);
+	const data = parsed(reply);
+	expect(data.metadata.usage_receipt).toMatchObject({
+		operations: 3,
+		refused: 0,
+		http_attempts: 3,
+		cache_hits: 0,
+		accounts: { tavily: { http_attempts: 3, unknown: true } },
+	});
+	expect(reply.result.structuredContent.data).toEqual(data);
+	expect(data.sources).toEqual(ordinary.sources);
+	expect(fetch_mock).toHaveBeenCalledTimes(6);
+});
+
+it('retains the full usage receipt under a tight output limit and pages it without a new request', async () => {
+	respond();
+	const reply = await call('search_and_read', {
+		...args,
+		usage_receipt: true,
+		retain: true,
+		output_budget_bytes: 2048,
+	});
+	expect(
+		Buffer.byteLength(JSON.stringify(reply.result)),
+	).toBeLessThanOrEqual(2048);
+	const data = parsed(reply);
+	expect(data.result_id).toEqual(expect.any(String));
+	const stored = JSON.parse(
+		parsed(await call('result_read', { result_id: data.result_id }))
+			.content,
+	);
+	expect(stored.metadata.usage_receipt).toMatchObject({
+		http_attempts: 3,
+		operations: 3,
+	});
+	expect(stored.sources).toHaveLength(2);
+	expect(fetch_mock).toHaveBeenCalledTimes(3);
+});
+
+it('keeps a failed search receipt separate from the public error classification', async () => {
+	fetch_mock.mockResolvedValueOnce(
+		Response.json({}, { status: 401 }),
+	);
+	const reply = await call('search_and_read', {
+		...args,
+		usage_receipt: true,
+	});
+	expect(reply.result.isError).toBe(true);
+	expect(reply.result.structuredContent.error.kind).toBe(
+		'authentication',
+	);
+	expect(reply.result._meta.retriever.usage_receipt).toMatchObject({
+		operations: 1,
+		http_attempts: 1,
+		accounts: { tavily: { unknown: true } },
+	});
+	expect(fetch_mock).toHaveBeenCalledTimes(1);
+});
+
 it('counts validated handlers separately from provider operations, HTTP attempts and local calls', async () => {
 	respond();
 	await call('search_and_read', { ...args, max_sources: 0 });

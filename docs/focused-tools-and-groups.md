@@ -48,8 +48,12 @@ instance; this phase does not change the live deployment.
 
 Accepted values:
 
-- Unset or exactly `all`: every configured tool, including focused
-  tools.
+- Unset or exactly `all` enables every configured group, including the
+  focused tools.
+- Exactly `bounded` enables `result_read` and, with a supported
+  searcher and reader, the experimental
+  [`research` tool](bounded-research.md). It is separate from the
+  `research` group and unavailable under `all`.
 - Exactly `daily` enables up to twelve tools with configured
   providers. These are `web_search`, `web_search_fused`,
   `search_and_read`, `web_read`, `web_extract`, `context_web_extract`,

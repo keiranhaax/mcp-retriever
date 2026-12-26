@@ -150,15 +150,25 @@ export const run_provider_call = async <T>(
 	// teaches the estimate nothing.
 	let observed: SpendUsage | null | undefined;
 	try {
+		const receipt = note_operation('started')?.track(
+			call.provider,
+			run,
+			call.max_usage,
+		);
 		try {
-			note_operation('started');
 			result = await with_http_usage(
 				call.provider,
-				run,
+				receipt?.run ?? run,
 				call.reported_by,
 			);
 		} catch (error) {
 			const outcome = reported_outcome(error);
+			receipt?.finish(
+				outcome.usage,
+				typeof error === 'object' &&
+					error !== null &&
+					usage_is_partial(error),
+			);
 			// A failure after the provider accepted a job leaves it running.
 			hold_job(outcome);
 			if (!call.local_failure?.(error))
@@ -182,6 +192,7 @@ export const run_provider_call = async <T>(
 			typeof reported === 'object' &&
 			reported !== null &&
 			usage_is_partial(reported);
+		receipt?.finish(outcome.usage, partial);
 		hold_job(outcome);
 		mark_provider_success(call.category, call.provider, {
 			...mark,

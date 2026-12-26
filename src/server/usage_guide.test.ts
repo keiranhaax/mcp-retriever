@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { tool_groups } from './capability_groups.js';
+import { bounded_tools, tool_groups } from './capability_groups.js';
 import { usage_guide_markdown } from './usage_guide.generated.js';
 
 const skill_file = new URL(
@@ -37,7 +37,9 @@ describe('retriever-research skill', () => {
 			(match) => match[1],
 		);
 		expect([...names].sort()).toEqual(
-			Object.keys(tool_groups).sort(),
+			[
+				...new Set([...Object.keys(tool_groups), ...bounded_tools]),
+			].sort(),
 		);
 	});
 });

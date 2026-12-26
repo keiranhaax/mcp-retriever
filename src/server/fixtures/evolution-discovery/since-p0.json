@@ -456,6 +456,10 @@
 							"type": "boolean",
 							"description": "Save even an inline answer for result_read."
 						},
+						"usage_receipt": {
+							"type": "boolean",
+							"description": "Include attempts, cache hits and usage by account."
+						},
 						"max_sources": {
 							"type": "integer",
 							"minimum": 1,
@@ -3899,6 +3903,10 @@
 							"type": "boolean",
 							"description": "Save even an inline answer for result_read."
 						},
+						"usage_receipt": {
+							"type": "boolean",
+							"description": "Include attempts, cache hits and usage by account."
+						},
 						"max_sources": {
 							"type": "integer",
 							"minimum": 1,
@@ -6906,6 +6914,10 @@
 						"retain": {
 							"type": "boolean",
 							"description": "Save even an inline answer for result_read."
+						},
+						"usage_receipt": {
+							"type": "boolean",
+							"description": "Include attempts, cache hits and usage by account."
 						},
 						"max_sources": {
 							"type": "integer",

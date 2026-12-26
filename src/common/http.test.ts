@@ -57,6 +57,74 @@ describe('http_json', () => {
 		vi.restoreAllMocks();
 	});
 
+	it('keeps overlapping dispatch and settlement callbacks local to each request', async () => {
+		const seen: string[] = [];
+		fetch_mock.mockImplementation(async (url: string) =>
+			Response.json({ path: new URL(url).pathname }),
+		);
+		await Promise.all(
+			['one', 'ordinary', 'two'].map((name) =>
+				run_with_request_context(
+					undefined,
+					async () => {
+						await Promise.resolve();
+						await run_with_request_context(undefined, () =>
+							http_json('tavily', 'https://example.test/' + name),
+						);
+					},
+					name === 'ordinary'
+						? {}
+						: {
+								dispatch: (_provider, url) => {
+									seen.push(name + ' start ' + new URL(url).pathname);
+									return (response) => {
+										seen.push(
+											name +
+												' end ' +
+												(response as { path: string }).path,
+										);
+									};
+								},
+							},
+				),
+			),
+		);
+		await http_json('tavily', 'https://example.test/after');
+		expect(fetch_mock).toHaveBeenCalledTimes(4);
+		expect(seen.sort()).toEqual([
+			'one end /one',
+			'one start /one',
+			'two end /two',
+			'two start /two',
+		]);
+	});
+
+	it('exposes quota headers after a valid success only and keeps the observer out of fetch', async () => {
+		const remaining: string[] = [];
+		const options = {
+			method: 'GET',
+			on_success_headers: (headers: Headers) =>
+				remaining.push(headers.get('x-ratelimit-remaining')!),
+		};
+		const read = () =>
+			http_json('github', 'https://api.example.test/file', options);
+		const headers = { 'x-ratelimit-remaining': '0' };
+		fetch_mock
+			.mockResolvedValueOnce(Response.json({ ok: true }, { headers }))
+			.mockResolvedValueOnce(
+				Response.json({}, { headers, status: 429 }),
+			)
+			.mockResolvedValueOnce(new Response('bad json', { headers }));
+		await expect(read()).resolves.toEqual({ ok: true });
+		await expect(read()).rejects.toMatchObject({
+			type: ErrorType.RATE_LIMIT,
+		});
+		await expect(read()).rejects.toThrow('invalid JSON');
+		expect(remaining).toEqual(['0']);
+		for (const [, init] of fetch_mock.mock.calls)
+			expect(init).not.toHaveProperty('on_success_headers');
+	});
+
 	it.each([
 		[400, 'bad request', ErrorType.API_ERROR, 'bad_input', false],
 		[

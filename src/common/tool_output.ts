@@ -160,12 +160,15 @@ export const tool_success = <T>(value: T, compact_text = false) => ({
 export const tool_success_bytes = (value: unknown): number =>
 	Buffer.byteLength(JSON.stringify(tool_success(value)), 'utf8');
 
+export const compact_success_bytes = (value: unknown): number =>
+	Buffer.byteLength(JSON.stringify(tool_success(value, true))) +
+	get_proxy_result_bytes();
+
 // The pre-receipt measurement classifies what would have fit without
 // retention. Only the new explicit receipts use compact JSON on the wire.
 export const retained_success_bytes = (value: unknown): number =>
 	value && typeof value === 'object' && 'result_id' in value
-		? Buffer.byteLength(JSON.stringify(tool_success(value, true))) +
-			get_proxy_result_bytes()
+		? compact_success_bytes(value)
 		: tool_success_bytes(value);
 
 export const tool_error = (error: unknown) => ({

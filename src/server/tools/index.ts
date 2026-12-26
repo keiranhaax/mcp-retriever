@@ -14,6 +14,7 @@ import * as github_search from './github_search.js';
 import * as web_extract from './web_extract.js';
 import * as web_search from './web_search.js';
 import { register_result_read } from './result_read.js';
+import { register_research } from './research.js';
 import { register_search_and_read } from './search_and_read.js';
 import { register_web_search_fused } from './web_search_fused.js';
 import {
@@ -127,6 +128,7 @@ export const register_tools = (
 ) => {
 	const registrations = [
 		['result_read', register_result_read],
+		['research', register_research],
 		['web_search', web_search.register_web_search],
 		['web_search_fused', register_web_search_fused],
 		['github_search', github_search.register_github_search],

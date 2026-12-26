@@ -1,5 +1,8 @@
 import { capture_http_usage } from './response_metadata.js';
-import { note_attempt } from './invocation_metrics.js';
+import {
+	note_attempt,
+	note_cache_hit,
+} from './invocation_metrics.js';
 import { handle_rate_limit, safe_endpoint } from './errors.js';
 export { safe_endpoint } from './errors.js';
 import {
@@ -13,6 +16,7 @@ import {
 	combine_request_signal,
 	consume_http_request,
 	consume_response_bytes,
+	get_budget_dispatch,
 	release_response_bytes,
 	throw_if_aborted,
 	with_abort_signal,
@@ -24,6 +28,8 @@ export interface HttpJsonOptions extends RequestInit {
 	expectedStatuses?: number[];
 	/** Provider-specific classification after the shared bounded read. */
 	on_http_error?: (response: Response, body: unknown) => never;
+	/** Inspect remaining quota before a dependent request. */
+	on_success_headers?: (headers: Headers) => void;
 	max_response_bytes?: number;
 	/**
 	 * Allow an identical successful response to be served from the
@@ -199,7 +205,12 @@ export const http_json = async <T = any>(
 		);
 	}
 	const signal = combine_request_signal(options.signal);
-	const { cacheable, on_http_error, ...fetch_options } = options;
+	const {
+		cacheable,
+		on_http_error,
+		on_success_headers,
+		...fetch_options
+	} = options;
 	const method = (options.method || 'GET').toUpperCase();
 	const eligible_key = cacheable
 		? cache_key(
@@ -223,11 +234,13 @@ export const http_json = async <T = any>(
 			consume_response_bytes(Buffer.byteLength(cached, 'utf8'));
 			const body = JSON.parse(cached);
 			mark_served_from_cache(body);
+			note_cache_hit(provider);
 			return body as T;
 		}
 	}
 	let res: Response;
 	let apply_body_usage: ReturnType<typeof capture_http_usage>;
+	let reconcile: ((response: unknown) => void) | undefined;
 	let raw: string;
 	try {
 		({ res, raw } = await with_abort_signal(
@@ -236,6 +249,12 @@ export const http_json = async <T = any>(
 					// Keep the permit until fetch itself settles, not just its abort race.
 					throw_if_aborted(signal);
 					consume_http_request();
+					reconcile = get_budget_dispatch()?.(
+						provider,
+						url,
+						method,
+						options.body,
+					);
 					const finished = note_attempt(provider, eligible_key);
 					try {
 						// Never follow a redirect: fetch would resend provider
@@ -295,6 +314,7 @@ export const http_json = async <T = any>(
 	}
 	const body = tryParseJson(raw);
 	apply_body_usage?.(body);
+	reconcile?.(body);
 
 	const okOrExpected =
 		res.ok ||
@@ -432,6 +452,7 @@ export const http_json = async <T = any>(
 			{ status: res.status, retryable: false, cause: 'invalid_json' },
 		);
 	}
+	if (res.ok) on_success_headers?.(res.headers);
 	// Only a fully read, successful, well-formed body is worth reusing,
 	// and only once the caller has accepted it.
 	if (key !== undefined && res.ok)

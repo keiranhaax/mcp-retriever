@@ -47,3 +47,34 @@ different terms or an alternate build.
 
 The guard records requests in `requests.jsonl`. Add `--fuse` to score
 the fused `providers` list beside each single provider.
+
+## Offline routing comparison
+
+Run `node scripts/eval-routing.mjs --synthetic` to compare manual
+selection with a fixed category preference on the 25 queries. The
+command writes JSON to stdout and makes no provider calls. A hit means
+an anchor appeared in the first five URLs. It says nothing about the
+quality of the page or the accuracy of a quotation.
+
+For a recorded comparison, use
+`node scripts/eval-routing.mjs --stdin < annotated-run.json`. Supply
+`mode` (`recorded` or `synthetic`), `preferred` (ordered provider
+names by category), and `records` in evaluation format. Each record
+can include `attempts` and must include the same pre-request `context`
+as its peers for that query. See the
+[paired input examples](../src/common/eval_routing.test.ts).
+
+- Set `objective` to the exact manifest query. Include `as_of_ms`,
+  `timeout_ms`, `top_k`, `output_budget_bytes`, `budget` with `usd`
+  and `credits_by_family`, and the `manual` provider. Set `override`
+  to require one provider on both routes.
+- Each entry in `providers` needs `configured`, `supports_request`,
+  `family` and a `cost` upper bound with `usd` and `credits`. Include
+  `age_ms` when imposing `max_age_ms` on cached results. Record active
+  cooldown deadlines in `family_until_ms` and `endpoint_until_ms`. Use
+  only information known before selection.
+- Missing or skipped eligible captures exclude the query. Errors count
+  as misses. Compare latency for failures and answers separately. The
+  report distinguishes unknown usage from zero and keeps provider
+  credit balances separate. Synthetic wins alone do not justify a
+  change to live routing.

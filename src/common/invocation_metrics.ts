@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { get_request_signal } from './request_context.js';
+import { UsageReceipt } from './usage_receipt.js';
 
 // One handler can do many operations, each with zero or more attempts.
 // Keep this scope independent of nested deadline and request budgets.
@@ -37,6 +38,7 @@ interface Observation {
 	generation: number;
 	counter: ToolCounter;
 	closed: boolean;
+	receipt?: UsageReceipt;
 	quality?: 'partial' | 'empty';
 	stored?: { id: string; expires: number; origin: RetentionOrigin };
 	lookup?: {
@@ -213,10 +215,25 @@ export const note_quality = (quality: 'partial' | 'empty') => {
 	if (call && !call.closed) call.quality = quality;
 };
 
+export const enable_usage_receipt = () => {
+	const call = calls.getStore();
+	if (call && !call.closed) call.receipt ??= new UsageReceipt();
+};
+
+export const usage_receipt = () =>
+	calls.getStore()?.receipt?.snapshot();
+
+export const note_cache_hit = (provider: string) => {
+	calls.getStore()?.receipt?.cache_hit(provider);
+};
+
 export const note_operation = (outcome: 'started' | 'refused') => {
 	const call = calls.getStore();
-	if (call && !call.closed)
-		call.counter[outcome === 'started' ? 'operations' : 'refused']++;
+	if (!call || call.closed) return;
+	const field = outcome === 'started' ? 'operations' : 'refused';
+	call.counter[field]++;
+	if (call.receipt) call.receipt[field]++;
+	return call.receipt;
 };
 
 // Measure potential cross-call joins only. The caller still fetches
@@ -230,6 +247,7 @@ export const note_attempt = (provider: string, key?: string) => {
 		return;
 	}
 	call.counter.http_attempts++;
+	call.receipt?.attempt(provider);
 	if (key === undefined) return;
 	let active = in_flight.get(key);
 	if (!active) {
@@ -294,6 +312,7 @@ export const run_call = async <T>(
 		}
 		delete call.stored;
 		delete call.lookup;
+		delete call.receipt;
 	}
 };
 

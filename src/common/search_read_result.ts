@@ -159,12 +159,16 @@ export const present_search_read = (
 			extract_provider: result.metadata.extract_provider,
 			http_requests: result.metadata.http_requests,
 			complete: result.metadata.complete,
+			...(result.metadata.research
+				? { research: result.metadata.research }
+				: {}),
 			...(result.metadata.recovery
 				? { recovery: result.metadata.recovery }
 				: {}),
 		},
-		read_hint:
-			'Read complete canonical JSON with result_read; follow next_offset and next_byte_offset.',
+		read_hint: result.metadata.usage_receipt
+			? 'Page JSON and usage_receipt via result_read, next_offset and next_byte_offset.'
+			: 'Read complete canonical JSON with result_read; follow next_offset and next_byte_offset.',
 	};
 	// Atoms, terms and hits are found once per source, not per allowance.
 	const selectors = result.sources.map((source) =>

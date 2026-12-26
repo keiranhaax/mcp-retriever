@@ -43,7 +43,7 @@ export const required_are_groups: ReadonlyArray<
 
 const group_names = (raw?: string) => {
 	const selection = configured_tool_groups(raw);
-	if (selection === 'daily')
+	if (typeof selection === 'string')
 		throw new Error('Expected capability groups');
 	return [...selection];
 };
@@ -206,6 +206,7 @@ describe('tool group gating invariants', () => {
 					raw === 'all' ||
 					raw === 'none' ||
 					raw === 'daily' ||
+					raw === 'bounded' ||
 					(raw.length <= 256 &&
 						parts.every((part) =>
 							(capability_groups as readonly string[]).includes(part),
@@ -219,7 +220,7 @@ describe('tool group gating invariants', () => {
 					expect.fail('accepted an invalid setting');
 				} catch (error) {
 					expect((error as Error).message).toMatch(
-						/^Invalid RETRIEVER_TOOL_GROUPS: use all, none, daily, or a comma-separated list/,
+						/^Invalid RETRIEVER_TOOL_GROUPS: use all, none, daily, bounded, or a comma-separated list/,
 					);
 					if (raw.length > 8)
 						expect((error as Error).message).not.toContain(raw);
@@ -233,6 +234,8 @@ describe('tool group gating invariants', () => {
 			'all,media',
 			'none,research',
 			'daily,research',
+			'bounded,research',
+			'all,bounded',
 			'research,',
 			',research',
 			'Research',

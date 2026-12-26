@@ -2,7 +2,7 @@ export const tool_descriptions = {
 	web_search:
 		'Search links. Brave supports operators, Exa semantic queries, Tavily fast mode and Context.dev highlights.',
 	github_search:
-		'Search GitHub code, repositories or users with qualifiers such as repo:, path: and language:.',
+		'Search GitHub code, repositories or users. For a file at a tag or commit use search_type=file, query=owner/repo, path and ref.',
 	ai_search:
 		'Answer/Research: synthesized answers from Exa, Tavily, Linkup, or Context.dev; Brave Answers provides plain-text grounding without inline citations.',
 	web_extract:

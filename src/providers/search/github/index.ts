@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { input_error } from '../../../common/errors.js';
 import { parse_provider_response } from '../../../common/provider_response.js';
 import { retry_with_backoff } from '../../../common/retry.js';
 import {
@@ -15,6 +16,7 @@ import {
 } from '../../../common/types.js';
 import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
+import { read_pinned_file, type FileRequest } from './pinned.js';
 
 const github_code_item_schema = v.object({
 	name: v.string(),
@@ -110,6 +112,45 @@ export class GitHubSearchProvider implements SearchProvider {
 		return this.search_code(params);
 	}
 
+	private request_options(
+		kind: 'code' | 'repositories' | 'users' | 'file',
+	) {
+		const api_key = validate_api_key(
+			config.search.github.api_key,
+			this.name,
+		);
+		return {
+			headers: {
+				Authorization: `Bearer ${api_key}`,
+				Accept:
+					kind === 'code'
+						? 'application/vnd.github.text-match+json'
+						: 'application/vnd.github+json',
+				'User-Agent': 'mcp-retriever',
+				'X-GitHub-Api-Version': '2022-11-28',
+			},
+			on_http_error: (res: Response, body: unknown) => {
+				if (
+					kind === 'file' &&
+					(res.status === 404 || res.status === 422)
+				)
+					throw input_error(
+						'GitHub repository, revision or file unavailable',
+						this.name,
+						{ status: res.status },
+					);
+				return this.handle_github_error(res, body);
+			},
+		};
+	}
+
+	async read_file(params: FileRequest) {
+		return read_pinned_file(params, {
+			...this.request_options('file'),
+			on_success_headers: (headers) => this.check_rate_limit(headers),
+		});
+	}
+
 	// One authenticated, deadline-bound, retried search call.
 	private async run_search<T>(
 		kind: 'code' | 'repositories' | 'users',
@@ -117,10 +158,7 @@ export class GitHubSearchProvider implements SearchProvider {
 		item_schema: v.GenericSchema<unknown, T>,
 		to_result: (item: T) => SearchResult,
 	): Promise<SearchResult[]> {
-		const api_key = validate_api_key(
-			config.search.github.api_key,
-			this.name,
-		);
+		const options = this.request_options(kind);
 		const query = new URLSearchParams({
 			q: params.query,
 			per_page: String(params.limit ?? 10),
@@ -130,19 +168,11 @@ export class GitHubSearchProvider implements SearchProvider {
 		const url = `${config.search.github.base_url}/search/${kind}?${query}`;
 		return retry_with_backoff(
 			async () => {
-				const data = await http_json<unknown>(this.name, url, {
-					headers: {
-						Authorization: `Bearer ${api_key}`,
-						Accept:
-							kind === 'code'
-								? 'application/vnd.github.text-match+json'
-								: 'application/vnd.github+json',
-						'User-Agent': 'mcp-retriever',
-						'X-GitHub-Api-Version': '2022-11-28',
-					},
-					on_http_error: (res, body) =>
-						this.handle_search_error(res, body),
-				});
+				const data = await http_json<unknown>(
+					this.name,
+					url,
+					options,
+				);
 				const results = parse_items(this.name, item_schema, data).map(
 					to_result,
 				);
@@ -241,11 +271,12 @@ export class GitHubSearchProvider implements SearchProvider {
 		);
 	}
 
-	// Centralized error handling
-	private handle_search_error(
-		{ status, headers }: Response,
-		body: unknown,
-	): never {
+	// A successful lookup can spend the last request before the file GET.
+	private check_rate_limit(
+		headers: Headers,
+		status?: number,
+		body?: unknown,
+	): void {
 		const message = field(body, 'message');
 		const secondary_limit =
 			status === 403 &&
@@ -275,6 +306,7 @@ export class GitHubSearchProvider implements SearchProvider {
 					}
 				: header_details;
 		if (
+			(status === undefined && quota_spent) ||
 			status === 429 ||
 			(status === 403 &&
 				(retry_after !== null || quota_spent || secondary_limit))
@@ -284,11 +316,18 @@ export class GitHubSearchProvider implements SearchProvider {
 				'GitHub API rate limit exceeded',
 				this.name,
 				{
-					status,
+					...(status !== undefined && { status }),
 					...reset_details,
 				},
 			);
 		}
+	}
+
+	private handle_github_error(
+		{ status, headers }: Response,
+		body: unknown,
+	): never {
+		this.check_rate_limit(headers, status, body);
 		switch (status) {
 			case 401:
 				throw new ProviderError(

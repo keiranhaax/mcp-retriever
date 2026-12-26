@@ -6,6 +6,8 @@ import { validate_config } from '../config/env.js';
 import { configured_tool_groups } from './capability_groups.js';
 import { setup_handlers } from './handlers.js';
 import {
+	bounded_guide,
+	bounded_instructions,
 	daily_guide,
 	daily_instructions,
 	server_instructions,
@@ -45,7 +47,11 @@ export const create_server = (identity: {
 			resources: {},
 		},
 		instructions:
-			groups === 'daily' ? daily_instructions : server_instructions,
+			groups === 'bounded'
+				? bounded_instructions
+				: groups === 'daily'
+					? daily_instructions
+					: server_instructions,
 	});
 	const receive = server.receive.bind(server);
 	server.receive = (message, context) =>
@@ -61,7 +67,11 @@ export const create_server = (identity: {
 	register_tools(server, groups);
 	setup_handlers(
 		server,
-		groups === 'daily' ? daily_guide : undefined,
+		groups === 'bounded'
+			? bounded_guide
+			: groups === 'daily'
+				? daily_guide
+				: undefined,
 	);
 	return server;
 };

@@ -91,6 +91,31 @@ it('none leaves only retained-result retrieval and rejects every provider call',
 		expect((await call(restricted, name)).error?.code).toBe(-32602);
 });
 
+it('exposes strict research only in the bounded preset with both kinds of provider', async () => {
+	for (const groups of ['all', 'daily', 'research', 'none']) {
+		vi.stubEnv('RETRIEVER_TOOL_GROUPS', groups);
+		const server = make();
+		expect(await discover(server)).not.toContain('research');
+		expect((await call(server, 'research')).error?.code).toBe(-32602);
+	}
+	vi.stubEnv('RETRIEVER_TOOL_GROUPS', 'bounded');
+	const bounded = make();
+	expect(await discover(bounded)).toEqual([
+		'research',
+		'result_read',
+	]);
+	expect((await call(bounded, 'web_search')).error?.code).toBe(
+		-32602,
+	);
+	config.processing.exa_contents.api_key = undefined;
+	config.processing.tavily_extract.api_key = undefined;
+	expect(await discover(make())).toEqual(['result_read']);
+	config.processing.exa_contents.api_key = 'group-fixture-key';
+	config.search.brave.api_key = undefined;
+	config.search.tavily.api_key = undefined;
+	expect(await discover(make())).toEqual(['result_read']);
+});
+
 it('routes focused tools into research and automation without mixed legacy entry points', async () => {
 	vi.stubEnv('RETRIEVER_TOOL_GROUPS', 'research');
 	const research = make();

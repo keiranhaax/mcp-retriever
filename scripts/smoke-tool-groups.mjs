@@ -53,6 +53,7 @@ for (const groups of [
 	'',
 	'PRIVATE_INVALID_GROUP',
 	'none',
+	'bounded',
 	'research',
 	'media',
 	'business',
@@ -145,13 +146,17 @@ for (const groups of [
 				? all
 				: groups === 'none'
 					? ['result_read']
-					: [
-							...groups.split(',').flatMap((group) => names[group]),
-							'result_read',
-						].sort((left, right) => left.localeCompare(right));
+					: groups === 'bounded'
+						? ['research', 'result_read']
+						: [
+								...groups.split(',').flatMap((group) => names[group]),
+								'result_read',
+							].sort((left, right) => left.localeCompare(right));
 		assert.deepEqual(actual, expected);
 		let denied = 0;
-		for (const name of all.filter((name) => !actual.includes(name))) {
+		for (const name of [...all, 'research'].filter(
+			(name) => !actual.includes(name),
+		)) {
 			const response = await rpc('tools/call', {
 				name,
 				arguments: {},

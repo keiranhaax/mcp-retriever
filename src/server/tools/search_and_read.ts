@@ -1,5 +1,9 @@
 import { observed_tool } from './observed_tool.js';
-import { note_quality } from '../../common/invocation_metrics.js';
+import {
+	enable_usage_receipt,
+	note_quality,
+	usage_receipt,
+} from '../../common/invocation_metrics.js';
 import {
 	eligible_failure,
 	fallback_fields,
@@ -15,6 +19,7 @@ import {
 } from '../../common/errors.js';
 import {
 	create_output_schema,
+	compact_success_bytes,
 	tool_success,
 	tool_error,
 	tool_success_bytes,
@@ -99,6 +104,9 @@ export const register_search_and_read = (
 				retain: optional_boolean(
 					'Save even an inline answer for result_read.',
 				),
+				usage_receipt: optional_boolean(
+					'Include attempts, cache hits and usage by account.',
+				),
 				max_sources: defaulted_integer(
 					1,
 					5,
@@ -137,12 +145,14 @@ export const register_search_and_read = (
 			extract_provider,
 			fallback_provider,
 			retain,
+			usage_receipt: receipt,
 			max_sources = 3,
 			search_limit = 5,
 			max_requests = 8,
 			timeout_ms = 30000,
 			output_budget_bytes = 12000,
 		}) => {
+			if (receipt) enable_usage_receipt();
 			const started = performance.now();
 			const budget = { limit: max_requests, used: 0 };
 			const deadline = new AbortController();
@@ -431,6 +441,9 @@ export const register_search_and_read = (
 								search_provider,
 								extract_provider,
 								http_requests: budget.used,
+								...(receipt
+									? { usage_receipt: usage_receipt() }
+									: {}),
 								...(recovery ? { recovery } : {}),
 								max_requests,
 								max_sources,
@@ -464,13 +477,25 @@ export const register_search_and_read = (
 						result,
 						query,
 						output_budget_bytes,
-						retain ? retained_success_bytes : tool_success_bytes,
+						receipt
+							? compact_success_bytes
+							: retain
+								? retained_success_bytes
+								: tool_success_bytes,
 						retain,
 					),
-					retain,
+					receipt || retain,
 				);
 			} catch (error) {
-				return tool_error(error);
+				const failure = tool_error(error);
+				return receipt
+					? {
+							...failure,
+							_meta: {
+								retriever: { usage_receipt: usage_receipt() },
+							},
+						}
+					: failure;
 			} finally {
 				clearTimeout(timer);
 			}

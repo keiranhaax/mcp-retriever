@@ -166,6 +166,26 @@ count. Caller cancellation and workflow deadlines propagate through
 existing HTTP, retry and concurrency helpers. Once exhausted/aborted,
 further sources are marked skipped instead of starting new requests.
 
+### Usage receipts
+
+Set `usage_receipt: true` to inspect a single `search_and_read` call.
+The complete result includes `metadata.usage_receipt`. If only a
+selection or handle fits, use `result_read` to page the saved JSON.
+For a tool error after input validation, look under
+`_meta.retriever.usage_receipt`. Without the option, requests and
+response shapes are unchanged.
+
+The receipt separates started operations, refusals, HTTP attempts
+including retries, and cache hits. The `accounts` entries group
+operations that share a provider account. Keep different providers'
+credits separate. A reported zero counts as a known amount. A cache
+hit does not repeat the original charge. An `estimated_bound` covers
+only dispatched operations with explicit estimates. In this workflow
+that means the alternate read. A search on the same account may have
+no estimate. Never add the bound to `reported`. If `unknown` is true,
+any reported amount may cover only part of the work. This option
+neither authorizes extra requests nor enforces a spending limit.
+
 ### Evidence and partial results
 
 `presentation` is `complete`, `selected`, or `retained`, independently

@@ -1,4 +1,5 @@
 import { ErrorType, ProviderError } from '../common/types.js';
+import { get_budget_dispatch } from '../common/request_context.js';
 import {
 	public_error_message,
 	public_error_metadata,
@@ -93,7 +94,9 @@ const record_usage = (
 	provider: string,
 	outcome: ProviderCallOutcome,
 ) => {
-	if (!outcome.cached && outcome.usage)
+	// Bounded research records each physical response at settlement,
+	// including charges before a retry or a local cutoff.
+	if (!get_budget_dispatch() && !outcome.cached && outcome.usage)
 		record_spend(provider, outcome.usage, {
 			job_id: outcome.job_id,
 			terminal: outcome.job_terminal,

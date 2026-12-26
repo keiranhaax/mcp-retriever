@@ -361,6 +361,34 @@ describe('P0 configured discovery contract', () => {
 		});
 	});
 
+	it('keeps workflow receipts and pinned file arguments optional', async () => {
+		const tools = await discover();
+		const workflow = tools.find(
+			(tool) => tool.name === 'search_and_read',
+		)!.inputSchema;
+		expect(workflow.properties).toMatchObject({
+			usage_receipt: { type: 'boolean' },
+		});
+		expect(workflow.required).toEqual([
+			'query',
+			'search_provider',
+			'extract_provider',
+		]);
+		const github = tools.find(
+			(tool) => tool.name === 'github_search',
+		)!.inputSchema;
+		expect(github.required).toEqual(['query']);
+		expect(github.properties).toMatchObject({
+			search_type: {
+				enum: ['code', 'repositories', 'users', 'file'],
+			},
+			path: { type: 'string' },
+			ref: { type: 'string' },
+			start_line: { minimum: 1 },
+			end_line: { minimum: 1 },
+		});
+	});
+
 	it('removes only github_search when the GitHub key is missing', async () => {
 		configure((name) => name !== 'github');
 		const tools = await discover();
@@ -419,6 +447,7 @@ describe('P0 configured discovery contract', () => {
 				'search_limit',
 				'search_provider',
 				'timeout_ms',
+				'usage_receipt',
 			]);
 			expect(workflow!.inputSchema.required).toEqual([
 				'query',

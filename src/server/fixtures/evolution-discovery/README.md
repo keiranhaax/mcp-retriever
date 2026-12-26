@@ -18,6 +18,12 @@ configurations, in three layers:
   `web_search_fused`, `web_read`, `web_crawl`, `web_map` where the
   profile registers them), and the output schemas of P0 tools.
 
+These profiles exercise the default catalog. The separate `bounded`
+preset and its denial of direct unbudgeted calls are checked by
+`src/server/capability_groups.test.ts` and
+`scripts/smoke-tool-groups.mjs`. Its `research` tool is excluded from
+all four default fixtures.
+
 On 2026-10-19 the P0 files were amended by hand for provider-contract
 updates: the Exa `lite` search type, the Firecrawl `developer`/`gov`
 categories, the `context_answers` `ai_search` provider, the
@@ -33,6 +39,12 @@ description changes on `result_read`. The `since-p0.json` layer adds
 optional `retain` on `web_read` and `search_and_read` plus the three
 optional inline receipt fields on the complete workflow variant. The
 required fields and tool sets are unchanged.
+
+On 2026-12-25 the isolated build based on `59420e6` added a `file`
+choice and four optional fields to `github_search` in the all-provider
+profile. In `since-p0.json`, every profile with `search_and_read`
+gained an optional `usage_receipt` flag. Tool sets, required inputs
+and output schemas stayed the same.
 
 ## Checking a build
 

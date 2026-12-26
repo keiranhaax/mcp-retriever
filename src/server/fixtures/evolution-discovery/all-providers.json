@@ -193,7 +193,7 @@
 	{
 		"name": "github_search",
 		"title": "github_search",
-		"description": "Search GitHub code, repositories or users with qualifiers such as repo:, path: and language:.",
+		"description": "Search GitHub code, repositories or users. For a file at a tag or commit use search_type=file, query=owner/repo, path and ref.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -201,10 +201,10 @@
 					"type": "string",
 					"minLength": 1,
 					"maxLength": 4096,
-					"description": "Search query"
+					"description": "Search query or owner/repo for file"
 				},
 				"search_type": {
-					"enum": ["code", "repositories", "users"],
+					"enum": ["code", "repositories", "users", "file"],
 					"type": "string",
 					"description": "What to search for (default: code)"
 				},
@@ -218,6 +218,28 @@
 					"enum": ["stars", "forks", "updated"],
 					"type": "string",
 					"description": "Sort order (repositories only)"
+				},
+				"path": {
+					"type": "string",
+					"maxLength": 1024,
+					"description": "Repository path (required for file)"
+				},
+				"ref": {
+					"type": "string",
+					"maxLength": 256,
+					"description": "Exact tag or full commit SHA (required for file)"
+				},
+				"start_line": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 262144,
+					"description": "File only, first line (default 1)"
+				},
+				"end_line": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 262144,
+					"description": "File only, inclusive last line (up to 200 lines)"
 				}
 			},
 			"required": ["query"],
