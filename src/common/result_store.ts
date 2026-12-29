@@ -250,12 +250,13 @@ const prune_to_fit = (
 		try {
 			unlinkSync(file.path);
 			note_eviction(basename(file.path).slice(0, -4));
-			forget_result(file.path);
-			total_bytes -= file.size;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
 				throw error;
 		}
+		// A concurrent expiry sweep can remove the file after our scan.
+		forget_result(file.path);
+		total_bytes -= file.size;
 	}
 };
 

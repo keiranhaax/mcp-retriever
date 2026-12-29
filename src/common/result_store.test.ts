@@ -397,6 +397,36 @@ describe('remote result store', () => {
 		);
 	});
 
+	it('keeps newer results when another process removes the oldest during eviction', () => {
+		process.env.RETRIEVER_RESULT_STORE_MAX_BYTES = '100';
+		const oldest = store_result('a'.repeat(60));
+		const path = join(result_dir, oldest.result_id + '.txt');
+		const earlier = new Date(Date.now() - 2000);
+		utimesSync(path, earlier, earlier);
+		const newer = store_result('b'.repeat(40));
+		const unlink = fs.unlinkSync;
+		const spy = vi
+			.spyOn(fs, 'unlinkSync')
+			.mockImplementationOnce((file) => {
+				expect(file).toBe(path);
+				// A concurrent expiry sweep wins the race after the quota scan.
+				unlink(path);
+				unlink(file);
+			});
+		try {
+			const incoming = store_result('c'.repeat(50));
+			expect(existsSync(path)).toBe(false);
+			expect(read_result_chunk(newer.result_id).content).toBe(
+				'b'.repeat(40),
+			);
+			expect(read_result_chunk(incoming.result_id).content).toBe(
+				'c'.repeat(50),
+			);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
 	it('evicts the oldest result before exceeding the total store quota', () => {
 		process.env.RETRIEVER_RESULT_MAX_BYTES = '20';
 		process.env.RETRIEVER_RESULT_STORE_MAX_BYTES = '20';
