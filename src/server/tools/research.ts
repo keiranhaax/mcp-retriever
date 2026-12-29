@@ -287,6 +287,14 @@ const coverage = (input: Input, sources: Sources) => {
 		useful_sources: count,
 	};
 };
+
+// Replaying a start opens a new allowance. A claimed continuation
+// cannot be used again, even if the underlying provider could retry.
+const task_error = (error: unknown) => ({
+	...public_error_metadata(error),
+	retryable: false,
+});
+
 const reason = (error: unknown) => {
 	if (error instanceof ResearchStop) return error.reason;
 	const kind = public_error_metadata(error).kind;
@@ -587,7 +595,7 @@ export const register_research = (
 				],
 				structuredContent: {
 					ok: false as const,
-					error: public_error_metadata(error),
+					error: task_error(error),
 				},
 			});
 			try {
@@ -672,9 +680,7 @@ export const register_research = (
 						usage_receipt: receipt,
 						attempts: [...state.attempts, ...active.attempts],
 						elapsed_ms: Math.round(performance.now() - started),
-						...(problem
-							? { failure: public_error_metadata(problem) }
-							: {}),
+						...(problem ? { failure: task_error(problem) } : {}),
 					},
 				};
 				const presented = present_search_read(

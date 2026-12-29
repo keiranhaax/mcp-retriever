@@ -1043,6 +1043,42 @@ it('uses cache hits without debiting either the request or credit allowance', as
 	expect(fetch_mock).toHaveBeenCalledTimes(2);
 });
 
+it.each([false, true])(
+	'does not suggest replaying a paid research call after a transient error (resumed %s)',
+	async (resumed) => {
+		vi.spyOn(Math, 'random').mockReturnValue(0);
+		let continuation: string | undefined;
+		if (resumed) {
+			next(search([one]), read(one, ' '));
+			const first = failed(await call());
+			expect(first.can_resume).toBe(true);
+			continuation = first.result_id;
+		}
+		next(
+			new Response('', { status: 503 }),
+			new Response('', { status: 503 }),
+		);
+		const reply = await call({ continuation });
+		const result = failed(reply);
+		expect(result.stop_reason).toBe('upstream_failure');
+		expect(result.usage_receipt.http_attempts).toBe(2);
+		const failure = {
+			kind: 'upstream_failure',
+			provider: 'tavily',
+			http_status: 503,
+			retryable: false,
+		};
+		expect(reply.structuredContent.error).toMatchObject(failure);
+		const saved = JSON.parse(read_result_document(result.result_id));
+		expect(saved.metadata.failure).toMatchObject(failure);
+		if (resumed)
+			expect(failed(await call({ continuation })).stop_reason).toBe(
+				'invalid_continuation',
+			);
+		expect(fetch_mock).toHaveBeenCalledTimes(resumed ? 4 : 2);
+	},
+);
+
 it('charges all attempts and retains missing usage when a retry succeeds', async () => {
 	vi.spyOn(Math, 'random').mockReturnValue(0);
 	next(

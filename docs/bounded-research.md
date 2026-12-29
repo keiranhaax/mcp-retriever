@@ -90,6 +90,9 @@ On success inspect `metadata.research`. It includes `stop_reason`,
 result can contain useful pages even after a timeout or a refused
 read. With no usable pages, the tool sets `isError`. Parse its JSON
 text for the stop reason, usage receipt and any saved `result_id`.
+Task errors report `retryable=false` even for transient provider
+failures. The server already applies bounded retries within the task.
+Never automatically repeat a start or reuse a claimed continuation.
 
 - `coverage_met` ends the task. Use `result_read` locally to list
   sources, find a phrase and verify an exact quote. Require
