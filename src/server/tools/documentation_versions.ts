@@ -6,8 +6,19 @@ import { tokenize } from '../../common/search_operators.js';
 const directory =
 	/^((?:(?:docs?|documentation)\.[^/?#]+|[^/?#]+\/(?:docs?|documentation))\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?)(v?\d{1,2}(?:\.\d{1,3}){0,2}|stable|latest|current)(\/[^/?#].*)$/i;
 
+// Python's Sphinx pages use highlight only to mark search terms in
+// the browser. Ignore it for selection, keeping the original read URL.
+const python_highlight =
+	/^(docs\.python\.org\/[^?#]+\.html)\?highlight=[^&#]*$/;
+
+export const documentation_page_key = (key: string) => {
+	const match = python_highlight.exec(key);
+	return match && directory.test(match[1]) ? match[1] : key;
+};
+
 interface Edition {
 	key: string;
+	page_key: string;
 	version: string;
 	preferred?: boolean;
 }
@@ -175,13 +186,15 @@ export const omitted_doc_versions = (
 	const pages = new Map<string, Edition[]>();
 	for (const { key, preferred } of candidates) {
 		if (!key) continue;
-		const match = directory.exec(key);
+		const page_key = documentation_page_key(key);
+		const match = directory.exec(page_key);
 		if (!match) continue;
 		const [, prefix, version, rest] = match;
 		const page = prefix + rest;
 		const editions = pages.get(page) ?? [];
 		editions.push({
 			key,
+			page_key,
 			version: version.toLowerCase().replace(/^v/, ''),
 			preferred,
 		});
@@ -197,16 +210,18 @@ export const omitted_doc_versions = (
 		const selected = requested.size
 			? requested
 			: default_versions(editions);
-		// The caller supplies eligible saved pages first, then ranked
-		// hits. Represent a requested edition once across /2/ and /v2/.
+		// Saved pages precede ranked hits. Collapse alternate version
+		// spellings such as /2/ and /v2/ only for a requested edition.
 		const representatives = new Map<string, string>();
-		for (const { version, key } of editions) {
-			if (!selected.has(version)) omitted.add(key);
-			else if (requested.size) {
-				const first = representatives.get(version);
-				if (!first) representatives.set(version, key);
-				else if (first !== key) omitted.add(key);
+		for (const { version, key, page_key } of editions) {
+			if (!selected.has(version)) {
+				omitted.add(key);
+				continue;
 			}
+			const identity = requested.size ? version : page_key;
+			const first = representatives.get(identity);
+			if (!first) representatives.set(identity, key);
+			else if (first !== key) omitted.add(key);
 		}
 	}
 	return omitted;

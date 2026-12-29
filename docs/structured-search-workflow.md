@@ -192,6 +192,14 @@ unrelated pages and ambiguous numbered releases in provider order.
 Check the returned URL and text for applicability. Directory names
 cannot prove freshness.
 
+On versioned HTML pages at `docs.python.org`, `highlight` marks
+[search terms in the browser](https://raw.githubusercontent.com/sphinx-doc/sphinx/v9.1.1/sphinx/themes/basic/static/sphinx_highlight.js#L67-L86).
+When choosing editions, Retriever ignores a lone `?highlight=term` or
+an empty `?highlight=` after URL normalization. The first eligible URL
+for each selected path stays intact for reading and citation. Other
+meaningful parameters, repeated `highlight` values and hash routes
+keep pages distinct.
+
 An excluded edition counts in `sources_omitted`. Its slot can go to
 another page within `search_limit`. With only those two editions the
 tool can return one source even when `max_sources` is two. If the

@@ -147,6 +147,147 @@ it('replaces an empty page after two aliases and stops before query two', async 
 const current = 'https://docs.python.org/3/library/functools.html';
 const archived = 'https://docs.python.org/3.3/library/functools.html';
 
+it.each([
+	current + '?highlight=lru_cache',
+	current.replace('/3/', '/3.8/') + '?highlight=',
+])(
+	'does not buy %s to fill a missing source',
+	async (highlighted) => {
+		next(
+			search([archived, current, highlighted]),
+			read(archived, 'Python 3.3'),
+			read(highlighted, 'wrong release'),
+		);
+		const result = parsed(
+			await call({
+				queries: ['Python 3.3 functools'],
+				target_sources: 2,
+			}),
+		);
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+		expect(result.sources).toMatchObject([
+			{ url: archived, rank: 1 },
+		]);
+		expect(result.metadata).toMatchObject({
+			duplicates_removed: 0,
+			sources_omitted: 2,
+			research: {
+				stop_reason: 'queries_exhausted',
+				needed_sources: 1,
+			},
+		});
+	},
+);
+
+it('uses a saved Python highlight across a pause and keeps the original URL', async () => {
+	const highlighted =
+		current + '?highlight=lru+cache#functools.lru_cache';
+	next(
+		search([highlighted]),
+		read(highlighted, 'first'),
+		search([current, archived, two]),
+		read(two, 'second'),
+	);
+	const request = { target_sources: 2, max_reads: 2 };
+	const first = parsed(await call(request));
+	const result = parsed(
+		await call({ ...request, continuation: first.result_id }),
+	);
+	expect(
+		fetch_mock.mock.calls.flatMap(
+			([, options]) => JSON.parse(options.body).urls ?? [],
+		),
+	).toEqual([highlighted, two]);
+	expect(result.sources).toMatchObject([
+		{ url: highlighted, query_index: 0, rank: 1 },
+		{ url: two, query_index: 1, rank: 3 },
+	]);
+	expect(result.metadata).toMatchObject({
+		duplicates_removed: 0,
+		sources_omitted: 2,
+		research: { stop_reason: 'coverage_met' },
+	});
+});
+
+it.each(['why?', 'why%3F'])(
+	'keeps both requested editions ahead of a second highlight (%s)',
+	async (term) => {
+		const highlighted = current + '?highlight=' + term;
+		next(
+			search([highlighted, current, archived]),
+			read(highlighted, 'Python 3'),
+			read(archived, 'Python 3.3'),
+		);
+		const result = parsed(
+			await call({
+				queries: ['Compare Python 3.3 vs current'],
+				target_sources: 2,
+				max_reads: 2,
+			}),
+		);
+		expect(result.sources).toMatchObject([
+			{ url: highlighted, rank: 1, status: 'ok' },
+			{ url: archived, rank: 3, status: 'ok' },
+		]);
+	},
+);
+
+it.each([1, 2])(
+	'skips another highlight of a failed Python page (%i queries per call)',
+	async (queries_per_call) => {
+		const highlighted = archived + '?highlight=cache';
+		const request = {
+			queries: ['Python 3.3 functools', 'Python 3.3 examples'],
+			queries_per_call,
+			max_reads: 2,
+		};
+		next(
+			search([highlighted]),
+			read(highlighted, ' '),
+			search([highlighted, archived, current, two]),
+			read(two, 'independent example'),
+		);
+		let reply = await call(request);
+		if (queries_per_call === 1) {
+			const first = failed(reply);
+			expect(first.stop_reason).toBe('query_pause');
+			reply = await call({
+				...request,
+				continuation: first.result_id,
+			});
+		}
+		expect(
+			fetch_mock.mock.calls.flatMap(
+				([, options]) => JSON.parse(options.body).urls ?? [],
+			),
+		).toEqual([highlighted, two]);
+		const result = parsed(reply);
+		expect(result.sources).toMatchObject([
+			{ url: highlighted, status: 'error', query_index: 0, rank: 1 },
+			{ url: two, status: 'ok', query_index: 1, rank: 4 },
+		]);
+		expect(result.metadata).toMatchObject({
+			considered_hits: 5,
+			duplicates_removed: 1,
+			sources_omitted: 2,
+			research: {
+				stop_reason: 'coverage_met',
+				remaining: { requests: 1 },
+			},
+		});
+	},
+);
+
+it('does not use highlight selection to accept a mismatched reader URL', async () => {
+	const highlighted = current + '?highlight=partial';
+	next(search([highlighted]), read(current, 'wrong URL'));
+	const error = failed(await call({ queries: ['Python functools'] }));
+	expect(error.stop_reason).toBe('queries_exhausted');
+	expect(read_result_document(error.result_id)).not.toContain(
+		'wrong URL',
+	);
+});
+
 it('leaves a real coverage gap instead of paying for a second edition', async () => {
 	next(
 		search([archived, current]),

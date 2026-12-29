@@ -1078,6 +1078,89 @@ it('reads one page once however the search spells its URL', async () => {
 const current = 'https://docs.python.org/3/library/functools.html';
 const archived = 'https://docs.python.org/3.3/library/functools.html';
 const related = 'https://docs.python.org/3/howto/functional.html';
+const highlighted = current + '?highlight=lru_cache';
+
+it.each([
+	['Python functools', current, highlighted, current],
+	['Python functools', archived + '?highlight=', current, current],
+	[
+		'Python 3.3 functools',
+		archived,
+		current.replace('/3/', '/3.8/') + '?highlight=',
+		archived,
+	],
+	[
+		'Python functools',
+		current + '?highlight=lru+cache',
+		current + '?highlight=lru%20cache',
+		current + '?highlight=lru+cache',
+	],
+	['Python functools', highlighted, current, highlighted],
+	['Python functools', archived, highlighted, highlighted],
+	['Python 3.3 functools', highlighted, archived, archived],
+	[
+		'Python 3.3 functools',
+		current + '?highlight=why?',
+		archived,
+		archived,
+	],
+	[
+		'Python 3.3 functools',
+		current + '?highlight=why%3F',
+		archived,
+		archived,
+	],
+	[
+		'Python 3.3 functools',
+		highlighted + '&utm_source=search',
+		archived,
+		archived,
+	],
+	['Python 3.3 functools', archived, highlighted, archived],
+])(
+	'skips redundant Python highlights for %s with %s then %s',
+	async (query, a, b, chosen) => {
+		respond([a, b, related]);
+		const result = parsed(
+			await call('search_and_read', {
+				...args,
+				query,
+				max_sources: 2,
+				usage_receipt: true,
+			}),
+		);
+		expect(
+			fetch_mock.mock.calls
+				.slice(1)
+				.flatMap(([, options]) => JSON.parse(options.body).urls),
+		).toEqual([chosen, related]);
+		expect(result.sources.map((s: any) => s.url)).toEqual([
+			chosen,
+			related,
+		]);
+		expect(result.metadata).toMatchObject({
+			considered_hits: 3,
+			duplicates_removed: 0,
+			sources_omitted: 1,
+			usage_receipt: { http_attempts: 3 },
+		});
+	},
+);
+
+it('keeps both requested Python editions when one has a search highlight', async () => {
+	respond([highlighted, current, archived]);
+	const result = parsed(
+		await call('search_and_read', {
+			...args,
+			query: 'Compare Python 3.3 vs current',
+			max_sources: 2,
+		}),
+	);
+	expect(result.sources.map((s: any) => s.url)).toEqual([
+		highlighted,
+		archived,
+	]);
+});
 
 it.each([
 	['Python functools lru_cache maxsize documentation', current],
@@ -1201,6 +1284,24 @@ it.each([
 it.each([
 	['https://example.test/3/guide', 'https://example.test/3.3/guide'],
 	[current, archived + '?edition=print'],
+	[current, archived + '?highlight=cache&edition=print'],
+	[current, archived + '?highlight=cache&highlight=lru'],
+	[current, archived + '?highlight=cache#/other'],
+	[current, archived + '?highlight'],
+	[current, archived + '?highlight=&edition=print'],
+	[current, archived + '?highlight=&highlight=cache'],
+	[current, archived + '?highlight=#/other'],
+	[current, highlighted.replace('/3/', '/es/3/')],
+	[current, highlighted.replace('.org/', '.org:8443/')],
+	[current, highlighted.replace('highlight=', 'Highlight=')],
+	[
+		current.replace('.org', '.net'),
+		highlighted.replace('.org', '.net'),
+	],
+	[
+		current.replace('.html', '.json'),
+		highlighted.replace('.html', '.json'),
+	],
 	[current, archived + '#/another'],
 	[current, archived.replace('.org', '.net')],
 	[current, archived.replace('/3.3/', '/es/3.3/')],

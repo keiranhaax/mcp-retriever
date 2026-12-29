@@ -49,7 +49,10 @@ import {
 	type ResearchRoute,
 } from '../research_budget.js';
 import { read_only_annotations } from './define_tool.js';
-import { omitted_doc_versions } from './documentation_versions.js';
+import {
+	documentation_page_key,
+	omitted_doc_versions,
+} from './documentation_versions.js';
 import { observed_tool } from './observed_tool.js';
 import { run_provider_call } from './provider_call.js';
 import { defaulted_integer } from './tool_inputs.js';
@@ -400,9 +403,15 @@ const gather = async (
 			extract_provider: input.extract_provider,
 		};
 		const { missing_terms } = coverage(input, sources);
-		const seen = new Set(
-			sources.map((source) => canonical_key(source.url)),
-		);
+		const seen = new Set<string>();
+		const failed_pages = new Set<string>();
+		for (const source of sources) {
+			const key = canonical_key(source.url);
+			if (!key) continue;
+			seen.add(key);
+			if (source.status === 'error')
+				failed_pages.add(documentation_page_key(key));
+		}
 		const repeated = [];
 		const queue = [];
 		for (const [index, hit] of filter_by_domains(
@@ -431,12 +440,18 @@ const gather = async (
 			// A recurring hit can still establish which edition was
 			// requested, even if its earlier read failed.
 			const preferred = prefers(hit.url);
-			if (seen.has(key)) {
+			const duplicate = seen.has(key);
+			seen.add(key);
+			// Another highlight of a failed page is an omitted read.
+			// Only canonical aliases count as duplicates.
+			if (
+				duplicate ||
+				failed_pages.has(documentation_page_key(key))
+			) {
 				repeated.push({ key, preferred });
-				state.duplicates_removed++;
+				if (duplicate) state.duplicates_removed++;
 				continue;
 			}
-			seen.add(key);
 			queue.push({
 				hit,
 				key,

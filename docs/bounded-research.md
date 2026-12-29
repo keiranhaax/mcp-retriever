@@ -55,12 +55,16 @@ further work only to fill a gap.
   The tool considers successful pages from earlier queries, including
   after a pause, when they meet the current site restrictions. A saved
   page can already cover a requested edition even if its directory
-  changes from `/v2/` to `/2/` in a later result. A skipped edition
-  keeps its original position in the hit count and uses no read. If a
-  failed page appears again, it still participates in version
-  selection. It is neither retried nor counted as evidence. If the
-  source target remains unmet, the task can pause, try the next
-  supplied query or end with a gap under the existing limits.
+  changes from `/v2/` to `/2/` in a later result. A saved Python
+  documentation page also covers the same page with or without a
+  single search highlight. The saved URL and rank stay intact. A
+  skipped edition keeps its original position in the hit count and
+  uses no read. If a failed page appears again, it still participates
+  in version selection. Neither the failed read nor a change in Python
+  search highlighting triggers a retry. Only successful reads count
+  toward coverage. If the source target remains unmet, the task can
+  pause, try the next supplied query or end with a gap under the
+  existing limits.
 - `target_sources` defaults to one distinct nonblank text. Texts
   differing only in surrounding whitespace count once. Up to eight
   `required_terms` of 100 characters each are checked literally and
