@@ -6,6 +6,7 @@ import {
 	usage_receipt,
 } from '../../common/invocation_metrics.js';
 import {
+	assert_read_target,
 	eligible_failure,
 	fallback_fields,
 	recover_read,
@@ -300,6 +301,11 @@ export const register_search_and_read = (
 															.slice(0, HIGHLIGHT_QUERY_CHARS),
 													}
 												: undefined,
+										);
+										assert_read_target(
+											source.url!,
+											extract_provider,
+											extracted,
 										);
 										source.content = extracted.content;
 										// Provider metadata only: the page text is

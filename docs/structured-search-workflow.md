@@ -236,6 +236,11 @@ identity. Per-source errors use safe classifications, including
 URL/title/snippet are omitted from that source's public record rather
 than reflecting credential-bearing or internal targets.
 
+Every returned excerpt must match the selected hit by canonical URL.
+The workflow also checks Firecrawl's `sourceURL` when present. A
+mismatch produces `upstream_failure` and excludes the text from saved
+evidence, including on Exa recovery.
+
 Successful canonical entries include text, the normalized extraction,
 and safe reported request metadata. Provider-reported partial evidence
 is retained while that source is marked incomplete. Unknown usage is

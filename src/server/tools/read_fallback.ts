@@ -1,7 +1,16 @@
 import * as v from 'valibot';
 import { public_error_metadata } from '../../common/errors.js';
-import { get_response_metadata } from '../../common/response_metadata.js';
-import { ProviderError } from '../../common/types.js';
+import { canonical_key } from '../../common/canonical_url.js';
+import { terminal_error } from '../../common/provider_request.js';
+import {
+	copy_response_metadata,
+	get_response_metadata,
+} from '../../common/response_metadata.js';
+import { is_valid_url } from '../../common/validation.js';
+import {
+	type ProcessingResult,
+	ProviderError,
+} from '../../common/types.js';
 import {
 	get_request_signal,
 	throw_if_aborted,
@@ -48,6 +57,34 @@ export function eligible_failure(
 	);
 }
 
+// The workflow cites one hit. Its formatted content can include every
+// returned page, so validate the whole set before attaching any of it.
+export const assert_read_target = (
+	url: string,
+	provider: string,
+	result: ProcessingResult,
+) => {
+	const pages = result.raw_contents;
+	const key = canonical_key(url);
+	const matches = (target: string) =>
+		is_valid_url(target) && canonical_key(target) === key;
+	// Firecrawl builds its row from the input. Check the provider's
+	// own source URL too when it supplies one.
+	const source = result.metadata.documents?.[0]?.metadata?.sourceURL;
+	if (
+		pages?.length &&
+		pages.every((page) => matches(page.url)) &&
+		(source === undefined || matches(source))
+	)
+		return;
+	const error = terminal_error(
+		'Unexpected extraction target',
+		provider,
+	);
+	copy_response_metadata(result, error);
+	throw error;
+};
+
 // Run only after the primary reservation is released. The adapter itself
 // disables retries because a nested HTTP budget inherits the workflow's limit.
 export async function recover_read(
@@ -68,7 +105,14 @@ export async function recover_read(
 				get_request_signal()?.aborted === true ||
 				public_error_metadata(error).kind === 'request_budget',
 		},
-		() => reader.process_content(url, 'basic', { max_retries: 0 }),
+		async () => {
+			const page = await reader.process_content(url, 'basic', {
+				max_retries: 0,
+			});
+			if (tool === 'search_and_read')
+				assert_read_target(url, 'exa', page);
+			return page;
+		},
 	);
 	const reported = get_response_metadata(result);
 	return {

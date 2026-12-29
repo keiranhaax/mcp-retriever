@@ -823,6 +823,146 @@ it('bounds structured plus text output and retains exact full evidence for pagin
 	expect(fetch_mock).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+	[second],
+	[first, second],
+	[''],
+	[undefined],
+	[first.replace('edition=2', 'edition=3')],
+	[first.replace('https://', 'https://user@')],
+])('rejects unverified page attribution for %j', async (...urls) => {
+	vi.stubEnv('RETRIEVER_SPEND_CAPS', 'tavily:daily:credits=10');
+	config.processing.exa_contents.api_key = 'workflow-fixture-key';
+	server = create_server({ name: 'workflow-offline', version: '1' });
+	respond([first]);
+	const ordinary = fetch_mock.getMockImplementation()!;
+	fetch_mock.mockImplementation(async (target, options) =>
+		String(target).endsWith('/extract')
+			? Response.json({
+					results: urls.map((url) => ({
+						url,
+						raw_content: 'unexpected text',
+					})),
+					failed_results: [],
+					usage: { credits: 3 },
+				})
+			: ordinary(target, options),
+	);
+	const response = await call('search_and_read', {
+		...args,
+		retain: true,
+		usage_receipt: true,
+		fallback_provider: 'exa',
+	});
+	const data = parsed(response);
+	expect(data.sources[0]).toMatchObject({
+		url: first,
+		status: 'error',
+		error: { kind: 'upstream_failure', retryable: false },
+	});
+	expect(data.metadata.complete).toBe(false);
+	expect(JSON.stringify(response)).not.toContain('unexpected text');
+	const saved = { result_id: data.result_id };
+	expect(
+		parsed(await call('result_read', saved)).content,
+	).not.toContain('unexpected text');
+	expect(
+		parsed(
+			await call('result_read', { ...saved, operation: 'sources' }),
+		),
+	).toMatchObject({ sources: [], excluded_sources: 1 });
+	expect(fetch_mock).toHaveBeenCalledTimes(2);
+	expect(
+		data.metadata.usage_receipt.accounts.tavily.reported,
+	).toEqual({
+		credits: 3,
+	});
+	expect(get_spend_snapshot().accounts!.tavily.day.credits).toBe(3);
+});
+
+it('preserves multiple excerpts attributed to the selected page', async () => {
+	respond([first]);
+	const ordinary = fetch_mock.getMockImplementation()!;
+	fetch_mock.mockImplementation(async (target, options) =>
+		String(target).endsWith('/extract')
+			? Response.json({
+					results: [
+						{ url: first, raw_content: 'one' },
+						{ url: first, raw_content: 'two' },
+					],
+					failed_results: [],
+				})
+			: ordinary(target, options),
+	);
+	const data = parsed(await call('search_and_read', args));
+	expect(data.sources[0]).toMatchObject({
+		status: 'ok',
+		content: 'one\n\ntwo',
+	});
+});
+
+it('excludes Firecrawl text when sourceURL conflicts with the requested page', async () => {
+	config.processing.firecrawl_scrape.api_key = 'workflow-fixture-key';
+	server = create_server({ name: 'workflow-offline', version: '1' });
+	respond([first]);
+	const ordinary = fetch_mock.getMockImplementation()!;
+	fetch_mock.mockImplementation(async (target, options) =>
+		String(target).endsWith('/scrape')
+			? Response.json({
+					success: true,
+					data: {
+						markdown: 'another page',
+						metadata: { sourceURL: second, creditsUsed: 3 },
+					},
+				})
+			: ordinary(target, options),
+	);
+	const response = await call('search_and_read', {
+		...args,
+		extract_provider: 'firecrawl',
+		usage_receipt: true,
+	});
+	const data = parsed(response);
+	expect(data.sources[0]).toMatchObject({
+		url: first,
+		status: 'error',
+		error: { kind: 'upstream_failure', retryable: false },
+	});
+	expect(JSON.stringify(response)).not.toContain('another page');
+	expect(
+		data.metadata.usage_receipt.accounts.firecrawl.reported,
+	).toEqual({
+		credits: 3,
+	});
+});
+
+it('keeps the formatted Exa page for a canonical alias', async () => {
+	config.processing.exa_contents.api_key = 'workflow-fixture-key';
+	server = create_server({ name: 'workflow-offline', version: '1' });
+	respond([first]);
+	const ordinary = fetch_mock.getMockImplementation()!;
+	const alias =
+		'http://www.example.test/report/?utm_source=q&edition=2';
+	fetch_mock.mockImplementation(async (target, options) =>
+		String(target).endsWith('/contents')
+			? Response.json({
+					results: [{ url: alias, title: 'Report', text: 'page' }],
+				})
+			: ordinary(target, options),
+	);
+	const data = parsed(
+		await call('search_and_read', {
+			...args,
+			extract_provider: 'exa',
+		}),
+	);
+	expect(data.sources[0]).toMatchObject({
+		status: 'ok',
+		url: first,
+		content: `## Report\n\n**URL:** ${alias}\n\npage\n\n---\n\n`,
+	});
+});
+
 it('retains partial provider evidence while marking that source incomplete', async () => {
 	respond([first]);
 	const ordinary = fetch_mock.getMockImplementation()!;
@@ -1876,6 +2016,7 @@ it.each([
 	'useful',
 	'limited',
 	'empty-alternate',
+	'wrong-alternate',
 	'transient',
 	'gone',
 	'capped',
@@ -1909,7 +2050,12 @@ it.each([
 				if (scenario === 'transient')
 					return Response.json({}, { status: 503 });
 				return Response.json({
-					results: [{ url: urls[0], text: 'recovered' }],
+					results: [
+						{
+							url: scenario === 'wrong-alternate' ? second : urls[0],
+							text: 'recovered',
+						},
+					],
 					costDollars: { total: 0.001 },
 				});
 			}
@@ -1936,7 +2082,17 @@ it.each([
 				usage: { usd: 0.001 },
 				error: { kind: 'no_content' },
 			});
+		if (scenario === 'wrong-alternate') {
+			expect(data.metadata.recovery).toMatchObject({
+				primary_usage: { credits: 1 },
+				usage: { usd: 0.001 },
+				error: { kind: 'upstream_failure', retryable: false },
+			});
+			expect(JSON.stringify(response)).not.toContain('recovered');
+			expect(get_spend_snapshot().accounts!.exa.day.usd).toBe(0.001);
+		}
 		const attempted = [
+			'wrong-alternate',
 			'blank',
 			'transient',
 			'empty-alternate',
