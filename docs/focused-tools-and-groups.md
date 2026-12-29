@@ -1,10 +1,10 @@
 # Focused web tools and capability groups
 
-Phase 2 builds on
-[structured outputs and the search/read workflow](structured-search-workflow.md).
-It keeps the existing tools and provider behavior available by
-default. Nothing here is a production deployment or a change to live
-credentials.
+Choose a focused tool when you already know the URL and the operation
+you need. To discover pages first, use
+[search and read](structured-search-workflow.md). To limit which tools
+clients can call, choose a
+[startup preset or group](#startup-capability-selection).
 
 ## Focused operations
 
@@ -25,35 +25,28 @@ credentials.
   link limits apply. Discovers URLs without fetching their page bodies
   through a crawl workflow.
 
-These tools reuse the registered adapters, safe errors, structured
-results, byte-budget presentation, and retained-evidence storage from
-phase 1. They reject extra fields rather than silently ignoring
-parameters for a different operation. Inputs are public HTTP(S) URLs,
-never Exa opaque result IDs. Provider-side retrieval still owns
-DNS/redirect policy; syntactic URL validation is not an end-to-end
-SSRF guarantee.
-
-Use `web_extract` for the existing broad/advanced provider surface. No
-old name, input schema or omitted default is removed. Focused tools
-expose intent more clearly; a larger tool count is deliberate, not a
-regression by itself. Client-side discovery and code-mode composition
-remain unchanged.
+These tools accept public HTTP(S) URLs. They reject opaque Exa IDs and
+extra fields. Use `web_extract` for advanced extraction options.
+Providers handle DNS and redirects when fetching a page. URL
+validation alone cannot guarantee which address a provider will reach.
 
 ## Startup capability selection
 
 `RETRIEVER_TOOL_GROUPS` controls the tools registered by each server
-instance. It is process-wide startup configuration, not per-request or
-per-user authorization. A change requires restarting that configured
-instance; this phase does not change the live deployment.
+instance. Its value applies to every client of that process. Changes
+take effect on restart.
+
+Use `RETRIEVER_TOOL_GROUPS=research` for the group that includes
+`search_and_read`. To run the experimental `research` tool itself, use
+`RETRIEVER_TOOL_GROUPS=bounded`.
 
 Accepted values:
 
-- Unset or exactly `all` enables every configured group, including the
-  focused tools.
-- Exactly `bounded` enables `result_read` and, with a supported
-  searcher and reader, the experimental
-  [`research` tool](bounded-research.md). It is separate from the
-  `research` group and unavailable under `all`.
+- Unset or exactly `all` enables every configured group. The
+  preset-only `research` tool remains unavailable.
+- Exactly `bounded` enables `result_read`. It adds
+  [`research`](bounded-research.md) when both a searcher (Brave or
+  Tavily) and a reader (Exa or Tavily) are configured.
 - Exactly `daily` enables up to twelve tools with configured
   providers. These are `web_search`, `web_search_fused`,
   `search_and_read`, `web_read`, `web_extract`, `context_web_extract`,
@@ -147,7 +140,7 @@ node scripts/smoke-mcp.mjs
 node scripts/smoke-search-workflow.mjs
 node scripts/smoke-tool-groups.mjs
 node scripts/smoke-group-http.mjs
-node src/server/fixtures/evolution-discovery/capture.mjs --focused
+node src/server/fixtures/evolution-discovery/capture.mjs
 node src/server/fixtures/evolution-p1b/smoke.mjs
 git diff --check
 ```
@@ -162,10 +155,14 @@ excluded tools.
 
 ## Verified source checkpoint
 
-Phase 2 extends the uncommitted
-`feature/structured-search-workflow-20260912` worktree. The source
-baseline for this phase is the verified phase-1 backup above, not the
-older branch HEAD.
+These results describe the September 2026 focused tools checkpoint.
+The implementation landed in `4dff1f8`. For the later integration and
+worktree cleanup, see the
+[December handoff](agent-handoff.md#local-integration-2026-12-29).
+
+Phase 2 extended the uncommitted work in
+`feature/structured-search-workflow-20260912`. Its baseline was the
+verified phase-1 backup above.
 
 - Full suite: 1969 tests passed across 80 files, no failed or skipped
   tests. Phase 2 adds 112 test cases to the 1857-test phase-1
@@ -174,10 +171,10 @@ older branch HEAD.
 - Independent reviews of the focused tools and
   capability-group/launcher changes passed with no blocking security
   or logic findings.
-- Default configured discovery exposes 18 tools. Fresh-process groups
-  expose 8 research, 2 media, 5 business, 4 automation, or 1
-  retained-result tool for `none`; counts depend on configured
-  credentials.
+- Default discovery with the September fixtures exposed 18 tools.
+  Fresh processes exposed 8 research, 2 media, 5 business, 4
+  automation or 1 retained-result tool for `none`. Counts depend on
+  configured credentials.
 - Eight valid startup profiles passed discovery and explicit
   denied-call probes; empty and invalid settings rejected startup
   without provider networking. Research-only restrictions also passed
@@ -185,12 +182,12 @@ older branch HEAD.
 - Built positive-path probes exercised `web_read`, `web_map`, and
   `web_crawl`, with fixture-only provider responses and structured
   output.
-- The focused discovery delta (`--focused`) passed all four credential
-  profiles while preserving historical schema/snapshot bytes. Older
-  phase flags remain historical comparisons, not current-phase gates.
+- The focused discovery check (`--focused`) passed all four credential
+  profiles while preserving historical schema and snapshot bytes.
+  Today the same flag runs the full discovery check.
 
-No dependency/instruction files changed, and no phase-1 files were
-removed. Source changes remain uncommitted and undeployed; no Git
-publication, live provider billing, production build, or service
-restart was performed. Actual provider availability, latency, and
-agent-selection accuracy are not established by offline fixtures.
+No dependency or instruction files changed, and no phase-1 files were
+removed. The changes were uncommitted and undeployed at that
+checkpoint. The checks involved no Git publication, live provider
+billing, production build or service restart. Offline fixtures did not
+measure provider availability, latency or agent selection.

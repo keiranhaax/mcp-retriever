@@ -1,10 +1,9 @@
 # Structured outputs and bounded search/read
 
-This is an additive source implementation, not a deployment record.
-Client-side discovery and programmatic composition remain client
-concerns; no server-side tool-search layer, code executor, SDK
-package, capability filter, or replacement of the existing tools is
-introduced.
+Use `search_and_read` for a single search followed by a limited set of
+page reads. For multiple queries under one task allowance, see
+[bounded research](bounded-research.md). Check the server's tool list
+for the workflow and providers available in its current preset.
 
 ## Structured output compatibility
 
@@ -219,12 +218,22 @@ The receipt separates started operations, refusals, HTTP attempts
 including retries, and cache hits. The `accounts` entries group
 operations that share a provider account. Keep different providers'
 credits separate. A reported zero counts as a known amount. A cache
-hit does not repeat the original charge. An `estimated_bound` covers
-only dispatched operations with explicit estimates. In this workflow
-that means the alternate read. A search on the same account may have
-no estimate. Never add the bound to `reported`. If `unknown` is true,
-any reported amount may cover only part of the work. This option
-neither authorizes extra requests nor enforces a spending limit.
+hit does not repeat the original charge.
+
+For example, if a failed attempt reports one credit and its retry
+reports two, the account shows two HTTP attempts and three reported
+credits. If the retry omits usage, the receipt keeps the first credit
+and sets `unknown: true`. A timeout or validation failure can also
+leave a reported charge. See
+[spending caps](configuration.md#spending-caps) for when the ledger
+records it.
+
+An `estimated_bound` covers only dispatched operations with explicit
+estimates. In this workflow that means the alternate read. A search on
+the same account may have no estimate. Never add the bound to
+`reported`. If `unknown` is true, any reported amount may cover only
+part of the work. This option neither authorizes extra requests nor
+enforces a spending limit.
 
 ### Evidence and partial results
 
@@ -237,9 +246,12 @@ URL/title/snippet are omitted from that source's public record rather
 than reflecting credential-bearing or internal targets.
 
 Every returned excerpt must match the selected hit by canonical URL.
-The workflow also checks Firecrawl's `sourceURL` when present. A
-mismatch produces `upstream_failure` and excludes the text from saved
-evidence, including on Exa recovery.
+Multiple excerpts for that page can be combined. If any excerpt points
+elsewhere, the workflow excludes the entire read from inline and saved
+evidence. It also checks Firecrawl's `sourceURL` when present. A
+primary mismatch sets the source error to `upstream_failure`. If the
+optional Exa recovery returns the wrong page, the source keeps its
+original error and `metadata.recovery.error` records the mismatch.
 
 Successful canonical entries include text, the normalized extraction,
 and safe reported request metadata. Provider-reported partial evidence
@@ -298,7 +310,7 @@ Use the existing pinned dependencies and an isolated result directory:
 ./node_modules/.bin/vp pack
 node scripts/smoke-mcp.mjs
 node scripts/smoke-search-workflow.mjs
-node src/server/fixtures/evolution-discovery/capture.mjs --workflow
+node src/server/fixtures/evolution-discovery/capture.mjs
 node src/server/fixtures/evolution-p1b/smoke.mjs
 git diff --check
 ```
@@ -311,16 +323,19 @@ lossless pagination. Direct stdio negotiates the installed library's
 `2026-07-28` and legacy `2025-11-25` HTTP support. These are different
 transport layers.
 
-Historical P0 schema/response fixtures remain unchanged. Compatibility
-tests remove only reviewed output-schema/structured-content additions
-and the new workflow before comparing against those fixtures. No
-production artifact, service, credential, existing unfinished
-worktree, or remote ref is modified.
+The discovery check compares the built server's tool list and
+capabilities with reviewed fixtures. The historical `--workflow` and
+`--focused` flags now run the same full check.
 
 ## Verified source checkpoint
 
-Prepared on branch `feature/structured-search-workflow-20260912`,
-based on `c4c8e4f`, in an isolated worktree. The existing pinned
+These results describe the September 2026 workflow checkpoint. The
+implementation landed in `068943a`. See the
+[December handoff](agent-handoff.md#local-integration-2026-12-29) for
+the later integration and worktree cleanup.
+
+The original branch `feature/structured-search-workflow-20260912` was
+based on `c4c8e4f` in an isolated worktree. The existing pinned
 dependencies were installed with a private pnpm store and copy
 imports, without changing manifests, lockfiles, or dependency patches.
 
@@ -341,7 +356,7 @@ imports, without changing manifests, lockfiles, or dependency patches.
   default and explicit legacy modes now retain safe text, classify
   storage failure correctly, and leave provider health unchanged.
 
-All provider responses in verification were offline fixtures. Source
-changes are uncommitted; no merge, publication, production build,
-deployment, or service restart is part of this checkpoint. Live
-relevance, latency and provider billing remain unverified.
+All provider responses in verification were offline fixtures. At that
+checkpoint the changes were uncommitted. The checks involved no merge,
+publication, production build, deployment or service restart. They did
+not measure live relevance, latency or provider billing.

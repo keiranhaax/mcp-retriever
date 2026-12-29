@@ -31,9 +31,9 @@ discovery for the current schema.
 ### Focused tools
 
 - Use [`research`](bounded-research.md) in the `bounded` preset to
-  collect evidence under separate task limits. It returns coverage
-  gaps, receipts, a stop reason and a saved result. Other presets keep
-  their existing tool lists.
+  collect evidence under task limits. Check `stop_reason` and any
+  coverage gaps. Resume only on `query_pause` with `can_resume: true`.
+  A continuation is single-use. Starting over opens a new allowance.
 - `web_read`: basic public-URL reading via Tavily, Exa, Firecrawl, or
   Context.dev highlights (which need a `query`), without mode
   selection, crawling, or synthesis. A byte budget alone selects
@@ -85,8 +85,10 @@ limits, compatibility boundaries, and the measured tradeoffs.
 
 Set `usage_receipt: true` on `search_and_read` for a
 [usage breakdown](structured-search-workflow.md#usage-receipts) by
-account. It includes retries and cache hits. Missing charges remain
-unknown.
+account. The full result includes `metadata.usage_receipt`. For a
+`selected` or `retained` reply, page the saved JSON with `result_read`
+to see it. Handler errors carry `_meta.retriever.usage_receipt`. The
+receipt counts retries and cache hits. Missing charges remain unknown.
 
 `search_and_read` applies top-level site restrictions before choosing
 pages to read. A Firecrawl target HTTP error is a per-source error.
@@ -120,11 +122,15 @@ The example illustrates the input shape. Supply an existing tag or a
 full 40-character commit SHA. A missing tag fails even if a branch has
 the same name. Omit `sort` and `limit`. The response links the
 returned lines to the resolved `commit_sha`. Lines start at 1 and
-include both endpoints. Omit `end_line` to read as many whole lines as
-fit. If `truncated` is true, use the returned commit and the next line
-number to keep reading the same revision. When false, the requested
-range is complete. Only `start_line=1` and `end_line=total_lines`
-together indicate a whole file.
+include both endpoints. An explicit range that extends beyond the file
+or exceeds the excerpt limits fails.
+
+Omit `end_line` to read as many whole lines as fit. If `truncated` is
+true, set `ref` to the returned `commit_sha` and `start_line` to the
+returned `end_line` plus one. This keeps subsequent reads on the same
+revision even if the tag moves. When `truncated` is false, the
+requested range is complete. Only `start_line=1` and
+`end_line=total_lines` together indicate a whole file.
 
 One read uses up to three GitHub API requests under one deadline. An
 exhausted quota stops further requests. The limits are 512 KiB per API
@@ -342,12 +348,12 @@ eviction, per-result quotas, and aggregate quotas still apply.
 ### Saving and checking evidence
 
 Use `retain: true` on `web_read` or `search_and_read` to save even a
-small answer. A successful response includes `result_id`,
-`total_lines` and `expires_at`. The receipt counts toward the output
-budget. If it displaces inline text, page the saved document. The
-server writes the document once, without its own receipt. A required
-write that fails returns `storage_failure`, even when the provider
-already charged for the read.
+small answer. The storage handle (`result_id`, `total_lines` and
+`expires_at`) counts toward the output budget. If it displaces inline
+text, page the saved document. The saved JSON omits its own handle and
+includes the usage receipt when requested on `search_and_read`. A
+required write that fails returns `storage_failure`, even when the
+provider already charged for the read.
 
 For `web_read`, retention implies compact mode unless full is
 selected. Explicit legacy with retention is invalid. Compared with
@@ -355,8 +361,10 @@ legacy, compact mode can change the Tavily query sent upstream and
 miss a cached response. Compare like modes when checking cost. The
 retention step itself makes no upstream request.
 
-These example arguments all target the same saved workflow. Replace
-`ID` with its handle. The first source begins with `timeout details`.
+Send these arguments in three separate `result_read` calls. Replace
+`ID` with the same `result_id` each time. Use the `source_id` from
+`sources` and the `start` and `end` from `find`. In this example,
+`/sources/0` begins with `timeout details`.
 
 ```json
 [
@@ -385,13 +393,15 @@ field is never proof of a match. These operations make zero provider
 requests, including on errors.
 
 - `sources` lists up to 20 entries per page with stable IDs, UTF-16
-  lengths and text kinds. Treat IDs as opaque within one handle. For
-  example, a presented read can use `/raw_contents/0/content`. Only
-  public URL fields already present are eligible. Long titles can be
-  clipped and URLs omitted. A workflow reports its count of
-  `excluded_sources` and each included source's `partial` flag.
-  Presented results report `provider_partial` for the whole batch. One
-  failed URL says nothing about the completeness of a successful page.
+  lengths and text kinds. Treat IDs as opaque within one handle.
+  Excluded entries leave gaps, so the first listed workflow source
+  might be `/sources/1`. A presented read can use
+  `/raw_contents/0/content`. Only public URL fields already present
+  are eligible. Long titles can be clipped and URLs omitted. A
+  workflow reports its count of `excluded_sources` and each included
+  source's `partial` flag. Presented results report `provider_partial`
+  for the whole batch. One failed URL says nothing about the
+  completeness of a successful page.
 - `find` accepts a case-sensitive literal of 1–500 UTF-16 units. It
   returns up to 20 non-overlapping matches in order. `match_count`
   counts this page. Each match has a range and a surrounding
@@ -399,8 +409,9 @@ requests, including on errors.
   to 400. Zero matches applies only to this source from `start`
   onward.
 - For either listing or finding, pass `next_start` as `start` until
-  absent. This is a source index for listing or a UTF-16 position for
-  finding. Keep the same handle and search parameters.
+  absent. For `sources` it indexes the filtered list. For `find` it is
+  a UTF-16 position in the source text. Keep the same handle and
+  search parameters.
 - `verify` compares a nonempty quote of up to 40,000 UTF-16 units
   exactly with `[start, end)` on the named source. Positions are
   zero-based and must not split a surrogate pair. A snippet, excerpt
@@ -414,6 +425,11 @@ identifies Firecrawl summary and structured extraction modes. Other
 `provider_text` can still be transformed, generated or excerpted. For
 example, Tavily may join chunks when reranking is requested. A match
 spanning a join need not occur on the original page.
+
+For Exa, `research` saves the matching page text as `provider_text`.
+`search_and_read` saves a formatted `aggregate` that can include the
+page title and URL. Check the matching passage before attributing a
+quote to the page body.
 
 Keep `offset`, `byte_offset` and `limit` for ordinary paging only.
 Lookup accepts canonical workflow and compact/full JSON up to 1 MiB
