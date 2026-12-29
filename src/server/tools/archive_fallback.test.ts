@@ -191,9 +191,10 @@ describe('web_extract archive_fallback', () => {
 			source_provider: 'tavily_extract',
 		});
 		expect(data.result.metadata).not.toHaveProperty('failed_urls');
-		// Only the real extraction that succeeded is charged and reported.
+		// Both synthetic replies explicitly report a credit. Do not
+		// infer actual billing from the failed URL.
 		expect(data.metadata).toMatchObject({
-			usage: { credits: 1 },
+			usage: { credits: 2 },
 			usage_source: 'provider_reported',
 		});
 		expect(
@@ -211,7 +212,7 @@ describe('web_extract archive_fallback', () => {
 		expect(calls[2].body.urls).toEqual([extract_url]);
 		expect(
 			get_provider_metrics_snapshot().tools.web_extract,
-		).toMatchObject({ calls: 1, ok: 1, usage: { credits: 1 } });
+		).toMatchObject({ calls: 1, ok: 1, usage: { credits: 2 } });
 		expect(
 			get_provider_health_snapshot().processing,
 		).not.toHaveProperty('wayback');
@@ -444,7 +445,7 @@ describe('web_extract archive_fallback', () => {
 			url: gone,
 			timestamp: '2024-01-02T03:04:05.000Z',
 		});
-		expect(data.metadata).toMatchObject({ usage: { usd: 0.001 } });
+		expect(data.metadata).toMatchObject({ usage: { usd: 0.002 } });
 		expect(calls[2].body.urls).toEqual([extract_url]);
 	});
 
@@ -750,6 +751,9 @@ describe('archive fallback helpers', () => {
 		[{ ...found, url: 'not a url' }, undefined],
 		[{ ...found, status: '404' }, undefined],
 		[{ ...found, status: '302' }, undefined],
+		[{ ...found, status: '20' }, undefined],
+		[{ ...found, status: '2000' }, undefined],
+		[{ ...found, status: '2xx' }, undefined],
 		[{ ...found, status: undefined }, undefined],
 		[
 			{
@@ -770,6 +774,40 @@ describe('archive fallback helpers', () => {
 				extract_url,
 				timestamp: '2024-01-02T03:04:05.000Z',
 			});
+	});
+
+	it.each([
+		'20241315120000',
+		'20240231120000',
+		'20240115250000',
+		'20240015120000',
+		'20240100120000',
+		'20240115126000',
+		'20240115120060',
+	])('rejects impossible snapshot timestamp %s', (impossible) => {
+		expect(
+			parse_wayback_snapshot(gone, {
+				archived_snapshots: {
+					closest: {
+						...found,
+						url: `https://web.archive.org/web/${impossible}/${gone}`,
+					},
+				},
+			}),
+		).toBeUndefined();
+	});
+
+	it('accepts a leap day snapshot timestamp', () => {
+		expect(
+			parse_wayback_snapshot(gone, {
+				archived_snapshots: {
+					closest: {
+						...found,
+						url: `https://web.archive.org/web/20240229235959/${gone}`,
+					},
+				},
+			})?.timestamp,
+		).toBe('2024-02-29T23:59:59.000Z');
 	});
 
 	it('accepts a capture of the same page under another scheme or www', () => {
@@ -835,3 +873,34 @@ describe('archive fallback helpers', () => {
 		expect(is_gone_message(undefined)).toBe(false);
 	});
 });
+it.each(['lookup', 'read'])(
+	'preserves reported live cost on cancellation during archive %s',
+	async (stage) => {
+		const { run_with_request_context } =
+			await import('../../common/request_context.js');
+		const controller = new AbortController();
+		dispatch(() => {
+			if (stage === 'lookup') controller.abort();
+			return availability(found);
+		});
+		const live_result = {
+			content: 'missing',
+			metadata: { gone_urls: [gone] },
+			source_provider: 'fixture',
+		};
+		set_response_metadata(live_result, { usage: { credits: 1 } });
+		const error = await run_with_request_context(
+			controller.signal,
+			() =>
+				with_archive_fallback([gone], async (targets) => {
+					if (targets[0] === gone) return live_result;
+					controller.abort();
+					throw new DOMException('Cancelled', 'AbortError');
+				}),
+		).catch((failure: unknown) => failure);
+		expect(error).toMatchObject({ name: 'AbortError' });
+		expect(get_response_metadata(error as object)?.usage).toEqual({
+			credits: 1,
+		});
+	},
+);

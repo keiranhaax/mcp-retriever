@@ -1,5 +1,55 @@
 # mcp-retriever
 
+## 0.3.0
+
+### Research and evidence
+
+- Use the experimental [`research` workflow](docs/bounded-research.md)
+  to collect evidence across up to three queries under explicit HTTP,
+  USD and Tavily credit limits. It reports coverage gaps, usage and a
+  stop reason. A paused task can resume once per continuation with its
+  remaining budget. Starting over can incur new charges.
+- Set `RETRIEVER_TOOL_GROUPS=daily_bounded` to add `research` to the
+  daily tools. Use `bounded` for just `research` and `result_read`.
+  Both require a configured searcher (Brave or Tavily) and reader (Exa
+  or Tavily) for `research`. The default full catalog and the ordinary
+  `research` group exclude this tool.
+- Set `retain: true` on `web_read` or `search_and_read` to save even
+  small replies. Use `result_read` to list sources, find text and
+  verify exact quotes locally without further provider requests.
+  Research previews favor required terms when space permits and report
+  clipped sources even in handle-only replies.
+- Read a GitHub file at an exact tag or full commit with
+  `github_search`. Cite the returned commit URL and line range.
+- The server advertises the `retriever-research` Agent Skill at
+  `skill://retriever-research/SKILL.md` in startup instructions. The
+  Claude Code plugin includes the guide and pins this release.
+
+### Provider behavior and accounting
+
+- Request `usage_receipt: true` on `search_and_read` for attempts,
+  cache hits and reported charges per account. Spending caps count
+  reported charges on retries, failed validation and timeouts.
+- On `web_read`, a byte budget alone selects compact output. On
+  `web_read` and `search_and_read`, `fallback_provider: "exa"` permits
+  one extra paid read after eligible failures. Recovery is off by
+  default. Versioned documentation searches skip redundant reads.
+- Firecrawl Cloud extract mode uses a single JSON scrape. Custom
+  endpoints keep the extract job protocol.
+- Optional Sentry error reports are off unless `SENTRY_DSN` is set.
+  The package bundles the reporting SDK with the other runtime
+  dependencies.
+
+### Upgrade notes
+
+- The supplied PM2 entry defaults to `daily`, with up to 12 tools. If
+  the native launcher used an implicit shared GitHub token file, set
+  `RETRIEVER_GITHUB_ENV_FILE` in its environment before startup.
+- Bounded research needs Node with built-in SQLite and a private,
+  writable result directory. Its price bounds expire at 00:00 UTC on
+  25 January 2027. After that, new paid research requests stop with
+  `price_expired` until the price bounds are updated.
+
 ## 0.0.25
 
 ### Changes

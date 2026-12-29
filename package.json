@@ -1,6 +1,6 @@
 {
 	"name": "mcp-retriever",
-	"version": "0.0.25",
+	"version": "0.3.0",
 	"description": "MCP server for multi-provider web search and content retrieval",
 	"keywords": [
 		"ai",
@@ -76,7 +76,6 @@
 		"@tmcp/adapter-valibot": "^0.1.6",
 		"@tmcp/transport-stdio": "^0.4.3",
 		"mcp-proxy": "6.7.3",
-		"octokit": "^5.0.5",
 		"tmcp": "^1.19.4",
 		"valibot": "^1.4.2"
 	},
@@ -88,10 +87,10 @@
 		"vitest": "^4.1.12"
 	},
 	"bundleDependencies": [
+		"@sentry/node",
 		"@tmcp/adapter-valibot",
 		"@tmcp/transport-stdio",
 		"mcp-proxy",
-		"octokit",
 		"tmcp",
 		"valibot"
 	],

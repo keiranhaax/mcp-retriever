@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { prepare_passages } from './passages.js';
+import { fit_passages, prepare_passages } from './passages.js';
 import { store_result } from './result_store.js';
 import { retention_error } from './errors.js';
 import { ErrorType, ProviderError } from './types.js';
@@ -86,6 +86,9 @@ const source_schema = v.looseObject({
 export const search_read_data_schema = v.variant('presentation', [
 	v.object({
 		presentation: v.literal('complete'),
+		result_id: v.optional(v.string()),
+		total_lines: v.optional(v.number()),
+		expires_at: v.optional(v.string()),
 		sources: v.array(source_schema),
 		metadata: metadata_schema,
 	}),
@@ -114,19 +117,40 @@ export type SearchReadResult = {
 	metadata: v.InferOutput<typeof metadata_schema>;
 };
 
+export const has_failed_target = (
+	source: SearchReadResult['sources'][number],
+) =>
+	source.status === 'error' &&
+	source.error?.kind === 'no_content' &&
+	source.error.http_status !== undefined;
+
 // The injected renderer budgets the exact client-visible envelope.
 export const present_search_read = (
 	result: SearchReadResult,
 	query: string,
 	budget: number,
 	measure: (value: unknown) => number,
+	retain = false,
+	required_terms?: readonly string[],
 ): unknown => {
-	if (measure(result) <= budget) return result;
+	const fits = measure(result) <= budget;
+	if (fits && !retain) return result;
 	let stored;
 	try {
-		stored = store_result(JSON.stringify(result, null, 2));
+		stored = store_result(
+			JSON.stringify(result, null, 2),
+			!retain
+				? 'overflow'
+				: fits
+					? 'explicit_inline'
+					: 'explicit_overflow',
+		);
 	} catch (failure) {
 		throw retention_error('presentation', failure);
+	}
+	if (fits) {
+		const inline = { ...result, ...stored };
+		if (measure(inline) <= budget) return inline;
 	}
 	const retained = {
 		presentation: 'retained',
@@ -136,23 +160,28 @@ export const present_search_read = (
 			extract_provider: result.metadata.extract_provider,
 			http_requests: result.metadata.http_requests,
 			complete: result.metadata.complete,
+			...(result.metadata.research
+				? { research: result.metadata.research }
+				: {}),
+			...(result.metadata.recovery
+				? { recovery: result.metadata.recovery }
+				: {}),
 		},
-		read_hint:
-			'Read complete canonical JSON with result_read; follow next_offset and next_byte_offset.',
+		read_hint: result.metadata.usage_receipt
+			? 'Page JSON and usage_receipt via result_read, next_offset and next_byte_offset.'
+			: 'Read complete canonical JSON with result_read; follow next_offset and next_byte_offset.',
 	};
 	// Atoms, terms and hits are found once per source, not per allowance.
 	const selectors = result.sources.map((source) =>
-		prepare_passages(source.content ?? '', query),
+		has_failed_target(source)
+			? null
+			: prepare_passages(source.content ?? '', query, required_terms),
 	);
-	for (
-		let allowance = Math.min(
-			2000,
-			Math.floor(budget / Math.max(1, result.sources.length)),
-		);
-		allowance >= 64;
-		allowance = Math.floor(allowance / 2)
-	) {
-		const selected = {
+	const selected = fit_passages(
+		Math.floor(budget / Math.max(1, result.sources.length)),
+		2000,
+		64,
+		(allowance, mode) => ({
 			...retained,
 			presentation: 'selected',
 			offset_unit: 'utf16_code_units_in_canonical_source',
@@ -164,7 +193,17 @@ export const present_search_read = (
 					request_metadata: _metadata,
 					...identity
 				} = source;
-				const passages = selectors[index](allowance);
+				const select = selectors[index];
+				if (!select)
+					return { ...identity, passages: [], omitted: true };
+				// A required block can use space left by the other sources.
+				// The full serialized reply still has to fit the byte cap.
+				const passages = select(
+					mode === 'required'
+						? allowance * result.sources.length
+						: allowance,
+					mode,
+				);
 				return {
 					...identity,
 					selection_method: passages.method,
@@ -172,9 +211,11 @@ export const present_search_read = (
 					omitted: passages.omitted,
 				};
 			}),
-		};
-		if (measure(selected) <= budget) return selected;
-	}
+		}),
+		(value) => measure(value) <= budget,
+		required_terms,
+	);
+	if (selected) return selected;
 	if (measure(retained) <= budget) return retained;
 	throw new ProviderError(
 		ErrorType.INVALID_INPUT,

@@ -31,7 +31,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe('GitHub actual SDK requests', () => {
+describe('GitHub REST requests', () => {
 	it.each([
 		['retry-after', '8640000000001'],
 		['retry-after', '9'.repeat(400)],

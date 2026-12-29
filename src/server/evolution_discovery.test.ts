@@ -297,6 +297,96 @@ describe('P0 configured discovery contract', () => {
 		const tools = await discover();
 		expect(tools.map(({ name }) => name)).toEqual(['result_read']);
 		await expect_p0_compatibility(tools, 'no-providers');
+		const { result_id } = store_result(
+			JSON.stringify({
+				presentation: 'complete',
+				sources: [
+					{
+						id: '/sources/0',
+						status: 'ok',
+						content: 'timeout details',
+						search_provider: 'brave',
+						extract_provider: 'tavily',
+					},
+				],
+				metadata: {
+					search_provider: 'brave',
+					extract_provider: 'tavily',
+					http_requests: 2,
+					complete: true,
+				},
+			}),
+		);
+		const response: any = await make_server().receive({
+			jsonrpc: '2.0',
+			id: 3,
+			method: 'tools/call',
+			params: {
+				name: 'result_read',
+				arguments: {
+					result_id,
+					operation: 'verify',
+					source_id: '/sources/0',
+					start: 0,
+					end: 7,
+					quote: 'timeout',
+				},
+			},
+		});
+		expect(JSON.parse(response.result.content[0].text)).toMatchObject(
+			{ operation: 'verify', verified: true },
+		);
+		expect(fetch_mock).not.toHaveBeenCalled();
+	});
+
+	it('offers explicit retention on exactly two tools and local operations on result_read', async () => {
+		const tools = await discover();
+		expect(
+			tools
+				.filter((tool) =>
+					Object.hasOwn(
+						tool.inputSchema.properties as object,
+						'retain',
+					),
+				)
+				.map((tool) => tool.name)
+				.sort(),
+		).toEqual(['search_and_read', 'web_read']);
+		const local = tools.find(
+			(tool) => tool.name === 'result_read',
+		)!.inputSchema;
+		expect(local.required).toEqual(['result_id']);
+		expect(local.properties).toMatchObject({
+			operation: { enum: ['sources', 'find', 'verify'] },
+		});
+	});
+
+	it('keeps workflow receipts and pinned file arguments optional', async () => {
+		const tools = await discover();
+		const workflow = tools.find(
+			(tool) => tool.name === 'search_and_read',
+		)!.inputSchema;
+		expect(workflow.properties).toMatchObject({
+			usage_receipt: { type: 'boolean' },
+		});
+		expect(workflow.required).toEqual([
+			'query',
+			'search_provider',
+			'extract_provider',
+		]);
+		const github = tools.find(
+			(tool) => tool.name === 'github_search',
+		)!.inputSchema;
+		expect(github.required).toEqual(['query']);
+		expect(github.properties).toMatchObject({
+			search_type: {
+				enum: ['code', 'repositories', 'users', 'file'],
+			},
+			path: { type: 'string' },
+			ref: { type: 'string' },
+			start_line: { minimum: 1 },
+			end_line: { minimum: 1 },
+		});
 	});
 
 	it('removes only github_search when the GitHub key is missing', async () => {
@@ -353,9 +443,11 @@ describe('P0 configured discovery contract', () => {
 				'max_sources',
 				'output_budget_bytes',
 				'query',
+				'retain',
 				'search_limit',
 				'search_provider',
 				'timeout_ms',
+				'usage_receipt',
 			]);
 			expect(workflow!.inputSchema.required).toEqual([
 				'query',
@@ -427,20 +519,11 @@ describe('P0 configured discovery contract', () => {
 		}
 	});
 
-	it('records stale singleton registration after in-process key removal', async () => {
+	it('drops singleton registrations after in-process key removal', async () => {
 		await discover();
 		configure(() => false);
 		const tools = await discover();
-		// Baseline gap, not desired hot-reload behavior. These initializers
-		// do not clear their existing provider when configuration disappears.
-		expect(tools.map(({ name }) => name).sort()).toEqual([
-			'brave_llm_context',
-			'brave_media_search',
-			'brave_news_search',
-			'firecrawl_agent',
-			'github_search',
-			'result_read',
-		]);
+		expect(tools.map(({ name }) => name)).toEqual(['result_read']);
 	});
 });
 

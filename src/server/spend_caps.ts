@@ -10,7 +10,10 @@ import {
 	PROVIDER_FAMILIES,
 	provider_family,
 } from '../common/provider_family.js';
-import { throw_if_aborted } from '../common/request_context.js';
+import {
+	get_budget_dispatch,
+	throw_if_aborted,
+} from '../common/request_context.js';
 import { reported_usage_unit } from '../common/response_metadata.js';
 import { ensure_result_dir } from '../common/result_store.js';
 import { ErrorType, ProviderError } from '../common/types.js';
@@ -54,6 +57,9 @@ interface PeriodTotals {
 	period: string;
 	usd: number;
 	credits: number;
+	// Once bounded work contributes, retain the disjoint subtotal for
+	// combining these reports with the durable per-attempt ledger.
+	ordinary?: { usd: number; credits: number };
 }
 
 interface ProviderTotals {
@@ -193,8 +199,7 @@ export const parse_spend_caps = (
 };
 
 // A cap accrues only from usage some covered provider reports in its
-// unit; Brave, You, Linkup, GitHub, Context.dev and SearXNG report none,
-// and Exa reports only USD, Tavily and Firecrawl only credits.
+// unit. A family cap may cover both metered and unmetered operations.
 const cap_can_accrue = (cap: SpendCap) =>
 	SPEND_PROVIDERS.some(
 		(provider) =>
@@ -214,7 +219,13 @@ export const configured_spend_caps = (): SpendCap[] => {
 	if (raw !== announced) {
 		announced = raw;
 		for (const cap of caps) {
-			if (cap_can_accrue(cap)) continue;
+			if (cap_can_accrue(cap)) {
+				if (cap.account === 'brave')
+					console.warn(
+						'Spending cap brave tracks reported Answers costs only. Other Brave operations report no usage.',
+					);
+				continue;
+			}
 			console.warn(
 				`Spending cap ${cap.account}:${cap.period}:${cap.unit} can only block at 0: no provider under ${cap.account} reports ${cap.unit} usage`,
 			);
@@ -281,13 +292,21 @@ const fields = (value: unknown): Record<string, unknown> =>
 		: {};
 
 const read_totals = (value: unknown): PeriodTotals | undefined => {
-	const { period, usd, credits } = fields(value);
+	const { period, usd, credits, ordinary } = fields(value);
 	if (
 		typeof period !== 'string' ||
 		!/^\d{4}-\d{2}(-\d{2})?$/.test(period)
 	)
 		return undefined;
-	return { period, usd: amount_of(usd), credits: amount_of(credits) };
+	const other = fields(ordinary);
+	return {
+		period,
+		usd: amount_of(usd),
+		credits: amount_of(credits),
+		...(is_amount(other.usd) && is_amount(other.credits)
+			? { ordinary: { usd: other.usd, credits: other.credits } }
+			: {}),
+	};
 };
 
 const read_reservation = (
@@ -386,6 +405,20 @@ const larger_totals = (
 				period: ours.period,
 				usd: Math.max(ours.usd, theirs.usd),
 				credits: Math.max(ours.credits, theirs.credits),
+				...(ours.ordinary || theirs.ordinary
+					? {
+							ordinary: {
+								usd: Math.max(
+									(ours.ordinary ?? ours).usd,
+									(theirs.ordinary ?? theirs).usd,
+								),
+								credits: Math.max(
+									(ours.ordinary ?? ours).credits,
+									(theirs.ordinary ?? theirs).credits,
+								),
+							},
+						}
+					: {}),
 			}
 		: ours.period > theirs.period
 			? ours
@@ -547,19 +580,41 @@ const current = (
 	return totals;
 };
 
+// The ledger stores JSON numbers. Remove binary addition noise at
+// decimal boundaries, retaining sub-cent amounts (caps have at most
+// six decimal places and nine whole digits).
+const amount_sum = (unit: SpendUnit, left: number, right: number) => {
+	const sum = left + right;
+	if (unit === 'usd') return Number(sum.toPrecision(15));
+	// Add exact decimal credits in integer millionths. Keep genuinely
+	// finer charges so a boundary check cannot round them down.
+	const a = Math.round(left * 1_000_000);
+	const b = Math.round(right * 1_000_000);
+	return a / 1_000_000 === left &&
+		b / 1_000_000 === right &&
+		Number.isSafeInteger(a + b)
+		? (a + b) / 1_000_000
+		: sum;
+};
+
 const account_totals = (
 	ledger: Ledger,
 	account: string,
 	period: SpendPeriod,
 	unit: SpendUnit,
 	now: Date,
+	ordinary_only = false,
 ): number => {
 	const key = period_key(period, now);
 	let total = 0;
 	for (const [provider, totals] of Object.entries(ledger.providers)) {
 		if (!cap_matches(account, provider)) continue;
 		const bucket = period === 'daily' ? totals.day : totals.month;
-		if (bucket.period === key) total += bucket[unit];
+		if (bucket.period === key) {
+			const part =
+				ordinary_only && bucket.ordinary ? bucket.ordinary : bucket;
+			total = amount_sum(unit, total, part[unit]);
+		}
 	}
 	return total;
 };
@@ -581,7 +636,11 @@ const reserved_totals = (
 		const made =
 			period === 'daily' ? job.reserved.day : job.reserved.month;
 		if (made === key)
-			total += Math.max(0, job.reserved[unit] - job[unit]);
+			total = amount_sum(
+				unit,
+				total,
+				Math.max(0, amount_sum(unit, job.reserved[unit], -job[unit])),
+			);
 	}
 	return total;
 };
@@ -592,9 +651,20 @@ const committed_totals = (
 	period: SpendPeriod,
 	unit: SpendUnit,
 	now: Date,
+	ordinary_only: boolean,
 ) =>
-	account_totals(ledger, account, period, unit, now) +
-	reserved_totals(ledger, account, period, unit, now);
+	amount_sum(
+		unit,
+		account_totals(ledger, account, period, unit, now, ordinary_only),
+		reserved_totals(ledger, account, period, unit, now),
+	);
+
+interface SpendOptions {
+	job_id?: string;
+	terminal?: boolean;
+	now?: Date;
+	bounded?: boolean;
+}
 
 /**
  * Add provider-reported usage from a real (uncached) request. Job
@@ -607,7 +677,7 @@ const committed_totals = (
 export const record_spend = (
 	provider: string,
 	usage: SpendUsage | null | undefined,
-	options: { job_id?: string; terminal?: boolean; now?: Date } = {},
+	options: SpendOptions = {},
 ): void => {
 	try {
 		add_spend(provider, usage, options);
@@ -646,7 +716,7 @@ const put_job = (
 const add_spend = (
 	provider: string,
 	usage: SpendUsage | null | undefined,
-	options: { job_id?: string; terminal?: boolean; now?: Date },
+	options: SpendOptions,
 ): void => {
 	if (!usage || !configured_spend_caps().length) return;
 	if (!ACCOUNT_PATTERN.test(provider)) return;
@@ -669,7 +739,7 @@ const add_spend = (
 					: {}),
 			}),
 		);
-		usd = Math.max(0, usd - (previous?.usd ?? 0));
+		usd = Math.max(0, amount_sum('usd', usd, -(previous?.usd ?? 0)));
 		credits = Math.max(0, credits - (previous?.credits ?? 0));
 		if (usd === 0 && credits === 0) {
 			save(ledger);
@@ -677,10 +747,27 @@ const add_spend = (
 		}
 	}
 	const totals = current(ledger, provider, now);
-	totals.day.usd += usd;
-	totals.day.credits += credits;
-	totals.month.usd += usd;
-	totals.month.credits += credits;
+	for (const bucket of [totals.day, totals.month]) {
+		if (options.bounded) {
+			bucket.ordinary ??= {
+				usd: bucket.usd,
+				credits: bucket.credits,
+			};
+		} else if (bucket.ordinary) {
+			bucket.ordinary.usd = amount_sum(
+				'usd',
+				bucket.ordinary.usd,
+				usd,
+			);
+			bucket.ordinary.credits = amount_sum(
+				'credits',
+				bucket.ordinary.credits,
+				credits,
+			);
+		}
+		bucket.usd = amount_sum('usd', bucket.usd, usd);
+		bucket.credits = amount_sum('credits', bucket.credits, credits);
+	}
 	save(ledger);
 };
 
@@ -732,6 +819,7 @@ interface InFlight {
 	provider: string;
 	usd: number;
 	credits: number;
+	bounded: boolean;
 	/**
 	 * Cost still unknown. Other calls of unknown cost on the same account
 	 * wait for it; calls of known cost do not.
@@ -763,10 +851,18 @@ const estimate_for = (key: string) => {
 };
 const waiters = new Set<() => void>();
 
-const pending_totals = (account: string, unit: SpendUnit) => {
+const pending_totals = (
+	account: string,
+	unit: SpendUnit,
+	ordinary_only: boolean,
+) => {
 	let total = 0;
 	for (const entry of in_flight)
-		if (cap_matches(account, entry.provider)) total += entry[unit];
+		if (
+			(!ordinary_only || !entry.bounded) &&
+			cap_matches(account, entry.provider)
+		)
+			total = amount_sum(unit, total, entry[unit]);
 	return total;
 };
 
@@ -803,6 +899,7 @@ const first_hit = (
 	caps: SpendCap[],
 	now: Date,
 	bound?: { usd: number; credits: number },
+	ordinary_only = false,
 ): SpendCapHit | undefined => {
 	const ledger = load();
 	for (const cap of caps) {
@@ -812,15 +909,21 @@ const first_hit = (
 			cap.period,
 			cap.unit,
 			now,
+			ordinary_only,
 		);
-		const pending = pending_totals(cap.account, cap.unit);
+		const pending = pending_totals(
+			cap.account,
+			cap.unit,
+			ordinary_only,
+		);
 		const requested = bound?.[cap.unit] ?? 0;
 		// A known bound is admitted only if it fits; a guess is refused
 		// only once committed and in-flight spend reach the cap.
+		const combined = amount_sum(cap.unit, spent, pending);
 		const refused =
 			requested > 0
-				? spent + pending + requested > cap.amount
-				: spent + pending >= cap.amount;
+				? amount_sum(cap.unit, combined, requested) > cap.amount
+				: combined >= cap.amount;
 		if (refused)
 			return {
 				...cap,
@@ -836,6 +939,9 @@ const matching_caps = (provider: string) =>
 	configured_spend_caps().filter((cap) =>
 		cap_matches(cap.account, provider),
 	);
+
+export const has_credit_cap = (provider: string) =>
+	matching_caps(provider).some((cap) => cap.unit === 'credits');
 
 /** The first configured cap the provider has reached, if any. */
 export const spend_cap_reached = (
@@ -963,9 +1069,12 @@ export const reserve_spend = async (
 		Number.isSafeInteger(options.units) && options.units! > 0
 			? options.units!
 			: 1;
+	const bounded = get_budget_dispatch() !== undefined;
 	for (;;) {
 		throw_if_aborted(options.signal);
-		const hit = first_hit(caps, new Date(), bound);
+		// Bounded charges and outstanding holds have a dispatch period
+		// in SQLite. Process leases and later reports can cross its end.
+		const hit = first_hit(caps, new Date(), bound, bounded);
 		if (hit) throw cap_error(provider, hit);
 		// Usage this provider never reports cannot move these caps.
 		if (!tracked.length) return unreserved;
@@ -982,6 +1091,7 @@ export const reserve_spend = async (
 		}
 		const entry: InFlight = {
 			provider,
+			bounded,
 			usd: estimate?.usd ?? 0,
 			credits: estimate?.credits ?? 0,
 			probe: !estimate,
@@ -1012,7 +1122,7 @@ export interface SpendPeriodSnapshot {
 	reset_at: string;
 	usd: number;
 	credits: number;
-	/** Still held by started jobs that have not reported a final figure. */
+	/** Job holds, plus pending ordinary operations for bounded admission. */
 	reserved_usd: number;
 	reserved_credits: number;
 	cap_usd: number | null;
@@ -1027,7 +1137,10 @@ export interface SpendAccountSnapshot {
 }
 
 /** Usage against caps for the status resource; no paths or secrets. */
-export const get_spend_snapshot = (now = new Date()) => {
+export const get_spend_snapshot = (
+	now = new Date(),
+	{ ordinary_only = false } = {},
+) => {
 	const caps = configured_spend_caps();
 	if (!caps.length) return { enabled: false as const };
 	const ledger = load();
@@ -1050,14 +1163,22 @@ export const get_spend_snapshot = (now = new Date()) => {
 		period: SpendPeriod,
 	): SpendPeriodSnapshot => {
 		const total = (sum: typeof account_totals, unit: SpendUnit) =>
-			sum(ledger, account, period, unit, now);
+			sum(ledger, account, period, unit, now, ordinary_only);
+		const reserved = (unit: SpendUnit) =>
+			ordinary_only
+				? amount_sum(
+						unit,
+						total(reserved_totals, unit),
+						pending_totals(account, unit, true),
+					)
+				: total(reserved_totals, unit);
 		return {
 			period: period_key(period, now),
 			reset_at: period_reset(period, now).toISOString(),
 			usd: total(account_totals, 'usd'),
 			credits: total(account_totals, 'credits'),
-			reserved_usd: total(reserved_totals, 'usd'),
-			reserved_credits: total(reserved_totals, 'credits'),
+			reserved_usd: reserved('usd'),
+			reserved_credits: reserved('credits'),
 			cap_usd: cap_for(account, period, 'usd'),
 			cap_credits: cap_for(account, period, 'credits'),
 		};
@@ -1073,8 +1194,11 @@ export const get_spend_snapshot = (now = new Date()) => {
 			if (cap.account !== account) return false;
 			const bucket = cap.period === 'daily' ? day : month;
 			return (
-				bucket[cap.unit] + bucket[`reserved_${cap.unit}`] >=
-				cap.amount
+				amount_sum(
+					cap.unit,
+					bucket[cap.unit],
+					bucket[`reserved_${cap.unit}`],
+				) >= cap.amount
 			);
 		});
 		snapshot[account] = { providers, day, month, blocked };

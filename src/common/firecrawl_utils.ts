@@ -3,7 +3,7 @@ import {
 	terminal_error,
 	plain_input_error,
 } from './provider_request.js';
-import { http_json } from './http.js';
+import { http_json, type HttpJsonOptions } from './http.js';
 import {
 	commit_cached_response,
 	was_served_from_cache,
@@ -28,6 +28,21 @@ import {
 	throw_if_aborted,
 	with_abort_signal,
 } from './request_context.js';
+
+// The target server's status is independent of Firecrawl API health.
+export const failed_target_status = (
+	document: unknown,
+): number | undefined => {
+	const status = (
+		document as { metadata?: { statusCode?: unknown } } | null
+	)?.metadata?.statusCode;
+	return typeof status === 'number' &&
+		Number.isInteger(status) &&
+		status >= 400 &&
+		status < 600
+		? status
+		: undefined;
+};
 
 export const firecrawl_format_types = [
 	'markdown',
@@ -109,30 +124,10 @@ export const allows_local_cache = (
 		);
 	});
 
-/**
- * The credits a Firecrawl body reports, at its top level or under its
- * `metadata`. The field is never required: anything but a finite,
- * nonnegative number reads as unreported.
- */
-export const firecrawl_credits = (
-	body: unknown,
-): number | undefined => {
-	if (!body || typeof body !== 'object') return undefined;
-	const { creditsUsed, metadata } = body as {
-		creditsUsed?: unknown;
-		metadata?: unknown;
-	};
-	const nested =
-		metadata && typeof metadata === 'object'
-			? (metadata as { creditsUsed?: unknown }).creditsUsed
-			: undefined;
-	return [creditsUsed, nested].find(
-		(value): value is number =>
-			typeof value === 'number' &&
-			Number.isFinite(value) &&
-			value >= 0,
-	);
-};
+export {
+	firecrawl_credits,
+	firecrawl_scrape_credits,
+} from './response_metadata.js';
 
 /** Puts reported credits on a result or error for the spend ledger. */
 export const record_firecrawl_credits = (
@@ -184,6 +179,7 @@ export const make_firecrawl_request = async <
 	schema: TSchema,
 	signal?: AbortSignal,
 	options: {
+		read_usage?: HttpJsonOptions['read_usage'];
 		/** Only idempotent lookups (scrape, map, search) opt in. */
 		cacheable?: boolean;
 		/**
@@ -214,6 +210,7 @@ export const make_firecrawl_request = async <
 					},
 					body: JSON.stringify(body),
 					signal: request_signal,
+					read_usage: options.read_usage,
 					cacheable: options.cacheable === true,
 				}),
 			request_signal,

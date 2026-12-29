@@ -403,3 +403,35 @@ describe('eval-search script', () => {
 		expect(run_script(['--help']).status).toBe(0);
 	});
 });
+it('holds each attempted search against the budget and recovers retained pages offline', () => {
+	const result = spawnSync(
+		process.execPath,
+		[
+			'--input-type=module',
+			'-e',
+			`
+ import assert from 'node:assert/strict';
+ import {reserve_attempts,recover_search} from './scripts/eval/budget.mjs';
+ const budget={usd:0.017,credits:1};
+ const initial={usd:0,credits:0};
+ const held=reserve_attempts(budget,initial,['tavily','exa'],20);
+ assert.deepEqual(held,budget);
+ assert.equal(reserve_attempts(budget,held,['tavily'],10),undefined);
+ assert.equal(reserve_attempts(budget,held,['exa'],10),undefined);
+ assert.equal(reserve_attempts({...budget,credits:0.5},initial,['tavily'],10),undefined);
+ assert.throws(()=>reserve_attempts(budget,initial,["unknown"],10));
+ const data={results:[{url:'https://example.test'}],providers:[{usage:{credits:1}}]};
+ const json=JSON.stringify(data);
+ const chunks=[{content:'FULL RESULT JSON', next_offset:2},{content:json.slice(0,10),next_offset:2,next_byte_offset:10},{content:json.slice(10)}];
+ const client={async callTool({name,arguments:args}){
+ assert.equal(name,'result_read');
+ assert.equal(args.byte_offset,chunks.length===1?10:0);
+ return {content:[{text:JSON.stringify({result_id:'id',...chunks.shift()})}]};
+ }};
+ assert.deepEqual(await recover_search(client,{result_id:'id'}),data);
+ `,
+		],
+		{ encoding: 'utf8' },
+	);
+	expect(result.status, result.stderr).toBe(0);
+});

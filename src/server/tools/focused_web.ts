@@ -1,3 +1,14 @@
+import {
+	eligible_failure,
+	fallback_fields,
+	recover_read,
+	supports_fallback,
+} from './read_fallback.js';
+import { config } from '../../config/env.js';
+import {
+	combine_request_signal,
+	run_with_request_context,
+} from '../../common/request_context.js';
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
@@ -16,6 +27,7 @@ import {
 } from './web_extract.js';
 import {
 	invalid_input,
+	optional_boolean,
 	optional_described,
 	optional_integer,
 } from './tool_inputs.js';
@@ -40,8 +52,66 @@ export const register_web_read = (
 		server,
 		{
 			name: 'web_read',
+			prepare: (input) => {
+				if (input.fallback_provider) {
+					if (
+						!supports_fallback(input.provider) ||
+						typeof input.url !== 'string' ||
+						input.chunks_per_source !== undefined ||
+						input.format !== undefined ||
+						input.response_mode === 'legacy' ||
+						(input.query !== undefined && !input.query.trim())
+					)
+						throw input_error(
+							'Fallback requires a single basic Tavily or Firecrawl read in compact or full mode',
+							'web_read',
+						);
+					validate_processing_urls(input.url, 'web_read');
+				}
+				return input.response_mode === undefined &&
+					(input.output_budget_bytes !== undefined ||
+						input.retain ||
+						input.fallback_provider)
+					? { ...input, response_mode: 'compact' as const }
+					: input;
+			},
+			recover: async (input, error, started) => {
+				if (
+					!input.fallback_provider ||
+					typeof input.url !== 'string' ||
+					!eligible_failure(input.provider, error)
+				)
+					throw error;
+				const timeout =
+					input.provider === 'tavily'
+						? config.processing.tavily_extract.timeout
+						: config.processing.firecrawl_scrape.timeout;
+				const remaining = Math.floor(
+					timeout - (performance.now() - started),
+				);
+				if (remaining <= 0) throw error;
+				const signal = combine_request_signal(
+					AbortSignal.timeout(remaining),
+				);
+				const recovered = await run_with_request_context(signal, () =>
+					recover_read('web_read', input.url as string, error),
+				);
+				return {
+					result: recovered.result,
+					// Exa usage and cache status already appear in the outer metadata.
+					recovery: {
+						primary_error: recovered.recovery.primary_error,
+						primary_usage: recovered.recovery.primary_usage,
+						age: recovered.recovery.age,
+					},
+					provider: 'exa',
+					operation: 'contents',
+					urls: input.url,
+					query: input.query,
+				};
+			},
 			description:
-				'Read 1-20 public URLs with basic Tavily extraction, Exa contents, Firecrawl scraping, or Context.dev query highlights (query required). Returns source evidence, not synthesis. No crawl, actions, or advanced provider options.',
+				'Read 1-20 known URLs. Try Exa or Tavily for text, Firecrawl for rendering. Context.dev highlights require a query.',
 			annotations: read_only_annotations,
 			category: 'processing',
 			provider: (input) => input.provider,
@@ -49,6 +119,15 @@ export const register_web_read = (
 			units: (input) => distinct_urls(input.url),
 			schema: v.strictObject({
 				...presentation_schema.entries,
+				...fallback_fields(available),
+				retain: optional_boolean(
+					'Save even an inline answer for result_read. Implies compact. Incompatible with legacy.',
+				),
+				output_budget_bytes: optional_integer(
+					2048,
+					80000,
+					'Serialized MCP bytes. Implies compact if mode omitted. Explicit legacy rejects a budget.',
+				),
 				provider: v.picklist(available),
 				query: v.optional(
 					v.pipe(
@@ -56,7 +135,7 @@ export const register_web_read = (
 						v.minLength(1),
 						v.maxLength(10000),
 						v.description(
-							'Query for local evidence passages and Tavily chunk reranking. Required for provider=context (Context.dev highlights).',
+							'Required for provider=context. Compact/full rank locally. Tavily reranks for legacy or explicit chunks.',
 						),
 					),
 				),
@@ -79,7 +158,14 @@ export const register_web_read = (
 				]),
 			}),
 		},
-		async ({ provider, url, query, chunks_per_source, format }) => {
+		async ({
+			provider,
+			url,
+			query,
+			chunks_per_source,
+			format,
+			response_mode,
+		}) => {
 			if (
 				provider !== 'tavily' &&
 				(chunks_per_source !== undefined || format !== undefined)
@@ -114,7 +200,16 @@ export const register_web_read = (
 				url,
 				'basic',
 				provider === 'tavily'
-					? { query, chunks_per_source, format }
+					? {
+							query:
+								chunks_per_source ||
+								!response_mode ||
+								response_mode === 'legacy'
+									? query
+									: undefined,
+							chunks_per_source,
+							format,
+						}
 					: provider === 'context'
 						? { query }
 						: undefined,

@@ -249,18 +249,19 @@ const news_content = (result: FirecrawlNewsResult) =>
 	scraped_content(result, result.snippet);
 
 // The scraped body already lives in `raw_contents`; keep `documents`
-// to metadata and any additional representations so results are not
-// stored twice per hit.
+// to metadata and the other formats asked for, so nothing is stored
+// twice per hit and no paid format is lost.
 const without_scraped_body = <
 	T extends Partial<
 		Record<(typeof scraped_fields)[number], string | null>
 	>,
 >(
 	result: T,
-): Omit<T, (typeof scraped_fields)[number]> => {
-	const copy: Record<string, unknown> = { ...result };
-	for (const field of scraped_fields) delete copy[field];
-	return copy as Omit<T, (typeof scraped_fields)[number]>;
+): Partial<T> => {
+	const copy = { ...result };
+	const promoted = scraped_fields.find((field) => copy[field]);
+	if (promoted) delete copy[promoted];
+	return copy;
 };
 
 // Paper records often carry no URL; fall back to a stable identifier.
@@ -348,6 +349,16 @@ export class FirecrawlSearchProvider implements ProcessingProvider {
 		) {
 			throw plain_input_error(
 				'includeDomains and excludeDomains cannot both be set',
+				this.name,
+			);
+		}
+		const categories = new Set(search_options.categories);
+		if (
+			categories.size > 1 &&
+			(categories.has('developer') || categories.has('gov'))
+		) {
+			throw input_error(
+				'categories developer and gov cannot be combined with another category',
 				this.name,
 			);
 		}

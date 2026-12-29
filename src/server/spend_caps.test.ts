@@ -555,7 +555,7 @@ describe('accounts', () => {
 			'Spending cap brave:daily:credits can only block at 0: no provider under brave reports credits usage',
 			'Spending cap exa:daily:credits can only block at 0: no provider under exa reports credits usage',
 			'Spending cap you:monthly:usd can only block at 0: no provider under you reports usd usage',
-			'Spending cap context:daily:credits can only block at 0: no provider under context reports credits usage',
+
 			'Spending cap tavily_research:monthly:usd can only block at 0: no provider under tavily_research reports usd usage',
 		]);
 	});

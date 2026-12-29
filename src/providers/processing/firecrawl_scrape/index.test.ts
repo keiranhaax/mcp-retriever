@@ -573,4 +573,60 @@ describe('FirecrawlScrapeProvider', () => {
 		});
 		expect(fetch_mock).toHaveBeenCalledTimes(1);
 	});
+
+	it.each([403, 404, 410, 429, 500])(
+		'does not replay a target %i inside a successful scrape',
+		async (statusCode) => {
+			vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1000000');
+			const url = 'https://example.test/' + statusCode;
+			const read = () =>
+				new FirecrawlScrapeProvider().process_content(url);
+			try {
+				fetch_mock
+					.mockResolvedValueOnce(
+						Response.json({
+							success: true,
+							data: { markdown: 'error', metadata: { statusCode } },
+						}),
+					)
+					.mockResolvedValueOnce(
+						Response.json({
+							success: true,
+							data: {
+								markdown: 'recovered',
+								metadata: { statusCode: 200 },
+							},
+						}),
+					);
+				await read();
+				expect((await read()).content).toContain('recovered');
+				await read();
+				expect(fetch_mock).toHaveBeenCalledTimes(2);
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		},
+	);
+	it('skips blank markdown and preserves the target status of an empty failure', async () => {
+		const url = 'https://example.test/docs';
+		const read = () =>
+			new FirecrawlScrapeProvider().process_content(url);
+		fetch_mock
+			.mockResolvedValueOnce(
+				Response.json({
+					success: true,
+					data: { markdown: '  ', html: '<p>body</p>' },
+				}),
+			)
+			.mockResolvedValueOnce(
+				Response.json({
+					success: true,
+					data: { markdown: '  ', metadata: { statusCode: 429 } },
+				}),
+			);
+		expect((await read()).content).toContain('<p>body</p>');
+		await expect(read()).rejects.toMatchObject({
+			details: { cause: 'no_content', target_status: 429 },
+		});
+	});
 });

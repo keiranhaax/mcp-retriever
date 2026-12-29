@@ -137,8 +137,10 @@ describe('Context.dev lookup cache', () => {
 		},
 	);
 
-	it('replays a lookup whose maxAgeMs covers the cache lifetime', async () => {
-		fetch_mock.mockImplementation(async () => Response.json(brand));
+	it('replays a lookup whose maxAgeMs covers the reported age plus the cache lifetime', async () => {
+		fetch_mock.mockImplementation(async () =>
+			Response.json({ ...brand, cache_metadata: { age_ms: 10 } }),
+		);
 		const params = {
 			url: 'https://example.com/',
 			maxAgeMs: 86400000,
@@ -155,3 +157,27 @@ describe('Context.dev lookup cache', () => {
 		expect(fetch_mock).toHaveBeenCalledTimes(2);
 	});
 });
+it.each([299000, undefined])(
+	'bypasses cached brand data with insufficient freshness (age %s)',
+	async (age_ms) => {
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '100000');
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_TTL_MS', '300000');
+		try {
+			fetch_mock.mockImplementation(async () =>
+				Response.json({
+					brand: { domain: 'example.com' },
+					cache_metadata: { age_ms },
+				}),
+			);
+			for (let i = 0; i < 2; i++)
+				await context_dev_get('/brand/retrieve', {
+					domain: 'example.com',
+					maxAgeMs: 300000,
+				});
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.unstubAllEnvs();
+			reset_http_cache();
+		}
+	},
+);

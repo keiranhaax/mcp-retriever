@@ -1,3 +1,5 @@
+import { observed_tool } from './observed_tool.js';
+import { note_quality } from '../../common/invocation_metrics.js';
 import { McpServer } from 'tmcp';
 import * as v from 'valibot';
 import {
@@ -14,6 +16,7 @@ import {
 } from '../../common/request_context.js';
 import {
 	get_response_metadata,
+	provider_partial,
 	usage_source,
 } from '../../common/response_metadata.js';
 import { handle_large_result } from '../../common/results.js';
@@ -153,12 +156,14 @@ export const register_web_search_fused = (
 ) => {
 	const names = search_providers();
 	if (names.length < 2) return;
-	server.tool(
+	observed_tool(
+		server,
 		{
 			name: 'web_search_fused',
+			title: 'web_search_fused',
 			outputSchema: fused_output_schema,
 			description:
-				"Search 2-3 explicit web providers in parallel and merge their results with reciprocal rank fusion (k=60) after URL canonicalisation; each provider is asked for at least 10 hits. After the first answer the others get 3 s, or 3x that answer's time, before they count as timeouts. Reports each provider's outcome and cost; partial results when some fail. No synthesis or fallback.",
+				'Merge 2-3 parallel searches by reciprocal rank. Each asks for at least 10 hits. Slow providers may time out. Returns partial results and per-provider usage.',
 			annotations: read_only_annotations,
 			schema: v.strictObject({
 				query: v.pipe(v.string(), v.minLength(1), v.maxLength(5000)),
@@ -239,6 +244,7 @@ export const register_web_search_fused = (
 					exclude_domains,
 				);
 				let domain_filtered = 0;
+				let incomplete = false;
 				const data = await run_with_request_context(
 					signal,
 					async () => {
@@ -332,6 +338,7 @@ export const register_web_search_fused = (
 										);
 									start_grace(elapsed_ms);
 									const reported = get_response_metadata(results);
+									if (provider_partial(results)) incomplete = true;
 									const kept = filter_by_domains(
 										results,
 										plan.include,
@@ -379,13 +386,16 @@ export const register_web_search_fused = (
 								duplicates_removed: fused.duplicates_removed,
 								unaddressed: fused.unaddressed,
 								domain_filtered,
-								complete: answered.length === selected.length,
+								complete:
+									!incomplete && answered.length === selected.length,
 								elapsed_ms: Math.round(performance.now() - started),
 							},
 						};
 					},
 					{ http_budget: { limit: selected.length * 2, used: 0 } },
 				);
+				if (!data.results.length) note_quality('empty');
+				else if (!data.metadata.complete) note_quality('partial');
 				return tool_success(
 					handle_large_result(data, 'web_search_fused'),
 				);

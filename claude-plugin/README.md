@@ -34,7 +34,9 @@ keeps them in your system's secure credential store rather than in
   deep research.
 - **You.com API key**: web search.
 - **Linkup API key**: sourced answers.
-- **GitHub token**: code, repository, and user search.
+- **GitHub token**: code, repository and user search, plus file reads
+  at a tag or commit. Limit access to the repositories you want Claude
+  to read.
 - **Firecrawl API key**: page scraping with optional browser actions,
   search, crawling, site maps, structured extraction, and the research
   agent.
@@ -48,7 +50,7 @@ set. The same command with `--values-stdin` saves new values.
 
 ## What the plugin runs
 
-Claude Code starts the server with `npx -y mcp-retriever@0.0.25`. On
+Claude Code starts the server with `npx -y mcp-retriever@0.3.0`. On
 first use, npx downloads exactly that version of the `mcp-retriever`
 package from the npm registry (registry.npmjs.org), caches it, and
 runs it as a local stdio process. The package's source is in the
@@ -84,16 +86,17 @@ archive.org for the closest Wayback Machine snapshot and has the same
 provider read it from web.archive.org. Without that option, nothing is
 sent to the Internet Archive.
 
-The server sends no telemetry and makes no other network requests.
+Error reporting is off by default. If the server inherits a
+`SENTRY_DSN`, it can send error types, code locations and release
+metadata to that Sentry project. Reports exclude exception messages,
+tool inputs, results and credentials.
 
 ## What it stores
 
-- Results too large to return inline are written as private files
-  (mode 0600, plain text, or gzip when very large) under
-  `~/.cache/mcp-retriever/results` and read back in pages with the
-  `result_read` tool. The inline limit is about 20,000 tokens by
-  default, and a call can ask for a smaller one. Files expire after 24
-  hours.
+- Large results, research evidence and reads saved with `retain: true`
+  are stored privately under `~/.cache/mcp-retriever/results`. Use
+  `result_read` to page them, find text and verify quotes locally.
+  Results expire after 24 hours by default and can be evicted sooner.
 - API keys stay in Claude Code's secure credential store and the
   SearXNG URL in its settings. Both reach the server only as
   environment variables of its process.
@@ -113,6 +116,22 @@ The tools depend on the providers you configure. They include
 providers), `search_and_read`, `web_extract`, `github_search`, and
 `result_read`.
 
+### Optional bounded research
+
+To use the experimental `research` tool, start Claude Code with
+`RETRIEVER_TOOL_GROUPS=daily_bounded` in its environment. This selects
+the daily tools plus `research`. It excludes other full-catalog tools
+such as `web_crawl` and `ai_search`. Use `bounded` for just `research`
+and `result_read`. Leave the setting unset for the full catalog, which
+excludes `research`.
+
+Configure a searcher (Brave or Tavily) and a reader (Exa or Tavily).
+Research requires built-in Node.js SQLite and stores task balances in
+`research.sqlite` in the result directory. Each task requires both
+`max_cost_usd` and `max_tavily_credits`. A new start gets a new
+allowance. See the [research guide][research] for continuations, price
+expiry and storage requirements.
+
 ## License
 
 MIT, as in [LICENSE](LICENSE). MCP Retriever is a maintained fork of
@@ -120,4 +139,6 @@ Scott Spence's [mcp-omnisearch][upstream], published under its own
 name.
 
 [repo]: https://github.com/keiranhaax/mcp-retriever
+[research]:
+	https://github.com/keiranhaax/mcp-retriever/blob/main/docs/bounded-research.md
 [upstream]: https://github.com/spences10/mcp-omnisearch

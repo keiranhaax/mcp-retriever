@@ -2,7 +2,10 @@ import {
 	chmodSync,
 	closeSync,
 	existsSync,
+	fstatSync,
 	mkdirSync,
+	renameSync,
+	rmdirSync,
 	openSync,
 	readSync,
 	readdirSync,
@@ -11,7 +14,12 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import {
+	note_eviction,
+	note_stored,
+	type RetentionOrigin,
+} from './invocation_metrics.js';
 import { randomUUID } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { with_cause } from './errors.js';
@@ -61,6 +69,22 @@ const RESULT_ID_PATTERN =
 
 const result_error = (message: string) =>
 	new ProviderError(ErrorType.INVALID_INPUT, message, 'result_read');
+
+// Preserve the public paging error while allowing process-local counters
+// to distinguish an observed expiry from a file that is already gone.
+const unavailable = new WeakMap<Error, 'expired' | 'missing'>();
+const unavailable_result = (reason: 'expired' | 'missing') => {
+	const error = result_error('Result not found or expired');
+	unavailable.set(error, reason);
+	return error;
+};
+export const lookup_failure = (error: unknown) =>
+	error instanceof Error
+		? (unavailable.get(error) ??
+			((error as NodeJS.ErrnoException).code === 'ENOENT'
+				? 'missing'
+				: 'failed'))
+		: 'failed';
 
 // The stored file is damaged or changed underneath the read: a local
 // storage failure, not something the caller can fix with other input.
@@ -177,6 +201,15 @@ const scan_results = (result_dir: string, now?: number) => {
 	for (const entry of readdirSync(result_dir, {
 		withFileTypes: true,
 	})) {
+		if (
+			now !== undefined &&
+			entry.isDirectory() &&
+			entry.name.startsWith('.pending-')
+		)
+			reclaim_stage(
+				prefix + entry.name,
+				entry.name.slice('.pending-'.length),
+			);
 		if (!entry.isFile() || !is_result_file(entry.name)) continue;
 		const path = prefix + entry.name;
 		try {
@@ -216,16 +249,138 @@ const prune_to_fit = (
 		if (total_bytes + required_bytes <= max_store_bytes) break;
 		try {
 			unlinkSync(file.path);
-			forget_result(file.path);
-			total_bytes -= file.size;
+			note_eviction(basename(file.path).slice(0, -4));
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
 				throw error;
 		}
+		// A concurrent expiry sweep can remove the file after our scan.
+		forget_result(file.path);
+		total_bytes -= file.size;
 	}
 };
 
-export const store_result = (content: string): StoredResult => {
+const release_slot = (folder: string) => {
+	try {
+		rmdirSync(folder);
+	} catch (error) {
+		// The next writer may already have claimed the empty slot.
+		if (
+			!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(
+				(error as NodeJS.ErrnoException).code ?? '',
+			)
+		)
+			throw error;
+	}
+};
+
+// A local store may be shared by processes on the same host. Signal
+// zero tests existence. A restarted container can reuse a PID, so a
+// marker older than this process (same PID) or five minutes (other
+// PID) cannot keep the entire store busy indefinitely.
+const reclaim_stage = (folder: string, name?: string) => {
+	if (!name) return;
+	const split = name.indexOf('-');
+	const pid = Number(name.slice(0, split));
+	if (
+		!Number.isSafeInteger(pid) ||
+		pid <= 0 ||
+		pid > 2147483647 ||
+		!RESULT_ID_PATTERN.test(name.slice(split + 1))
+	)
+		return;
+	const marker = statSync(join(folder, name), {
+		throwIfNoEntry: false,
+	});
+	if (
+		// A live process can be between mkdir and open.
+		!marker ||
+		Date.now() - marker.mtimeMs <
+			(pid === process.pid
+				? Math.min(300000, process.uptime() * 1000)
+				: 300000)
+	) {
+		try {
+			process.kill(pid, 0);
+			return;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+		}
+	}
+	try {
+		unlinkSync(join(folder, name));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+			throw error;
+	}
+	release_slot(folder);
+};
+
+// Rename cannot replace a nonempty directory. Only the final quota
+// scan, eviction and publication run inside this short critical section.
+const claim_slot = (candidate: string, slot: string) => {
+	const pause = new Int32Array(new SharedArrayBuffer(4));
+	for (let attempt = 0; ; attempt++) {
+		try {
+			renameSync(candidate, slot);
+			return;
+		} catch (error) {
+			if (
+				!['ENOTEMPTY', 'EEXIST'].includes(
+					(error as NodeJS.ErrnoException).code ?? '',
+				)
+			)
+				throw error;
+			if (attempt >= 50) throw storage_error('Result store is busy');
+			try {
+				reclaim_stage(slot, readdirSync(slot)[0]);
+			} catch (race) {
+				if ((race as NodeJS.ErrnoException).code !== 'ENOENT')
+					throw race;
+			}
+			Atomics.wait(pause, 0, 0, 2);
+		}
+	}
+};
+
+const publish_result = (
+	dir: string,
+	id: string,
+	path: string,
+	body: string | Buffer,
+	bytes: number,
+	quota: number,
+) => {
+	const slot = join(dir, '.publishing');
+	const name = process.pid + '-' + id;
+	let folder = join(dir, '.pending-' + name);
+	mkdirSync(folder, { mode: 0o700 });
+	let owned = false;
+	try {
+		const fd = openSync(join(folder, name), 'wx', 0o600);
+		owned = true;
+		try {
+			writeFileSync(fd, body);
+		} finally {
+			closeSync(fd);
+		}
+		claim_slot(folder, slot);
+		folder = slot;
+		if (existsSync(path))
+			throw storage_error('Result id already exists');
+		prune_to_fit(scan_results(dir).live, bytes, quota);
+		renameSync(join(slot, name), path);
+		owned = false;
+	} finally {
+		if (owned) unlinkSync(join(folder, name));
+		release_slot(folder);
+	}
+};
+
+export const store_result = (
+	content: string,
+	origin?: RetentionOrigin,
+): StoredResult => {
 	const result_dir = ensure_result_dir();
 	scan_results(result_dir, Date.now());
 	const content_bytes = Buffer.byteLength(content, 'utf8');
@@ -260,23 +415,16 @@ export const store_result = (content: string): StoredResult => {
 			`Result exceeds the configured ${max_store_bytes}-byte total storage quota`,
 		);
 	}
-	// Another process may have added files since the listing at the top,
-	// so list again right before evicting, as the old code did.
-	prune_to_fit(
-		scan_results(result_dir).live,
+	const result_id = randomUUID();
+	const path = join(result_dir, result_id + '.' + extension);
+	publish_result(
+		result_dir,
+		result_id,
+		path,
+		compressed ?? content,
 		stored_bytes,
 		max_store_bytes,
 	);
-	const result_id = randomUUID();
-	const path = join(result_dir, `${result_id}.${extension}`);
-	// A string with an explicit utf8 encoding takes Node's single-call
-	// write and lands the same bytes as Buffer.from(content, 'utf8').
-	writeFileSync(path, compressed ?? content, {
-		encoding: 'utf8',
-		flag: 'wx',
-		mode: 0o600,
-	});
-	chmodSync(path, 0o600);
 	const created_at = statSync(path).mtimeMs;
 	let total_lines = content.length === 0 ? 0 : 1;
 	for (
@@ -286,18 +434,40 @@ export const store_result = (content: string): StoredResult => {
 	)
 		total_lines++;
 
-	return {
-		result_id,
-		total_lines,
-		expires_at: new Date(
-			created_at + get_result_ttl_ms(),
-		).toISOString(),
-	};
+	const expires_at = new Date(
+		created_at + get_result_ttl_ms(),
+	).toISOString();
+	note_stored(result_id, expires_at, origin);
+	return { result_id, total_lines, expires_at };
 };
 
 type ReadBytes = (buffer: Buffer, position: number) => number;
 
-const decode_result = (fd: number, size: number): Buffer => {
+const read_bytes = (fd: number, length: number, offset: number) => {
+	const bytes = Buffer.alloc(length);
+	let position = 0;
+	while (position < length) {
+		const count = readSync(
+			fd,
+			bytes,
+			position,
+			length - position,
+			position + offset,
+		);
+		if (!count) throw new Error('Short result read');
+		position += count;
+	}
+	return bytes;
+};
+
+const lookup_too_large = new Error(
+	'Result too large for local lookup',
+);
+const decode_result = (
+	fd: number,
+	size: number,
+	lookup_limit?: number,
+): Buffer => {
 	try {
 		// Bound both allocation and inflate, even for forged on-disk headers.
 		if (size < 8 || size > MAX_LOGICAL_BYTES + INDEX_BLOCK_BYTES)
@@ -309,26 +479,17 @@ const decode_result = (fd: number, size: number): Buffer => {
 		)
 			throw new Error();
 		const expected = header.readUInt32LE(4);
+		if (lookup_limit !== undefined && expected > lookup_limit)
+			throw lookup_too_large;
 		if (expected > MAX_LOGICAL_BYTES) throw new Error();
-		const encoded = Buffer.alloc(size - 8);
-		let position = 0;
-		while (position < encoded.length) {
-			const count = readSync(
-				fd,
-				encoded,
-				position,
-				encoded.length - position,
-				position + 8,
-			);
-			if (count === 0) throw new Error();
-			position += count;
-		}
+		const encoded = read_bytes(fd, size - 8, 8);
 		const bytes = gunzipSync(encoded, {
 			maxOutputLength: Math.max(1, expected),
 		});
 		if (bytes.length !== expected) throw new Error();
 		return bytes;
 	} catch (failure) {
+		if (failure === lookup_too_large) throw failure;
 		// Keep the fs/zlib failure reachable for diagnostics; an EIO or
 		// EBADF is not the same operator problem as a corrupt file.
 		throw with_cause(
@@ -338,6 +499,46 @@ const decode_result = (fd: number, size: number): Buffer => {
 			failure,
 		);
 	}
+};
+
+// Lookup parses one complete document synchronously. It never populates
+// the larger paging cache or trusts a length from before open.
+export const EVIDENCE_MAX_BYTES = 1024 * 1024;
+export const read_result_document = (result_id: string) => {
+	const path = result_path(result_id);
+	const fd = openSync(path, 'r');
+	try {
+		const stats = fstatSync(fd);
+		if (!stats.isFile())
+			throw stored_result_error('Invalid stored result');
+		if (Date.now() > stats.mtimeMs + get_result_ttl_ms())
+			throw unavailable_result('expired');
+		const compressed = path.endsWith('.omr');
+		if (
+			stats.size >
+			EVIDENCE_MAX_BYTES + (compressed ? INDEX_BLOCK_BYTES : 0)
+		)
+			throw lookup_too_large;
+		const bytes = compressed
+			? decode_result(fd, stats.size, EVIDENCE_MAX_BYTES)
+			: read_bytes(fd, stats.size, 0);
+		return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+	} finally {
+		closeSync(fd);
+	}
+};
+
+export const document_failure = (error: unknown) => {
+	if (error === lookup_too_large) return 'too_large';
+	if (lookup_failure(error) !== 'failed') return 'not_found';
+	// A local I/O failure says nothing about the integrity of the result.
+	// decode_result preserves the original read error in its cause.
+	const cause =
+		error instanceof Error ? (error.cause ?? error) : error;
+	const code = (cause as NodeJS.ErrnoException | null)?.code;
+	return code && /^E[A-Z]+$/.test(code)
+		? 'storage_failure'
+		: 'corrupt';
 };
 
 const get_line_index = (
@@ -439,7 +640,7 @@ export const read_result_chunk = (
 	const path = result_path(result_id);
 	if (!existsSync(path)) {
 		forget_result(path);
-		throw result_error('Result not found or expired');
+		throw unavailable_result('missing');
 	}
 
 	const stats = statSync(path);
@@ -447,7 +648,7 @@ export const read_result_chunk = (
 	if (Date.now() > expires_at_ms) {
 		unlinkSync(path);
 		forget_result(path);
-		throw result_error('Result not found or expired');
+		throw unavailable_result('expired');
 	}
 
 	const fd = openSync(path, 'r');

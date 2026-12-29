@@ -252,13 +252,15 @@ export class TavilySearchProvider implements SearchProvider {
 			},
 			(data) => {
 				const results: SearchResult[] = filter_by_domains(
-					(data.results ?? []).map((result) => ({
-						title: result.title,
-						url: result.url,
-						snippet: result.content,
-						score: result.score,
-						source_provider: this.name,
-					})),
+					(data.results ?? [])
+						.filter((result) => result.url.trim())
+						.map((result) => ({
+							title: result.title,
+							url: result.url,
+							snippet: result.content,
+							score: result.score,
+							source_provider: this.name,
+						})),
 					include.local,
 					exclude.local,
 				);

@@ -19,6 +19,8 @@ import {
 
 const settings = Object.values(config).flatMap(Object.values);
 const keys = settings.map((item) => item.api_key);
+const extract = config.processing.firecrawl_extract;
+const extract_url = extract.base_url;
 const fetch_mock = vi.fn();
 let server: ReturnType<typeof create_server>;
 let directory: string;
@@ -79,6 +81,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	extract.base_url = extract_url;
+	vi.useRealTimers();
 	settings.forEach((item, i) => {
 		item.api_key = keys[i];
 	});
@@ -204,4 +208,101 @@ it('keeps a dear Firecrawl search from pricing a later scrape', async () => {
 	for (const response of responses)
 		expect(response.result.isError).not.toBe(true);
 	expect(credits()).toBe(70);
+});
+
+const extract_page = () =>
+	call('web_extract', {
+		provider: 'firecrawl',
+		mode: 'extract',
+		url: 'https://example.test/p',
+		query: 'list prices',
+	});
+
+it.each([
+	{
+		status: 400,
+		body: { success: false, data: { metadata: { creditsUsed: 2 } } },
+		charged: 2,
+	},
+	{
+		status: 200,
+		body: {
+			success: true,
+			data: { json: { title: 'ok' } },
+			creditsUsed: 3,
+		},
+		charged: 3,
+	},
+])(
+	'counts a Cloud JSON scrape returning HTTP $status',
+	async ({ status, body, charged }) => {
+		extract.api_key = 'spend-fixture-key';
+		extract.base_url = 'https://api.firecrawl.dev/v2/extract';
+		fetch_mock.mockResolvedValueOnce(Response.json(body, { status }));
+		const { result } = await extract_page();
+		expect(result.isError === true).toBe(status === 400);
+		expect(credits()).toBe(charged);
+	},
+);
+
+it('counts the final custom extract total once across polls', async () => {
+	vi.useFakeTimers();
+	extract.api_key = 'spend-fixture-key';
+	extract.base_url = 'https://custom.test/v2/extract';
+	fetch_mock
+		.mockResolvedValueOnce(
+			Response.json({ success: true, id: 'fixture', creditsUsed: 1 }),
+		)
+		.mockResolvedValueOnce(
+			Response.json({ status: 'processing', creditsUsed: 2 }),
+		)
+		.mockResolvedValueOnce(
+			Response.json({
+				status: 'completed',
+				data: { title: 'ok' },
+				creditsUsed: 3,
+			}),
+		);
+	const pending = extract_page();
+	await vi.advanceTimersByTimeAsync(6000);
+	expect((await pending).result.isError).not.toBe(true);
+	expect(fetch_mock).toHaveBeenCalledTimes(3);
+	expect(credits()).toBe(3);
+});
+
+it('counts Firecrawl search credits under metadata', async () => {
+	config.processing.firecrawl_search.api_key = 'spend-fixture-key';
+	fetch_mock.mockResolvedValueOnce(
+		Response.json({
+			success: true,
+			metadata: { creditsUsed: 4 },
+			data: { web: [{ url: 'https://example.test/s', title: 'S' }] },
+		}),
+	);
+	const { result } = await call('web_extract', {
+		provider: 'firecrawl',
+		mode: 'search',
+		query: 'pricing',
+	});
+	expect(result.isError).not.toBe(true);
+	expect(credits()).toBe(4);
+});
+
+it('preserves the scrape charge reported in page metadata', async () => {
+	fetch_mock.mockResolvedValueOnce(
+		Response.json({
+			success: true,
+			data: {
+				markdown: 'page',
+				metadata: { creditsUsed: 2 },
+				creditsUsed: 0,
+			},
+		}),
+	);
+	const { result } = await call('web_extract', {
+		provider: 'firecrawl',
+		url: 'https://example.test/p',
+	});
+	expect(result.isError).not.toBe(true);
+	expect(credits()).toBe(2);
 });

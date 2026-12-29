@@ -94,6 +94,64 @@ describe('ExaSearchProvider', () => {
 		});
 	});
 
+	it('keeps the request metadata and usage when the first hit has no address', async () => {
+		fetch_mock.mockResolvedValue(
+			Response.json({
+				requestId: 'req-1',
+				costDollars: { total: 0.012 },
+				output: { content: 'Synthesis' },
+				results: [
+					{ id: 'a', url: ' ', text: 'No address' },
+					{ id: 'b', url: 'https://example.com/b', text: 'B' },
+					{ id: 'c', url: 'https://example.com/c', text: 'C' },
+				],
+			}),
+		);
+		const results = await new ExaSearchProvider().search({
+			query: 'test',
+		});
+		expect(results.map((result) => result.metadata?.id)).toEqual([
+			'b',
+			'c',
+		]);
+		expect(results[0].metadata).toMatchObject({
+			requestId: 'req-1',
+			costDollars: { total: 0.012 },
+			output: { content: 'Synthesis' },
+		});
+		expect(results[1].metadata).not.toHaveProperty('requestId');
+		expect(get_response_metadata(results)?.usage).toEqual({
+			usd: 0.012,
+		});
+	});
+
+	it('keeps a summary beside the text it was requested with', async () => {
+		fetch_mock.mockResolvedValue(
+			Response.json({
+				results: [
+					{
+						url: 'https://example.com/both',
+						text: 'Page text',
+						summary: 'Paid summary',
+					},
+					{
+						url: 'https://example.com/summary',
+						summary: 'Only summary',
+					},
+				],
+			}),
+		);
+		const [both, only] = await new ExaSearchProvider().search({
+			query: 'test',
+			contents: { text: true, summary: { query: 'main point' } },
+		});
+		expect(both.snippet).toBe('Page text');
+		expect(both.metadata?.summary).toBe('Paid summary');
+		// The snippet already is the summary; it is not sent twice.
+		expect(only.snippet).toBe('Only summary');
+		expect(only.metadata).not.toHaveProperty('summary');
+	});
+
 	it.each([
 		'Bearer CONTROL_CANARY',
 		'x'.repeat(129),

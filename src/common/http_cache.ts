@@ -77,6 +77,9 @@ const entries = new Map<string, Entry>();
 let stored_bytes = 0;
 let hits = 0;
 let misses = 0;
+let expired = 0;
+let capacity_evictions = 0;
+let oversize_bypasses = 0;
 
 // A replayed body carries the provider's original usage figures, which
 // were paid for once already. Tag the parsed object so the request
@@ -134,6 +137,7 @@ export const cache_get = (
 	}
 	if (entry.expires_at <= now) {
 		evict(key);
+		expired++;
 		misses++;
 		return undefined;
 	}
@@ -151,11 +155,16 @@ export const cache_set = (
 ): void => {
 	const { bytes: capacity, ttl_ms } = cache_settings();
 	const bytes = Buffer.byteLength(raw, 'utf8');
-	if (capacity <= 0 || bytes > capacity) return;
+	if (capacity <= 0) return;
+	if (bytes > capacity) {
+		oversize_bypasses++;
+		return;
+	}
 	evict(key);
 	for (const oldest of entries.keys()) {
 		if (stored_bytes + bytes <= capacity) break;
 		evict(oldest);
+		capacity_evictions++;
 	}
 	entries.set(key, { raw, bytes, expires_at: now + ttl_ms });
 	stored_bytes += bytes;
@@ -171,6 +180,10 @@ export const get_http_cache_snapshot = () => {
 		stored_bytes,
 		hits,
 		misses,
+		absent: misses - expired,
+		expired,
+		capacity_evictions,
+		oversize_bypasses,
 	};
 };
 
@@ -179,4 +192,5 @@ export const reset_http_cache = () => {
 	stored_bytes = 0;
 	hits = 0;
 	misses = 0;
+	expired = capacity_evictions = oversize_bypasses = 0;
 };

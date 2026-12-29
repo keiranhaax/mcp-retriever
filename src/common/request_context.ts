@@ -3,16 +3,31 @@ import { ErrorType, ProviderError } from './types.js';
 
 export const MAX_REQUEST_RESPONSE_BYTES = 25 * 1024 * 1024;
 
+// The strict budget owns admission and accounting per physical request.
+// It reconciles the raw response even if validation fails or it retries.
+export type HttpDispatch = (
+	provider: string,
+	url: string,
+	method: string,
+	body?: BodyInit | null,
+) => (response: unknown) => void;
+
 const request_context = new AsyncLocalStorage<{
 	signal: AbortSignal | undefined;
 	response_budget: { bytes: number };
 	http_budget?: { limit: number; used: number };
+	dispatch?: HttpDispatch;
+	proxy_result_bytes: number;
 }>();
 
 export const run_with_request_context = <T>(
 	signal: AbortSignal | undefined,
 	fn: () => T,
-	options: { http_budget?: { limit: number; used: number } } = {},
+	options: {
+		http_budget?: { limit: number; used: number };
+		dispatch?: HttpDispatch;
+		proxy_result_bytes?: number;
+	} = {},
 ): T =>
 	request_context.run(
 		{
@@ -22,9 +37,21 @@ export const run_with_request_context = <T>(
 			http_budget:
 				request_context.getStore()?.http_budget ??
 				options.http_budget,
+			dispatch:
+				request_context.getStore()?.dispatch ?? options.dispatch,
+			proxy_result_bytes:
+				request_context.getStore()?.proxy_result_bytes ??
+				options.proxy_result_bytes ??
+				0,
 		},
 		fn,
 	);
+
+export const get_proxy_result_bytes = () =>
+	request_context.getStore()?.proxy_result_bytes ?? 0;
+
+export const get_budget_dispatch = () =>
+	request_context.getStore()?.dispatch;
 
 // Count immediately before fetch, including adapter retries. Existing
 // callers have no attempt budget and retain their original behavior.
@@ -51,7 +78,7 @@ export const consume_response_bytes = (bytes: number): void => {
 			ErrorType.PROVIDER_ERROR,
 			'Aggregate provider response exceeds byte limit',
 			'resource_limits',
-			{ retryable: false },
+			{ retryable: false, cause: 'response_budget' },
 		);
 	budget.bytes += bytes;
 };

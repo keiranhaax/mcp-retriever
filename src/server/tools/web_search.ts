@@ -320,6 +320,15 @@ export const register_web_search = (
 				include_domains,
 				exclude_domains,
 			);
+			if (
+				provider === 'exa' &&
+				category === 'people' &&
+				plan.exclude_domains.length
+			)
+				throw input_error(
+					'Exa people search does not allow excluded domains',
+					'web_search',
+				);
 			const found = await selected.search({
 				query: plan.query,
 				limit,
@@ -340,10 +349,14 @@ export const register_web_search = (
 					? { search_depth, topic, time_range }
 					: {}),
 			});
-			const results = keep_request_level(
+			const filtered = keep_request_level(
 				found,
 				filter_by_domains(found, plan.include, plan.exclude),
 			);
+			const results =
+				limit !== undefined && filtered.length > limit
+					? filtered.slice(0, limit)
+					: filtered;
 			// Usage and request ids travel with the list the caller gets.
 			if (results !== found) copy_response_metadata(found, results);
 			return { result: results, operation: 'search', query };

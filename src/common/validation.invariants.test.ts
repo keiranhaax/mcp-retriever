@@ -8,7 +8,6 @@ import {
 	vi,
 } from 'vitest';
 import { ErrorType, ProviderError } from './types.js';
-import { is_public_address } from './public_address.js';
 import {
 	is_api_key_valid,
 	is_valid_url,
@@ -141,12 +140,7 @@ describe('is_valid_url invariants', () => {
 					}
 	});
 
-	// TESTED: the stricter local-fetch policy never admits an address
-	// this one rejects, so tool input validation is the weaker gate.
-	// The only addresses valid here but not public there are exactly
-	// the five ranges public_address.ts adds (a cloud endpoint and four
-	// special-purpose blocks); that difference is by design.
-	it('accepts every IPv4 address the local-fetch policy accepts, and differs only on five added ranges', () => {
+	it('matches the URL policy at special-purpose IPv4 range boundaries', () => {
 		const added = [
 			cidr(168, 63, 129, 16, 32),
 			cidr(192, 31, 196, 0, 24),
@@ -164,14 +158,7 @@ describe('is_valid_url invariants', () => {
 				(n, edge, use_edge) => {
 					const value = use_edge ? edge : n;
 					const valid = is_valid_url(`http://${dotted(value)}/`);
-					const local = is_public_address(dotted(value));
-					if (local) expect(valid).toBe(true);
-					if (valid && !local)
-						expect(
-							added.some(
-								([low, high]) => value >= low && value <= high,
-							),
-						).toBe(true);
+					expect(valid).toBe(model_public(value));
 				},
 			),
 			config,

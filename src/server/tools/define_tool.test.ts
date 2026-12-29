@@ -13,6 +13,7 @@ import {
 	vi,
 } from 'vitest';
 import { presentation_schema } from '../../common/presentation.js';
+import { get_invocation_snapshot } from '../../common/invocation_metrics.js';
 import { ErrorType, ProviderError } from '../../common/types.js';
 import {
 	get_provider_health_snapshot,
@@ -214,7 +215,7 @@ describe('define_legacy_tool', () => {
 						'fixture',
 						{ status: 401 },
 					);
-				return [{ title: query }];
+				return query === 'empty' ? [] : [{ title: query }];
 			},
 		);
 		const listed = (await receive(server, 'tools/list')).result.tools;
@@ -230,7 +231,22 @@ describe('define_legacy_tool', () => {
 			],
 		});
 		expect(ok.result).not.toHaveProperty('structuredContent');
+		expect(
+			get_invocation_snapshot().tools.fixture_legacy,
+		).toMatchObject({
+			calls: 1,
+			ok: 1,
+			operations: 1,
+			http_attempts: 0,
+		});
 
+		const empty = await call(server, 'fixture_legacy', {
+			query: 'empty',
+		});
+		expect(empty.result.content[0].text).toBe('[]');
+		expect(
+			get_invocation_snapshot().tools.fixture_legacy,
+		).toMatchObject({ ok: 1, empty: 1 });
 		const failed = await call(server, 'fixture_legacy', {
 			query: 'fail',
 		});

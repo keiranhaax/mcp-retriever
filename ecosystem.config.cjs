@@ -11,6 +11,7 @@ module.exports = {
 			env: {
 				PATH: process.env.PATH,
 				HOME: process.env.HOME,
+				RETRIEVER_TOOL_GROUPS: 'daily',
 				...(process.env.RETRIEVER_NODE_BIN
 					? { RETRIEVER_NODE_BIN: process.env.RETRIEVER_NODE_BIN }
 					: {}),

@@ -1,12 +1,12 @@
-import { Octokit } from 'octokit';
 import * as v from 'valibot';
+import { input_error } from '../../../common/errors.js';
 import { parse_provider_response } from '../../../common/provider_response.js';
-import {
-	combine_request_signal,
-	with_abort_signal,
-} from '../../../common/request_context.js';
 import { retry_with_backoff } from '../../../common/retry.js';
-import { retry_after_details } from '../../../common/http.js';
+import {
+	http_json,
+	retry_after_details,
+} from '../../../common/http.js';
+import { mark_provider_partial } from '../../../common/response_metadata.js';
 import {
 	BaseSearchParams,
 	ErrorType,
@@ -16,6 +16,7 @@ import {
 } from '../../../common/types.js';
 import { validate_api_key } from '../../../common/validation.js';
 import { config } from '../../../config/env.js';
+import { read_pinned_file, type FileRequest } from './pinned.js';
 
 const github_code_item_schema = v.object({
 	name: v.string(),
@@ -111,40 +112,75 @@ export class GitHubSearchProvider implements SearchProvider {
 		return this.search_code(params);
 	}
 
-	// One authenticated, deadline-bound, retried search call.
-	private async run_search<T>(
-		call: (octokit: Octokit) => Promise<{ data: unknown }>,
-		item_schema: v.GenericSchema<unknown, T>,
-		to_result: (item: T) => SearchResult,
-	): Promise<SearchResult[]> {
+	private request_options(
+		kind: 'code' | 'repositories' | 'users' | 'file',
+	) {
 		const api_key = validate_api_key(
 			config.search.github.api_key,
 			this.name,
 		);
-		const signal = combine_request_signal(
-			AbortSignal.timeout(config.search.github.timeout),
-		);
-		const octokit = new Octokit({
-			auth: api_key,
-			request: { signal },
-			retry: { enabled: false },
-			throttle: { enabled: false },
-		});
+		return {
+			headers: {
+				Authorization: `Bearer ${api_key}`,
+				Accept:
+					kind === 'code'
+						? 'application/vnd.github.text-match+json'
+						: 'application/vnd.github+json',
+				'User-Agent': 'mcp-retriever',
+				'X-GitHub-Api-Version': '2022-11-28',
+			},
+			on_http_error: (res: Response, body: unknown) => {
+				if (
+					kind === 'file' &&
+					(res.status === 404 || res.status === 422)
+				)
+					throw input_error(
+						'GitHub repository, revision or file unavailable',
+						this.name,
+						{ status: res.status },
+					);
+				return this.handle_github_error(res, body);
+			},
+		};
+	}
 
-		const search_request = async () => {
-			try {
-				const response = await call(octokit);
-				return parse_items(this.name, item_schema, response.data).map(
+	async read_file(params: FileRequest) {
+		return read_pinned_file(params, {
+			...this.request_options('file'),
+			on_success_headers: (headers) => this.check_rate_limit(headers),
+		});
+	}
+
+	// One authenticated, deadline-bound, retried search call.
+	private async run_search<T>(
+		kind: 'code' | 'repositories' | 'users',
+		params: BaseSearchParams & { sort?: string },
+		item_schema: v.GenericSchema<unknown, T>,
+		to_result: (item: T) => SearchResult,
+	): Promise<SearchResult[]> {
+		const options = this.request_options(kind);
+		const query = new URLSearchParams({
+			q: params.query,
+			per_page: String(params.limit ?? 10),
+		});
+		if (kind === 'repositories' && params.sort)
+			query.set('sort', params.sort);
+		const url = `${config.search.github.base_url}/search/${kind}?${query}`;
+		return retry_with_backoff(
+			async () => {
+				const data = await http_json<unknown>(
+					this.name,
+					url,
+					options,
+				);
+				const results = parse_items(this.name, item_schema, data).map(
 					to_result,
 				);
-			} catch (error) {
-				return this.handle_search_error(error);
-			}
-		};
-
-		return with_abort_signal(
-			() => retry_with_backoff(search_request, { signal }),
-			signal,
+				if (field(data, 'incomplete_results') === true)
+					mark_provider_partial(results);
+				return results;
+			},
+			{ signal: AbortSignal.timeout(config.search.github.timeout) },
 		);
 	}
 
@@ -153,14 +189,8 @@ export class GitHubSearchProvider implements SearchProvider {
 		params: BaseSearchParams & { include_snippets?: boolean },
 	): Promise<SearchResult[]> {
 		return this.run_search(
-			(octokit) =>
-				octokit.rest.search.code({
-					q: params.query,
-					per_page: params.limit ?? 10,
-					headers: {
-						accept: 'application/vnd.github.v3.text-match+json',
-					},
-				}),
+			'code',
+			params,
 			github_code_item_schema,
 			(item) => {
 				// Combine multiple fragments for better context
@@ -192,12 +222,8 @@ export class GitHubSearchProvider implements SearchProvider {
 		},
 	): Promise<SearchResult[]> {
 		return this.run_search(
-			(octokit) =>
-				octokit.rest.search.repos({
-					q: params.query,
-					per_page: params.limit ?? 10,
-					sort: params.sort,
-				}),
+			'repositories',
+			params,
 			github_repository_item_schema,
 			(item) => {
 				const language = item.language
@@ -226,11 +252,8 @@ export class GitHubSearchProvider implements SearchProvider {
 		params: BaseSearchParams,
 	): Promise<SearchResult[]> {
 		return this.run_search(
-			(octokit) =>
-				octokit.rest.search.users({
-					q: params.query,
-					per_page: params.limit ?? 10,
-				}),
+			'users',
+			params,
 			github_user_item_schema,
 			(user) => ({
 				title: user.login,
@@ -248,24 +271,20 @@ export class GitHubSearchProvider implements SearchProvider {
 		);
 	}
 
-	// Centralized error handling
-	private handle_search_error(error: unknown): never {
-		if (error instanceof ProviderError) throw error;
-
-		const response = field(error, 'response');
-		const headers = field(response, 'headers');
-		const raw_status = field(error, 'status');
-		const status = typeof raw_status === 'number' ? raw_status : 500;
-		// Only the structured message is read, never a raw body.
-		const message = field(field(response, 'data'), 'message');
+	// A successful lookup can spend the last request before the file GET.
+	private check_rate_limit(
+		headers: Headers,
+		status?: number,
+		body?: unknown,
+	): void {
+		const message = field(body, 'message');
 		const secondary_limit =
 			status === 403 &&
 			typeof message === 'string' &&
 			secondary_limit_pattern.test(message);
-		const quota_spent =
-			field(headers, 'x-ratelimit-remaining') === '0';
-		const retry_after = field(headers, 'retry-after');
-		const reset = field(headers, 'x-ratelimit-reset');
+		const quota_spent = headers.get('x-ratelimit-remaining') === '0';
+		const retry_after = headers.get('retry-after');
+		const reset = headers.get('x-ratelimit-reset');
 		// x-ratelimit-reset is the primary window's reset; it only says
 		// when to retry a secondary limit once that quota is spent too.
 		const header_details =
@@ -287,20 +306,28 @@ export class GitHubSearchProvider implements SearchProvider {
 					}
 				: header_details;
 		if (
+			(status === undefined && quota_spent) ||
 			status === 429 ||
 			(status === 403 &&
-				(retry_after !== undefined || quota_spent || secondary_limit))
+				(retry_after !== null || quota_spent || secondary_limit))
 		) {
 			throw new ProviderError(
 				ErrorType.RATE_LIMIT,
 				'GitHub API rate limit exceeded',
 				this.name,
 				{
-					status,
+					...(status !== undefined && { status }),
 					...reset_details,
 				},
 			);
 		}
+	}
+
+	private handle_github_error(
+		{ status, headers }: Response,
+		body: unknown,
+	): never {
+		this.check_rate_limit(headers, status, body);
 		switch (status) {
 			case 401:
 				throw new ProviderError(

@@ -31,13 +31,19 @@ describe('BraveSearchProvider', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('returns no results when a valid response omits the web block', async () => {
-		fetch_mock.mockResolvedValue(json_response({ type: 'search' }));
+	it.each([
+		['omits the web block', { type: 'search' }],
+		['has a null web block', { type: 'search', web: null }],
+	])(
+		'returns no results when a valid response %s',
+		async (_, body) => {
+			fetch_mock.mockResolvedValue(json_response(body));
 
-		await expect(
-			new BraveSearchProvider().search({ query: 'no results' }),
-		).resolves.toEqual([]);
-	});
+			await expect(
+				new BraveSearchProvider().search({ query: 'no results' }),
+			).resolves.toEqual([]);
+		},
+	);
 
 	it('skips non-result rows and tolerates an omitted description', async () => {
 		fetch_mock.mockResolvedValue(
@@ -172,5 +178,27 @@ describe('BraveSearchProvider', () => {
 			});
 			expect(fetch_mock).not.toHaveBeenCalled();
 		});
+	});
+
+	it('fills only empty descriptions from the first usable extra snippet', async () => {
+		const results = [null, '  ', 'keep', undefined].map(
+			(description, i) => ({
+				description,
+				url: 'https://example.test/' + i,
+				extra_snippets:
+					i === 3 ? 'invalid' : [null, ' ', 'excerpt', 'later'],
+			}),
+		);
+		fetch_mock.mockResolvedValue(json_response({ web: { results } }));
+		const hits = await new BraveSearchProvider().search({
+			query: 'test',
+		});
+		expect(hits.map((hit) => hit.snippet)).toEqual([
+			'excerpt',
+			'excerpt',
+			'keep',
+			'',
+		]);
+		expect(fetch_mock).toHaveBeenCalledTimes(1);
 	});
 });

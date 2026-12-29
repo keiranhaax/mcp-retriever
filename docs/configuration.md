@@ -40,6 +40,13 @@ connects by URL or another transport (`url`, `serverUrl`, `httpUrl`,
 or a `type` other than `stdio`) is replaced, not merged; the backup
 keeps it. A `RETRIEVER_CREDENTIALS_FILE` set inline also stays, and
 setup warns when it points that client at another file or at `none`.
+Existing stdio entries keep their inline keys in that case.
+
+`keys list` distinguishes active spending caps from saved overrides.
+`keys test exa --paid` and `keys test --paid exa` both target only
+Exa. An explicit missing provider key or a failed check gives a
+nonzero exit code. `keys set --test` checks the newly saved value even
+when the environment overrides it for ordinary calls.
 
 `RETRIEVER_CREDENTIALS_FILE` moves the file, and the value `none`
 disables it. With `none` set, the keys commands still edit the default
@@ -127,9 +134,9 @@ settings:
   1024; `0`, or leaving it unset when you start the guard by hand,
   turns it off. See [Deployment](deployment.md) for what it measures.
 - `RETRIEVER_GITHUB_ENV_FILE`: file the launcher reads the GitHub
-  token from at start (default `/home/ubuntu/copilot-api/.env`). Set
-  it in the launcher's own environment (PM2), not in `.env`, which is
-  read later.
+  token from at start only if explicitly named. Set it in the
+  launcher's own environment (PM2), not in `.env`, which is read
+  later.
 - `BRAVE_API_KEYS` / `BRAVE_SEARCH_API_KEYS` (comma-separated) or
   `..._FILE` (one key per line): a Brave key pool, rotated one
   position per start into `BRAVE_API_KEY`; state in
@@ -199,14 +206,88 @@ JSON escaping in the MCP text block; `structuredContent` is not
 counted. Near the storage quota, only the canonical JSON view is
 stored; optional readable copies are omitted.
 
+Writers on the same host and in the same process namespace stage
+private files before evicting old handles. Allow extra disk space per
+concurrent writer up to the smaller of the per-result and total
+quotas. The filesystem must support atomic renames. Writers serialize
+the final quota check and publication. Contention longer than about
+100 ms during this step can cause a storage failure. A later writer
+can reclaim an abandoned slot when the previous process no longer
+exists. A five-minute expiry covers reused process IDs.
+
+For compact/full reads and workflows, the stored document is the
+complete canonical JSON. See
+[local evidence operations](tools.md#saving-and-checking-evidence) for
+explicit retention, source lookup, quote checking and the 1 MiB
+decoded lookup limit. Larger documents keep their paging support.
+
+## Measuring agent calls
+
+Read `retriever://providers/status`. The original `metrics` still
+counts provider outcomes, including some local rejections. The new
+`invocations` section (version 1) measures the following separately.
+
+- `tools[name].calls` counts completed validated handlers, including
+  `result_read`. Outcomes are `ok`, `partial`, `empty`, `failed` or
+  `cancelled`. Input-schema rejections never enter a handler.
+  `handler_ms` measures handler time before transport and final
+  library validation. Percentiles use the latest 256 completions.
+- `operations` counts provider operations started after spending and
+  cooldown checks. An operation can still fail validation locally or
+  use a cached response. `refused` counts failures at those checks.
+  `http_attempts` counts actual dispatches including retries, polls
+  and free requests. It excludes cache hits. A workflow with one
+  search, two reads and one retry can be one invocation, three
+  operations and four attempts. In-flight operations can appear before
+  the handler finishes. Late dispatches after completion appear under
+  `late_attempts` and in the per-provider totals.
+- `overlaps` counts eligible requests that start while another handler
+  has the same cache key in flight, even with caching off. No calls
+  are joined. `dropped_keys` records tracking capacity limits. Under
+  `http_cache`, misses split into `absent` and `expired`. Capacity
+  evictions and oversized bypasses count events. An absent key alone
+  cannot establish eviction.
+- `evidence` groups successful handles by automatic `overflow`,
+  `explicit_inline` (would otherwise fit) and `explicit_overflow`. Fit
+  is relative to the selected mode and budget before adding the
+  receipt. For example, retention implies compact mode on `web_read`.
+  An explicit overflow might have fit in legacy mode. Error receipts
+  are separate. For each group use `redeemed_mature / mature` only
+  when the denominator is positive. A full observation lasts 24 hours
+  or until earlier expiry. Pending, observed early evictions and
+  dropped correlations are outside that denominator. Early eviction
+  includes a tracked file found missing before its window closes.
+  Losses in another process can go unobserved. Only 4,096 hashes are
+  tracked at once. Counts cannot identify which client used a handle.
+- `first_redemptions` and `repeat_reads` use successful local lookups.
+  `continuations` counts repeated pages matching the preceding page
+  cursor. Zero matches and quote mismatches are successful lookups. A
+  successful read can be unmatched after a restart, a window ends, a
+  dropped correlation, an error receipt or cancellation, or when
+  another process issued the handle. `expired` covers observed
+  expirations only. A file already cleaned up appears as `missing`.
+
+Counters and correlations are process-local. Check `started_at` before
+comparing snapshots. Restart an observation period if the process
+restarted. No request bodies, URLs, IDs or queries are written to a
+metrics history. Overlap and usage are workload signals. They cannot
+establish spending or the value of a quote.
+
 ## Optional capability groups
 
 `RETRIEVER_TOOL_GROUPS` selects process-wide startup groups:
 `research`, `media`, `business`, and `automation`. Unset/`all`
 preserves the full configured catalog; `none` leaves only
-`result_read`. Excluded tools cannot be discovered or called.
-Mixed-purpose legacy tools require every relevant group. Empty/invalid
-values reject startup. See
+`result_read`. Use `daily` alone for up to twelve routine tools,
+including the two mixed extraction tools. It still permits paid
+operations within those tools. Use `bounded` alone for the
+[experimental research workflow](bounded-research.md) and local
+`result_read`. Use `daily_bounded` to keep the daily tools and add
+`research`. Both research presets require a configured searcher (Brave
+or Tavily) and reader (Exa or Tavily) to expose `research`. The
+ordinary `research` group retains its existing tools. Excluded tools
+cannot be discovered or called. Mixed-purpose legacy tools require
+every relevant group. Empty/invalid values reject startup. See
 [focused-tool and group contracts](focused-tools-and-groups.md) for
 mappings, examples, and limits of this control. It is not per-user
 authorization or a provider-spend limit.
@@ -227,17 +308,40 @@ under `context_dev`, inside the `context` family. Periods are UTC days
 and months; USD and credits are tracked separately and never
 converted. A malformed entry or an unknown account fails startup with
 the list of valid names, and startup prints one line for each cap that
-no reported usage can reach, which can only block at `0`.
+no reported usage can reach in the ordinary ledger.
+
+The
+[bounded research workflow](bounded-research.md#prices-and-accounting)
+also applies positive account limits to durable estimates, including
+Brave web searches without usage reports. Its separate ledger tracks
+unconfirmed charges. With caps enabled, the regular ledger also
+receives each recognized bounded report, including failed retries and
+reports that arrived while SQLite was locked. That ledger retains the
+subtotal from other tools to avoid double counting after a preset
+change. The startup warnings and the status resource describe the
+regular ledger. Its rules follow below.
 
 Only provider-reported usage from real requests counts. Exa returns
-USD. Tavily search and extract request usage explicitly and return
-credits. Firecrawl scrape, search, agent, crawl, extract, map and
-actions count the credits a response reports (`creditsUsed`, at the
-top level or under `metadata`); a response without it counts nothing.
-A crawl counts its job total, or the sum of its pages' credits when
-the status has no total. HTTP cache hits and repeated job status reads
-add nothing. Usage is recorded as soon as the provider answers, so a
-later local failure does not lose it.
+USD, as does Brave Answers via its total cost header. Other Brave
+operations do not contribute to the USD total. Context.dev reports
+credits in its response or header. The server counts one amount per
+request, preferring the response body. Tavily search, extract and
+research polls request usage explicitly and return credits. Firecrawl
+scrape, search, agent, crawl, extract, map and actions count the
+credits a response reports (`creditsUsed`, at the top level or under
+`metadata`); a response without it counts nothing. A crawl counts its
+job total, or the sum of its pages' credits when the status has no
+total. HTTP cache hits and repeated job status reads add nothing. For
+ordinary calls the ledger records the sum of per-request charges when
+the operation finishes, including reported costs of retries, HTTP
+errors and responses rejected during validation. A local deadline,
+cancellation or request limit still counts any charge the adapter
+captured, including a Context.dev header received before the body
+stopped. Local cutoffs leave provider health unchanged.
+
+Firecrawl Cloud JSON extraction counts as one scrape. Scrapes use the
+page metadata charge when the response contains conflicting amounts. A
+custom extract job counts its cumulative total once across polls.
 
 Calls in flight count against the cap. Each one reserves the largest
 cost per unit among the last 16 calls of its kind (the tool, the
@@ -268,12 +372,19 @@ would not fit. The ledger keeps that reservation under the job id
 until a status or cancel reports a final figure; a job that is never
 polled keeps its reservation for the day and month it was started in.
 
-Some paid work is never counted, because nothing reports its usage: a
-Tavily research job that is started and never polled to its end, a
-`web_search_fused` provider cut off by the grace period or the
-deadline, and the pages a call had already received when the client
-cancelled it. Providers that report no usage can only be stopped with
-a cap of `0`.
+Under a matching credit cap a new Tavily Research job needs room for
+250 credits, the maximum for the most expensive model that automatic
+selection can choose. This can block a cheaper job. The hold follows
+the same period rules as the agent hold. Status checks stay available
+and a reported terminal total, including zero, releases the hold.
+Without a final total, the hold remains for the period even if the job
+has finished.
+
+Some paid work can go uncounted when no usage reaches the server.
+Examples include a Tavily research job never polled to completion and
+a provider cut off before its usage arrives. To block ordinary calls
+that never report usage, set a cap of `0` on the corresponding
+account.
 
 Running totals persist in `spend-ledger.json` inside the result
 directory (mode `0600`, atomic writes). If a write fails, on a full
@@ -488,21 +599,29 @@ per wave of four concurrent scrapes, at most five minutes; when it
 expires, finished pages are returned and the rest are marked
 `timeout`.
 
-Crawl, extract and agent status polls survive up to two consecutive
-5xx, network or malformed responses; the third ends the wait. Any
-error after a job was accepted carries its `job_id` and is not
-retryable, because a new call would start a second paid job. A crawl
-that stops waiting before a terminal status is cancelled remotely
-(best effort). Pages a crawl already delivered are returned with
-`partial: true` and a `truncation_reason` of `poll_exhausted`,
+On Firecrawl Cloud, explicit extract mode sends a single JSON scrape
+with the prompt and a 60-second deadline. There is no job to poll or
+retry. The result keeps the requested URL. Field-level source links
+are unavailable. The server bypasses its own cache for this operation.
+[Firecrawl's scrape defaults](https://docs.firecrawl.dev/api-reference/endpoint/scrape)
+allow a cached page up to two days old. Custom endpoints keep the
+extract job protocol.
+
+Crawl, custom extract and agent status polls survive up to two
+consecutive 5xx, network or malformed responses; the third ends the
+wait. Any error after a job was accepted carries its `job_id` and is
+not retryable, because a new call would start a second paid job. A
+crawl that stops waiting before a terminal status is cancelled
+remotely (best effort). Pages a crawl already delivered are returned
+with `partial: true` and a `truncation_reason` of `poll_exhausted`,
 `poll_failed`, `job_failed` or `job_cancelled`. Crawls fetch at most
 ten result pages, each continuation with its own 30-second timeout,
 and report `truncated`, `next`, and the provider's totals when more
 remain. A continuation that fails returns the pages so far with
 `truncation_reason: "continuation_failed"` and the failed `next`.
-Extraction polls for its whole 60-second budget; when it expires, the
-error keeps the `job_id` and says the job may still finish at the
-provider, which cannot be resumed through this tool.
+Custom extraction polls for its whole 60-second budget; when it
+expires, the error keeps the `job_id` and says the job may still
+finish at the provider, which cannot be resumed through this tool.
 
 Status polls and cancels of accepted jobs use two slots of their own
 per provider family, so a running scrape batch cannot hold back a
@@ -515,8 +634,10 @@ cache, except a scrape, or the hit scrapes of a search, that sets any
 entry cannot prove how old its page is, so a caller bounding the age
 always reaches Firecrawl. A response is cached only after it passed
 validation, so a failed, empty or malformed answer is never replayed:
-an empty scrape, a search with no hits or a map with no links reaches
-Firecrawl again on the next call.
+a blank scrape, a target HTTP error, a search with no hits or a map
+with no links reaches Firecrawl again on the next call. Tavily reads
+keep nonblank pages and report blank pages as failed. A partial batch
+is never replayed.
 
 Extraction URL and Context domain/direct-URL checks reject literal
 private/reserved addresses and local names. They are not an SSRF

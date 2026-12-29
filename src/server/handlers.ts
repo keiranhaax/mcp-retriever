@@ -3,6 +3,7 @@ import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
 import { available_providers } from './tools/index.js';
 import { get_http_cache_snapshot } from '../common/http_cache.js';
+import { get_invocation_snapshot } from '../common/invocation_metrics.js';
 import { get_resource_snapshot } from '../common/resource_limits.js';
 import {
 	get_provider_health_snapshot,
@@ -43,7 +44,10 @@ const mcp_error_class = (): Promise<McpErrorClass> =>
 const invalid_params = async (message: string) =>
 	new (await mcp_error_class())(-32602, message);
 
-export const setup_handlers = (server: McpServer<GenericSchema>) => {
+export const setup_handlers = (
+	server: McpServer<GenericSchema>,
+	guide = usage_guide_markdown,
+) => {
 	// Provider Status Resource
 	server.resource(
 		{
@@ -77,6 +81,7 @@ export const setup_handlers = (server: McpServer<GenericSchema>) => {
 								health_summary,
 								resource_usage: get_resource_snapshot(),
 								metrics: get_provider_metrics_snapshot(),
+								invocations: get_invocation_snapshot(),
 								http_cache: get_http_cache_snapshot(),
 								spend_caps: get_spend_snapshot(),
 								available_count: {
@@ -111,7 +116,7 @@ export const setup_handlers = (server: McpServer<GenericSchema>) => {
 				{
 					uri: 'skill://retriever-research/SKILL.md',
 					mimeType: 'text/markdown',
-					text: usage_guide_markdown,
+					text: guide,
 				},
 			],
 		}),

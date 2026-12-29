@@ -4,6 +4,7 @@ import {
 	sanitize_query,
 } from '../../../common/errors.js';
 import { provider_json_request } from '../../../common/provider_request.js';
+import { mark_provider_partial } from '../../../common/response_metadata.js';
 import {
 	BaseSearchParams,
 	SearchProvider,
@@ -123,34 +124,40 @@ export class ContextSearchProvider implements SearchProvider {
 				// A partial result list is returned but not replayed.
 				cache_if: (_results, data) => data.partial !== true,
 			},
-			(data) =>
-				(data.results ?? []).flatMap((result): SearchResult[] => {
-					const url = result.url?.trim();
-					if (!url) return [];
-					const code = result.highlights?.code ?? undefined;
-					const selected =
-						code === 'SUCCESS'
-							? passages(result.highlights?.highlights)
-							: [];
-					const description = result.description?.trim();
-					return [
-						{
-							title: result.title?.trim() || url,
-							url,
-							snippet:
-								selected.length > 0
-									? selected.join('\n\n')
-									: description || '',
-							source_provider: this.name,
-							metadata: {
-								highlights_code: code,
-								highlights_count: selected.length,
-								relevance: result.relevance ?? undefined,
-								...(data.partial ? { partial: true } : {}),
+			(data) => {
+				const results = (data.results ?? []).flatMap(
+					(result): SearchResult[] => {
+						const url = result.url?.trim();
+						if (!url) return [];
+						const code = result.highlights?.code ?? undefined;
+						const selected =
+							code === 'SUCCESS'
+								? passages(result.highlights?.highlights)
+								: [];
+						const description = result.description?.trim();
+						return [
+							{
+								title: result.title?.trim() || url,
+								url,
+								snippet:
+									selected.length > 0
+										? selected.join('\n\n')
+										: description || '',
+								source_provider: this.name,
+								metadata: {
+									highlights_code: code,
+									highlights_count: selected.length,
+									relevance: result.relevance ?? undefined,
+									...(data.partial ? { partial: true } : {}),
+								},
 							},
-						},
-					];
-				}),
+						];
+					},
+				);
+				// On the list too: a partial search may have no hit left.
+				if (data.partial) mark_provider_partial(results);
+				return results;
+			},
 		);
 	}
 }

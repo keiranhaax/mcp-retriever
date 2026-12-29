@@ -110,6 +110,11 @@ describe('http cache', () => {
 			capacity_bytes: 10,
 			entries: 1,
 			stored_bytes: 3,
+			misses: 2,
+			absent: 1,
+			expired: 1,
+			capacity_evictions: 1,
+			oversize_bypasses: 1,
 		});
 	});
 });

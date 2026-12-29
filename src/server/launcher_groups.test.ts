@@ -62,8 +62,7 @@ const launch = (
 			new URL('../../start-server.sh', import.meta.url),
 			'utf8',
 		);
-		// Redirect only the default shared credential source in this
-		// isolated test copy. Never read the real shared environment.
+		// Redirect the retired default if it ever returns. The fixture must never win.
 		const script = original.replaceAll(
 			'/home/ubuntu/copilot-api/.env',
 			join(directory, 'default-github.env'),
@@ -429,7 +428,7 @@ it('still refuses a BIND_HOST that no interface carries', () => {
 	expect(run.child_env).toBeUndefined();
 });
 
-it('reads the GitHub token from the default shared file', () => {
+it('ignores implicit shared files and uses the configured environment', () => {
 	const run = launch(
 		{ GITHUB_API_KEY: 'environment-fixture' },
 		undefined,
@@ -441,7 +440,7 @@ it('reads the GitHub token from the default shared file', () => {
 		},
 	);
 	expect(run.status, run.stderr).toBe(0);
-	expect(run.child_env?.GITHUB_API_KEY).toBe('default-file-fixture');
+	expect(run.child_env?.GITHUB_API_KEY).toBe('environment-fixture');
 	expect(run.child_env).not.toHaveProperty('OTHER_SHARED_SECRET');
 	expect(run.child_env).not.toHaveProperty('GH_TOKEN');
 });

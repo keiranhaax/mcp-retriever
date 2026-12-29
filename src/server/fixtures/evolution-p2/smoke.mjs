@@ -27,7 +27,7 @@ globalThis.fetch = async (url, init) => {
  process.stderr.write('P2_FETCH ' + key + String.fromCharCode(10));
  let body;
  switch (key) {
-  case 'GET https://api.tavily.com/research/${request_id}': body = {request_id: '${request_id}', status:'failed', content:evidence, error:'${canary}'}; break;
+  case 'GET https://api.tavily.com/research/${request_id}?include_usage=true': body = {request_id: '${request_id}', status:'failed', content:evidence, error:'${canary}'}; break;
   case 'POST https://api.firecrawl.dev/v2/agent': body = {success:true, id:'${job_id}'}; break;
   case 'GET https://api.firecrawl.dev/v2/agent/${job_id}': body = {success:true,status:'failed',data:evidence,creditsUsed:0,error:'${canary}'}; break;
   case 'DELETE https://api.firecrawl.dev/v2/agent/${job_id}': body = {success:true}; break;
@@ -179,7 +179,7 @@ try {
 	});
 	assert.equal(
 		cancelled._meta.retriever.job.cancellation,
-		'confirmed',
+		'unconfirmed',
 	);
 	for (const [name, args] of [
 		['web_search', { provider: 'exa', query: 'Needle' }],

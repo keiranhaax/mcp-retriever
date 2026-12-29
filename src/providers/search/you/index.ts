@@ -95,6 +95,7 @@ export class YouSearchProvider implements SearchProvider {
 				] as const) {
 					if (!items?.length) continue;
 					for (const item of items) {
+						if (!item.url.trim()) continue;
 						results.push({
 							title: item.title,
 							url: item.url,

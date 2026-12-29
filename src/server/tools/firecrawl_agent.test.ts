@@ -81,7 +81,7 @@ describe('firecrawl_agent job lifecycle', () => {
 		);
 		expect(cancel.isError).toBeUndefined();
 		expect(JSON.parse(cancel.content[0].text).metadata.status).toBe(
-			'cancelled',
+			'unknown',
 		);
 		expect(
 			fetch_mock.mock.calls.map(([, options]) => options.method),
@@ -255,7 +255,7 @@ describe('firecrawl_agent job lifecycle', () => {
 		},
 	);
 
-	it('reports cancellation as terminal without a pending-status instruction', async () => {
+	it('directs the caller to confirm cancellation via status', async () => {
 		fetch_mock.mockImplementation(async () =>
 			json_response({ success: true }),
 		);
@@ -266,7 +266,7 @@ describe('firecrawl_agent job lifecycle', () => {
 		expect(response.content[0].text).not.toContain(
 			'still processing',
 		);
-		expect(response.content[0].text).not.toContain(
+		expect(response.content[0].text).toContain(
 			'Call firecrawl_agent',
 		);
 	});

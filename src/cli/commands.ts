@@ -79,7 +79,8 @@ const say = (ctx: CliContext, line = '') =>
 const failed = (result: CheckResult) =>
 	result.status === 'invalid' ||
 	result.status === 'unreachable' ||
-	result.status === 'no_credits';
+	result.status === 'no_credits' ||
+	result.status === 'error';
 
 const status_icon = (result: CheckResult): 'ok' | 'warn' | 'fail' =>
 	result.status === 'ok' ? 'ok' : failed(result) ? 'fail' : 'warn';
@@ -402,7 +403,23 @@ const connect_clients = async (
 				snippet(client, launch).split('\n'),
 				`${client.name}: ${client.path}`,
 			);
-			const inline = inline_settings(client.path);
+			// Settings leave the entry only for a file its client loads. A
+			// replaced entry loses its own choice of file, so it loads path.
+			const own_file = inline_credentials_file(client.path);
+			const keep_inline =
+				own_file !== undefined &&
+				own_file !== path &&
+				!replaces_entry(client.path);
+			const carried = inline_settings(client.path);
+			const inline = keep_inline
+				? new Map<string, string>()
+				: carried;
+			if (keep_inline && carried.size)
+				step(
+					ctx.io,
+					'info',
+					`${client.name}: ${[...carried.keys()].join(', ')} stays inline, because this client does not load ${path}`,
+				);
 			const differing = [...inline]
 				.filter(
 					([name, value]) =>
@@ -440,7 +457,11 @@ const connect_clients = async (
 				// Save moved settings before they leave the client config,
 				// so a failed write cannot drop a key.
 				if (moved.length) write_credentials(path, values);
-				const result = write_json_config(client.path, launch);
+				const result = write_json_config(
+					client.path,
+					launch,
+					keep_inline,
+				);
 				if (result.status !== 'unchanged') updated.push(client.name);
 				step(
 					ctx.io,
@@ -586,6 +607,24 @@ export const run_setup = async (ctx = default_context()) => {
 	return 0;
 };
 
+/** The caps the server enforces, by the precedence it starts with. */
+const spend_caps_in_effect = (
+	ctx: CliContext,
+	values: ReadonlyMap<string, string>,
+	file_ignored: boolean,
+): string | undefined => {
+	const name = 'RETRIEVER_SPEND_CAPS';
+	const saved = values.get(name);
+	const unused = saved ? `saved, not used: ${saved}` : undefined;
+	if (env_wins(name, ctx.env)) {
+		const override = ctx.env[name]?.trim();
+		if (override)
+			return `${override}  (environment${unused ? `; ${unused}` : ''})`;
+		return `none: ${name} is set to nothing in the environment${unused ? ` (${unused})` : ''}`;
+	}
+	return unused && file_ignored ? `none  (${unused})` : saved;
+};
+
 const print_list = (ctx: CliContext) => {
 	const path = credentials_path(ctx.env);
 	const values = read_credentials(path);
@@ -607,7 +646,11 @@ const print_list = (ctx: CliContext) => {
 			: c.dim(ctx.io, 'not set');
 		ctx.print(`  ${provider.id.padEnd(14)} ${state}`);
 	}
-	const caps = values.get('RETRIEVER_SPEND_CAPS');
+	const caps = spend_caps_in_effect(
+		ctx,
+		values,
+		notice !== undefined,
+	);
 	if (caps) ctx.print(`  ${'spend caps'.padEnd(14)} ${caps}`);
 	return 0;
 };
@@ -616,13 +659,20 @@ const test_all = async (
 	ctx: CliContext,
 	paid: boolean | 'ask',
 	only?: ProviderSpec,
+	/** Test what the file holds, even where the environment wins. */
+	saved_only = false,
 ) => {
 	const path = credentials_path(ctx.env);
 	const values = read_credentials(path);
+	const source_ctx = saved_only ? { ...ctx, env: {} } : ctx;
 	const tested = (only ? [only] : PROVIDERS).flatMap((provider) => {
-		const { value, source } = source_of(ctx, provider, values);
+		const { value, source } = source_of(source_ctx, provider, values);
 		return value ? [{ provider, value, source }] : [];
 	});
+	if (only && !tested.length) {
+		step(ctx.io, 'fail', `${only.name}: not set`);
+		return 1;
+	}
 	const notice = ignored_notice(ctx, path);
 	if (notice && tested.some(({ source }) => source === 'file'))
 		step(ctx.io, 'warn', notice);
@@ -727,12 +777,15 @@ export const run_keys = async (
 		return 0;
 	}
 	if (action === 'test') {
-		const only =
-			target && !target.startsWith('--')
-				? find_provider(target)
-				: undefined;
-		if (target && !target.startsWith('--') && !only) {
-			say(ctx, `Unknown provider: ${target}`);
+		const named = args.slice(1).filter((arg) => arg !== '--paid');
+		// Not echoed: a stray argument may be a pasted key.
+		if (named.length > 1 || named[0]?.startsWith('--')) {
+			say(ctx, 'Usage: mcp-retriever keys test [provider] [--paid]');
+			return 2;
+		}
+		const only = named[0] ? find_provider(named[0]) : undefined;
+		if (named[0] && !only) {
+			say(ctx, `Unknown provider: ${named[0]}`);
 			return 2;
 		}
 		return test_all(ctx, args.includes('--paid'), only);
@@ -792,7 +845,7 @@ export const run_keys = async (
 			`Saved ${provider.env} (${mask(clean, provider.kind)}) to ${path}`,
 		);
 		if (args.includes('--test'))
-			return test_all(ctx, args.includes('--paid'), provider);
+			return test_all(ctx, args.includes('--paid'), provider, true);
 		return 0;
 	}
 	say(ctx, `Unknown keys action: ${action}`);

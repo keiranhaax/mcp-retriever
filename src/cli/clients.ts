@@ -191,10 +191,15 @@ const parse_config = (text: string): unknown => {
 	}
 };
 
-/** Adds or replaces only this server's entry; keeps everything else. */
+/**
+ * Adds or replaces only this server's entry; keeps everything else.
+ * `keep_inline` leaves provider settings in an entry whose client
+ * would not load them from the credentials file.
+ */
 export const merge_json_config = (
 	existing: string | undefined,
 	launch: Launch,
+	keep_inline = false,
 ): MergeResult => {
 	const parsed: unknown =
 		existing && existing.trim() ? parse_config(existing) : {};
@@ -214,7 +219,7 @@ export const merge_json_config = (
 	const env = is_record(before) ? before.env : undefined;
 	if (is_record(env)) {
 		const kept = Object.entries(env).filter(([name, value]) => {
-			if (!moves_to_file(name, value)) return true;
+			if (keep_inline || !moves_to_file(name, value)) return true;
 			moved.push(name);
 			return false;
 		});
@@ -271,9 +276,14 @@ const write_backup = (path: string, bytes: Buffer): string => {
 export const write_json_config = (
 	path: string,
 	launch: Launch,
+	keep_inline = false,
 ): MergeResult & { backup?: string } => {
 	const bytes = existsSync(path) ? readFileSync(path) : undefined;
-	const result = merge_json_config(bytes?.toString('utf8'), launch);
+	const result = merge_json_config(
+		bytes?.toString('utf8'),
+		launch,
+		keep_inline,
+	);
 	if (result.status === 'unchanged') return result;
 	const target = write_target(path);
 	mkdirSync(dirname(target), { recursive: true });

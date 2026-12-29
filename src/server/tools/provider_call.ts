@@ -1,12 +1,15 @@
 import { get_job_failure } from '../../common/job_state.js';
+import { note_operation } from '../../common/invocation_metrics.js';
 import { get_request_signal } from '../../common/request_context.js';
 import {
 	get_response_metadata,
 	usage_is_partial,
+	with_http_usage,
 } from '../../common/response_metadata.js';
 import {
 	mark_provider_error,
 	mark_provider_success,
+	record_usage,
 	type ProviderCallOutcome,
 	type ProviderCategory,
 } from '../provider_health.js';
@@ -124,6 +127,7 @@ export const run_provider_call = async <T>(
 			assert_provider_not_cooling(call.category, call.provider);
 		}
 	} catch (error) {
+		note_operation('refused');
 		lease?.release();
 		if (!call.local_failure?.(error))
 			mark_provider_error(call.category, call.provider, error, {
@@ -147,13 +151,30 @@ export const run_provider_call = async <T>(
 	// teaches the estimate nothing.
 	let observed: SpendUsage | null | undefined;
 	try {
+		const receipt = note_operation('started')?.track(
+			call.provider,
+			run,
+			call.max_usage,
+		);
 		try {
-			result = await run();
+			result = await with_http_usage(
+				call.provider,
+				receipt?.run ?? run,
+				call.reported_by,
+			);
 		} catch (error) {
 			const outcome = reported_outcome(error);
+			receipt?.finish(
+				outcome.usage,
+				typeof error === 'object' &&
+					error !== null &&
+					usage_is_partial(error),
+			);
 			// A failure after the provider accepted a job leaves it running.
 			hold_job(outcome);
-			if (!call.local_failure?.(error))
+			if (call.local_failure?.(error))
+				record_usage(call.provider, outcome);
+			else
 				mark_provider_error(call.category, call.provider, error, {
 					...mark,
 					elapsed_ms: elapsed(),
@@ -174,6 +195,7 @@ export const run_provider_call = async <T>(
 			typeof reported === 'object' &&
 			reported !== null &&
 			usage_is_partial(reported);
+		receipt?.finish(outcome.usage, partial);
 		hold_job(outcome);
 		mark_provider_success(call.category, call.provider, {
 			...mark,

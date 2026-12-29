@@ -1,15 +1,15 @@
 [
 	{
 		"name": "result_read",
-		"title": "Read up to 12000 UTF-8 bytes by opaque result_id. Follow next_offset and next_byte_offset as byte_offset within that line. Join byte continuations directly, ordinary line pages with LF. Results expire or may be evicted.",
-		"description": "Read up to 12000 UTF-8 bytes by opaque result_id. Follow next_offset and next_byte_offset as byte_offset within that line. Join byte continuations directly, ordinary line pages with LF. Results expire or may be evicted.",
+		"title": "result_read",
+		"description": "Page up to 12000 UTF-8 bytes locally or list sources, find text and verify a saved quote. Follow next_offset and next_byte_offset as byte_offset. Join byte continuations directly, line pages with LF. Results expire or may be evicted.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
 				"result_id": {
 					"type": "string",
 					"pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[1-5][0-9A-Fa-f]{3}-[89aAbB][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$",
-					"description": "Opaque result ID returned by an Retriever tool"
+					"description": "Opaque result ID returned by a Retriever tool"
 				},
 				"offset": {
 					"type": "integer",
@@ -28,6 +28,44 @@
 					"minimum": 1,
 					"maximum": 500,
 					"description": "Maximum lines to return (default: 200, max: 500)"
+				},
+				"operation": {
+					"enum": ["sources", "find", "verify"],
+					"type": "string",
+					"description": "Local JSON lookup instead of paging. List sources first. Find and verify require source_id."
+				},
+				"source_id": {
+					"type": "string",
+					"maxLength": 80,
+					"description": "Exact ID from sources or a selected passage."
+				},
+				"find": {
+					"type": "string",
+					"maxLength": 500,
+					"description": "Case-sensitive literal for find."
+				},
+				"context_chars": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 400,
+					"description": "Find context per side, default 120."
+				},
+				"start": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9007199254740991,
+					"description": "Zero-based UTF-16 offset, or next_start for sources/find."
+				},
+				"end": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 9007199254740991,
+					"description": "Exclusive end for verify."
+				},
+				"quote": {
+					"type": "string",
+					"maxLength": 40000,
+					"description": "Exact nonempty text to verify at start and end."
 				}
 			},
 			"required": ["result_id"],
@@ -42,8 +80,8 @@
 	},
 	{
 		"name": "web_search",
-		"title": "Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, Context.dev for results with highlights, and You.com as a fast fallback.",
-		"description": "Search: find web pages, articles, or data. Use Brave for operators, Exa for semantic or deep search, Tavily for factual results, Context.dev for results with highlights, and You.com as a fast fallback.",
+		"title": "web_search",
+		"description": "Search links. Brave supports operators, Exa semantic queries, Tavily fast mode and Context.dev highlights.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -154,7 +192,7 @@
 	},
 	{
 		"name": "ai_search",
-		"title": "Answer/Research: get synthesized answers; citation availability depends on the provider. Use Exa for fast or deep research, Brave Answers for plain-text grounded answers, Tavily for research; use action=status with request_id to resume without creating another paid job, Linkup for sourced answers, Context.dev Answers for researched JSON with source URLs (context_mode fast=10 credits, ultra=100).",
+		"title": "ai_search",
 		"description": "Answer/Research: get synthesized answers; citation availability depends on the provider. Use Exa for fast or deep research, Brave Answers for plain-text grounded answers, Tavily for research; use action=status with request_id to resume without creating another paid job, Linkup for sourced answers, Context.dev Answers for researched JSON with source URLs (context_mode fast=10 credits, ultra=100).",
 		"inputSchema": {
 			"type": "object",
@@ -238,8 +276,8 @@
 	},
 	{
 		"name": "web_extract",
-		"title": "Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts; Context.dev returns highlights or markdown.",
-		"description": "Extract/Process: read or process known URLs. Firecrawl handles scrape/summarize/crawl/map/extract/actions/search; Exa handles contents/similar; Tavily extracts; Context.dev returns highlights or markdown.",
+		"title": "web_extract",
+		"description": "Advanced extraction. Firecrawl actions, crawl or custom formats, Exa similar pages, Tavily extraction and Context.dev highlights.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -513,7 +551,7 @@
 								}
 							},
 							"required": [],
-							"description": "Optional scrape settings applied to Firecrawl search results. Basic depth returns snippets without scraping; advanced depth or explicit formats scrape each hit (one scrape credit per result)."
+							"description": "Optional scrape settings applied to Firecrawl search results. Basic depth returns snippets without scraping; advanced depth or explicit formats scrape each hit (one base scrape credit per result plus billable options)."
 						}
 					},
 					"required": [],
@@ -532,8 +570,8 @@
 	},
 	{
 		"name": "brave_llm_context",
-		"title": "Research Context/RAG: retrieve LLM-ready grounding chunks from Brave. Use for dense context, not ordinary link search.",
-		"description": "Research Context/RAG: retrieve LLM-ready grounding chunks from Brave. Use for dense context, not ordinary link search.",
+		"title": "brave_llm_context",
+		"description": "Get Brave grounding passages for a query when links alone lack context.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -659,8 +697,8 @@
 	},
 	{
 		"name": "brave_media_search",
-		"title": "Media Search: find Brave image or video results with SafeSearch and country/language filters. Use only when visual media results are needed.",
-		"description": "Media Search: find Brave image or video results with SafeSearch and country/language filters. Use only when visual media results are needed.",
+		"title": "brave_media_search",
+		"description": "Search Brave images or videos with locale and SafeSearch filters.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -719,8 +757,8 @@
 	},
 	{
 		"name": "brave_news_search",
-		"title": "News Search: find recent news articles with freshness, pagination, country/language, SafeSearch, and snippets.",
-		"description": "News Search: find recent news articles with freshness, pagination, country/language, SafeSearch, and snippets.",
+		"title": "brave_news_search",
+		"description": "Search recent Brave news by freshness, country and language.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -774,8 +812,8 @@
 	},
 	{
 		"name": "firecrawl_agent",
-		"title": "Autonomous Web Agent: Credit-sensitive; start a web task (default cap 100 credits, or the operator ceiling if lower), then use action=status or cancel with job_id. Repeating start creates a new paid job. Prefer search/extract for simple tasks.",
-		"description": "Autonomous Web Agent: Credit-sensitive; start a web task (default cap 100 credits, or the operator ceiling if lower), then use action=status or cancel with job_id. Repeating start creates a new paid job. Prefer search/extract for simple tasks.",
+		"title": "firecrawl_agent",
+		"description": "Credit-sensitive Firecrawl task (default cap 100 credits, or the operator ceiling if lower). Each start bills a new job. Use job_id for status or cancel.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -823,8 +861,8 @@
 	},
 	{
 		"name": "context_web_extract",
-		"title": "Context.dev Web: scrape markdown/HTML/images/screenshots, crawl pages, get sitemaps, map site URLs by topic (mode=map), or web-search (mode=web_search; limit sets result count) with optional query-relevant highlights, language filter, and markdown.",
-		"description": "Context.dev Web: scrape markdown/HTML/images/screenshots, crawl pages, get sitemaps, map site URLs by topic (mode=map), or web-search (mode=web_search; limit sets result count) with optional query-relevant highlights, language filter, and markdown.",
+		"title": "context_web_extract",
+		"description": "Context.dev Web scraping, screenshots, crawl, sitemap, topic map or search with optional highlights.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -934,8 +972,8 @@
 	},
 	{
 		"name": "context_brand_intel",
-		"title": "Context.dev Brand: retrieve brand/company intelligence such as logos, colors, socials, descriptions, industries, and domain/company/ticker matches.",
-		"description": "Context.dev Brand: retrieve brand/company intelligence such as logos, colors, socials, descriptions, industries, and domain/company/ticker matches.",
+		"title": "context_brand_intel",
+		"description": "Context.dev brand data, logos and company matches by domain, name or ticker.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -977,8 +1015,8 @@
 	},
 	{
 		"name": "context_styleguide",
-		"title": "Context.dev Design: extract styleguide signals and optional fonts for a domain or direct URL.",
-		"description": "Context.dev Design: extract styleguide signals and optional fonts for a domain or direct URL.",
+		"title": "context_styleguide",
+		"description": "Context.dev design and fonts for a URL or domain.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -1017,8 +1055,8 @@
 	},
 	{
 		"name": "context_classify",
-		"title": "Context.dev Business: classify companies by NAICS, SIC, or EIC using domain or company name.",
-		"description": "Context.dev Business: classify companies by NAICS, SIC, or EIC using domain or company name.",
+		"title": "context_classify",
+		"description": "Context.dev business classification by NAICS, SIC or EIC.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -1069,8 +1107,8 @@
 	},
 	{
 		"name": "context_transaction_identify",
-		"title": "Context.dev Transactions: identify messy bank/card transaction descriptors as real brands or companies.",
-		"description": "Context.dev Transactions: identify messy bank/card transaction descriptors as real brands or companies.",
+		"title": "context_transaction_identify",
+		"description": "Context.dev transactions. Identify the company behind a card or bank descriptor.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -1105,8 +1143,8 @@
 	},
 	{
 		"name": "context_news",
-		"title": "Context.dev News: search news by natural-language query, or get company-keyed news by name, domain, ticker, or ISIN. Filter by article type, publisher, and date window; page with cursor.",
-		"description": "Context.dev News: search news by natural-language query, or get company-keyed news by name, domain, ticker, or ISIN. Filter by article type, publisher, and date window; page with cursor.",
+		"title": "context_news",
+		"description": "Context.dev news by query or company, with publisher and date filters and cursor pagination.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {

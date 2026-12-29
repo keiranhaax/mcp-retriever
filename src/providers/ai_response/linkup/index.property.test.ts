@@ -74,35 +74,30 @@ describe('Linkup response tolerance (c05d136, 70d3f50)', () => {
 		);
 	});
 
-	// KNOWN BUG: the source fields are v.optional(v.string()), which does
-	// not accept an explicit null, so one source with "favicon": null
-	// fails the whole paid answer (and a paid answer is never retried).
-	// Upstream #283 reported exactly this for Linkup. Minimal
-	// counterexample: {"answer":"","sources":[{"url":"https://a.test","favicon":null}]}
-	it.fails('KNOWN BUG: a null favicon, name or snippet on a Linkup source fails the whole answer', async () => {
-		await fc.assert(
-			fc.asyncProperty(
-				fc.constantFrom('favicon', 'name', 'snippet'),
-				async (field) => {
-					fetch_mock.mockResolvedValue(
-						new Response(
-							JSON.stringify({
-								answer: 'a',
-								sources: [
-									{ url: 'https://example.test/1', [field]: null },
-								],
-							}),
-						),
-					);
-					const results = await new LinkupProvider().search({
-						query: 'question',
-					});
-					expect(results).toHaveLength(2);
-				},
-			),
-			{ numRuns: 6 },
-		);
-	});
+	it.each(['favicon', 'name', 'snippet'])(
+		'keeps a paid answer when a source has null %s',
+		async (field) => {
+			const url = 'https://example.test/1';
+			fetch_mock.mockResolvedValue(
+				Response.json({
+					answer: 'a',
+					sources: [{ url, [field]: null }],
+				}),
+			);
+			const results = await new LinkupProvider().search({
+				query: 'question',
+			});
+			expect(results).toHaveLength(2);
+			expect(results[0].snippet).toBe('a');
+			expect(results[1]).toMatchObject({
+				url,
+				title: url,
+				snippet: 'Source reference',
+			});
+			expect(results[1].metadata?.favicon).toBeUndefined();
+			expect(fetch_mock).toHaveBeenCalledTimes(1);
+		},
+	);
 
 	it('a paid answer that fails with a retryable status is never repeated', async () => {
 		await fc.assert(

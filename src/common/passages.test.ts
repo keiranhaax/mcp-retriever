@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { prepare_passages, select_passages } from './passages.js';
+import {
+	fit_passages,
+	prepare_passages,
+	select_passages,
+} from './passages.js';
 
 describe('select_passages', () => {
 	it.each([
@@ -52,6 +56,89 @@ describe('select_passages', () => {
 		expect(result.passages[0].text).toContain('🙂');
 		expect(result.passages[0].text).not.toMatch(/[\uD800-\uDFFF]/u);
 	});
+
+	it('finds distinct literals outside an oversized fence when the objective has no hits', () => {
+		const first = 'v3.x  🚀';
+		const second = '--keep[0]';
+		const fence = `~~~\n${first}\n${'code '.repeat(100)}\n~~~\n`;
+		const text = fence + first + ' filler '.repeat(200) + second;
+		const select = prepare_passages(text, 'deployment', [
+			first,
+			first,
+			second,
+		]);
+		const { passages, method } = select(128);
+		expect(method).toBe('query');
+		expect(passages.map((p) => p.text)).toEqual([
+			expect.stringContaining(first),
+			expect.stringContaining(second),
+		]);
+		expect(passages[0].start).toBeGreaterThanOrEqual(fence.length);
+	});
+
+	it('reserves room for both literals before adding optional context', () => {
+		const fence = '~~~\n' + 'alpha'.padEnd(171, '.') + '\n~~~\n';
+		const text = fence + 'x'.repeat(500) + 'bravo' + 'y'.repeat(500);
+		const { passages } = prepare_passages(text, 'guide', [
+			'alpha',
+			'bravo',
+		])(200);
+		expect(passages).toHaveLength(2);
+		expect(passages[0].text).toContain(fence);
+		expect(passages[1].text).toContain('bravo');
+		expect(
+			passages[0].text.length + passages[1].text.length,
+		).toBeLessThanOrEqual(200);
+	});
+
+	it('prefers a shorter repeated match while fitting both required phrases', () => {
+		const fence = '~~~\n' + 'alpha'.padEnd(1291, '.') + '\n~~~\n';
+		const text =
+			fence +
+			'x'.repeat(900) +
+			'alpha' +
+			'x'.repeat(500) +
+			'bravo' +
+			'y'.repeat(800);
+		const terms = ['alpha', 'bravo'];
+		const select = prepare_passages(text, 'guide', terms);
+		const fitted = fit_passages(
+			1500,
+			1000,
+			64,
+			(size) => ({ sources: [select(size)] }),
+			() => true,
+			terms,
+		);
+		for (const term of terms)
+			expect(
+				fitted?.sources[0].passages.some((p) =>
+					p.text.includes(term),
+				),
+			).toBe(true);
+	});
+
+	it('shares a single fence across phrases instead of reserving a redundant plain match', () => {
+		const first = 'x'.repeat(90);
+		const fence =
+			'~~~\n' + (first + '\nbravo').padEnd(171, '.') + '\n~~~\n';
+		const text = fence + 'y'.repeat(500) + first + 'z'.repeat(600);
+		const result = prepare_passages(text, 'guide', [first, 'bravo'])(
+			200,
+		);
+		expect(result.passages[0].text).toContain(fence);
+	});
+
+	it.each(['\ud83d', '\ude00'])(
+		'shows a whole code point for a matching UTF-16 unit',
+		(term) => {
+			const text = 'needle '.repeat(400) + '😀';
+			const result = prepare_passages(text, 'needle', [term])(500);
+			expect(result.passages.some((p) => p.text.includes('😀'))).toBe(
+				true,
+			);
+		},
+	);
 
 	// These invariants characterize the already-green selection paths.
 	it('retains exact UTF-16 slices and honest omission across mixed-source budgets', () => {

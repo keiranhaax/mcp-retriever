@@ -150,6 +150,24 @@ export type HostCheck =
 			reason: 'missing' | 'malformed' | 'userinfo' | 'not_allowed';
 	  };
 
+// URL drops the scheme's default port. Preserve normalized matches,
+// then accept a listed default port only if the client sent it.
+const allowed_authority = (
+	url: URL,
+	authority: string,
+	allowed_hosts: readonly string[],
+) => {
+	if (allowed_hosts.includes(url.host)) return url.host;
+	const port = url.protocol === 'https:' ? '443' : '80';
+	const explicit = url.hostname + ':' + port;
+	if (
+		!url.port &&
+		authority.toLowerCase() === explicit &&
+		allowed_hosts.includes(explicit)
+	)
+		return explicit;
+};
+
 export const check_host = (
 	host_header: string | undefined,
 	allowed_hosts: readonly string[],
@@ -172,9 +190,9 @@ export const check_host = (
 		return { ok: false, reason: 'userinfo' };
 	if (url.pathname !== '/' || url.search || url.hash)
 		return { ok: false, reason: 'malformed' };
-	if (!allowed_hosts.includes(url.host))
-		return { ok: false, reason: 'not_allowed' };
-	return { ok: true, host: url.host };
+	const host = allowed_authority(url, trimmed, allowed_hosts);
+	if (!host) return { ok: false, reason: 'not_allowed' };
+	return { ok: true, host };
 };
 
 export type OriginCheck =
@@ -210,7 +228,10 @@ export const check_origin = (
 		return { ok: false, reason: 'scheme' };
 	if (url.pathname !== '/' || url.search || url.hash)
 		return { ok: false, reason: 'malformed' };
-	if (!allowed_hosts.includes(url.host))
+	const authority = trimmed
+		.slice(url.protocol.length + 2)
+		.replace(/\/$/, '');
+	if (!allowed_authority(url, authority, allowed_hosts))
 		return { ok: false, reason: 'not_allowed' };
 	return { ok: true };
 };

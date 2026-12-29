@@ -10,6 +10,7 @@ import {
 } from '../../../common/errors.js';
 import {
 	allows_local_cache,
+	failed_target_status,
 	make_firecrawl_request,
 	create_firecrawl_budget,
 	validate_firecrawl_formats,
@@ -193,7 +194,7 @@ const extract_content = (
 	if (!data) return { content: '' };
 	for (const field of promotable_fields) {
 		const value = data[field];
-		if (value) return { content: value, promoted: field };
+		if (value?.trim()) return { content: value, promoted: field };
 	}
 	if (data.links?.length) return { content: data.links.join('\n') };
 	if (Object.hasOwn(data, 'json'))
@@ -213,6 +214,7 @@ const yields_page = (
 ) => {
 	if (!data.data) return false;
 	const document = sanitize_firecrawl_document(data.data);
+	if (failed_target_status(document) !== undefined) return false;
 	return (
 		Boolean(extract_content(document).content) ||
 		is_no_match(document)
@@ -528,6 +530,7 @@ export class FirecrawlScrapeProvider implements ProcessingProvider {
 								this.name,
 								{
 									cause: 'no_content',
+									target_status: failed_target_status(document),
 									...(gone ? { gone_urls: [single_url] } : {}),
 								},
 							);

@@ -2,16 +2,11 @@ import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { public_error_metadata } from './errors.js';
 import {
-	get_local_fetch_snapshot,
 	get_resource_snapshot,
 	JOB_CONTROL_CONCURRENCY,
-	LOCAL_FETCH_CONCURRENCY,
-	LOCAL_FETCH_QUEUE_LIMIT,
-	LOCAL_FETCH_RESERVATION_BYTES,
 	PROVIDER_CONCURRENCY,
 	PROVIDER_QUEUE_LIMIT,
 	with_job_control_lane,
-	with_local_fetch_slot,
 	with_provider_slot,
 } from './resource_limits.js';
 
@@ -172,85 +167,6 @@ describe('provider slots', () => {
 	});
 });
 
-describe('local fetch slots', () => {
-	// TESTED under random interleavings of 1 to 30 tasks submitted at
-	// once, with random failures and aborts, against the fixed limits
-	// of 1 running and 8 waiting. Invariants:
-	//  1. at most one task runs, and the reserved bytes are exactly the
-	//     reservation while it runs and zero when nothing runs;
-	//  2. exactly the tasks beyond 1 + 8 are refused;
-	//  3. waiting tasks start in arrival order;
-	//  4. after everything has settled nothing is active, queued or
-	//     reserved, including after a failure or an abort.
-	it('reserves while running and releases on every path', async () => {
-		await fc.assert(
-			fc.asyncProperty(
-				fc.scheduler(),
-				fc.array(fc.tuple(fc.boolean(), fc.boolean()), {
-					minLength: 1,
-					maxLength: 30,
-				}),
-				async (scheduler, tasks) => {
-					let running = 0;
-					let peak = 0;
-					const started: number[] = [];
-					let refused = 0;
-					const promises = tasks.map(([fail, abort], index) => {
-						const controller = new AbortController();
-						const call = with_local_fetch_slot(
-							controller.signal,
-							async () => {
-								running++;
-								peak = Math.max(peak, running);
-								started.push(index);
-								const snapshot = get_local_fetch_snapshot();
-								expect(snapshot.active).toBe(1);
-								expect(snapshot.reserved_bytes).toBe(
-									LOCAL_FETCH_RESERVATION_BYTES,
-								);
-								await scheduler.schedule(Promise.resolve());
-								running--;
-								if (fail) throw new Error('fixture failure');
-								return index;
-							},
-						);
-						if (abort)
-							void scheduler
-								.schedule(Promise.resolve())
-								.then(() => controller.abort());
-						return call.then(
-							() => undefined,
-							(error: unknown) => {
-								if (
-									public_error_metadata(error).kind === 'queue_full'
-								)
-									refused++;
-							},
-						);
-					});
-					await scheduler.waitFor(Promise.all(promises));
-					expect(peak).toBeLessThanOrEqual(LOCAL_FETCH_CONCURRENCY);
-					expect(refused).toBe(
-						Math.max(
-							0,
-							tasks.length -
-								LOCAL_FETCH_CONCURRENCY -
-								LOCAL_FETCH_QUEUE_LIMIT,
-						),
-					);
-					expect(started).toEqual([...started].sort((a, b) => a - b));
-					expect(get_local_fetch_snapshot()).toEqual({
-						active: 0,
-						queued: 0,
-						reserved_bytes: 0,
-					});
-				},
-			),
-			{ numRuns: 100 },
-		);
-	});
-});
-
 describe('provider keys', () => {
 	// Each test gets a module instance of its own, so that the table of
 	// provider keys it fills cannot leak into another test.
@@ -311,27 +227,5 @@ describe('provider keys', () => {
 				async () => 'late',
 			),
 		).rejects.toBeDefined();
-	});
-
-	// REFUTED (latent, not reachable with the shipped providers). The
-	// local fetch limiter takes its slot from the same table as the
-	// provider slots, under the key "local_fetch", and the 64-key cap
-	// applies to it too. Counterexample: once 64 other keys exist (they
-	// are never removed), the first local fetch is refused for good
-	// with "Server request queue for local_fetch is full". Impact: none
-	// today: the 27 shipped provider names collapse to 9 keys, 18 with
-	// their job-control lanes, so the table holds about 19 entries. It
-	// would bite if provider keys ever came from input.
-	it.fails('KNOWN BUG: local fetch is refused once 64 provider keys exist', async () => {
-		const { limits } = await fresh();
-		for (let index = 0; index < 64; index++)
-			await limits.with_provider_slot(
-				'invariants_key_' + index,
-				undefined,
-				async () => index,
-			);
-		await expect(
-			limits.with_local_fetch_slot(undefined, async () => 'fetched'),
-		).resolves.toBe('fetched');
 	});
 });

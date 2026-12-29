@@ -2,6 +2,10 @@
 
 ## P3A: controlled local HTML fetching
 
+Retired 2026-12-24. No registered reader used this prototype. Its
+implementation, admission slot and dedicated tests were removed. The
+notes below describe the earlier checkpoint.
+
 Implemented independently on P2 commit `c188f5d` with installed Node
 HTTP/TLS, DNS, streams, zlib, TextDecoder and BlockList APIs. No donor
 implementation, parser package, new dependency or license material was

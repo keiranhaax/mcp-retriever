@@ -3,25 +3,26 @@
 Repository-specific guidance for `keiranhaax/mcp-retriever`, a
 maintained fork of `spences10/mcp-omnisearch`. This supplements
 applicable host/user instructions; it does not override
-higher-priority instructions or expand authorization. On this host,
-shared approval and preservation policy lives in
-`/home/ubuntu/AGENTS.md`.
+higher-priority instructions or expand authorization. Follow the
+host's approval and preservation rules.
 
 ## Working scope
 
-`/opt/mcp-retriever` is a live deployment checkout. Develop and
-validate changes in an approved isolated worktree under
-`/home/ubuntu/worktrees/`. Preserve pre-existing edits and untracked
-files, including `.hermes/`, `.env`, `package-lock.json`, and other
-worktrees' unfinished documentation. Worktrees do not isolate shared
-dependency stores.
+Before editing, verify whether the checkout serves a live instance. On
+a deployment host, develop and validate changes in an approved
+isolated worktree outside the live checkout. Follow local guidance for
+paths and the deployment runbook for operational procedures. Preserve
+existing edits, untracked files, local configuration, and unfinished
+work in other worktrees. Worktrees do not isolate shared dependency
+stores.
 
 After scope approval, complete implementation and appropriate checks
-without repeated permission requests. Approval for code or docs does
-not authorize dependency installation, credential changes, paid
-provider calls, Git commits, publication or merges, deployment, or
-service restarts unless those actions are included. Never weaken
-security to make a client or test pass.
+without repeated permission requests. Approval for code or docs covers
+committing in the worktree and merging into the live checkout's branch
+once checks pass. It does not authorize dependency installation,
+credential changes, paid provider calls, pushes, publication, merges
+on GitHub, deployment, or service restarts unless those actions are
+included. Never weaken security to make a client or test pass.
 
 ## Read only what the task needs
 
@@ -71,13 +72,28 @@ behavior, observed deployment, historical evidence, and proposed work.
   opaque IDs. Do not expose credentials, sensitive URLs, request
   payloads, or raw provider errors in results, logs, or health data.
 
+## Sentry privacy
+
+Keep Sentry off unless `SENTRY_DSN` is set. Preserve the allowlist in
+`src/error_reports.ts`: error type, module, stack locations, and
+approved event metadata only. Never send exception messages, locals,
+source text, tool inputs or outputs, credentials, request data,
+breadcrumbs, attachments, logs, or traces.
+
+For reporting or Sentry SDK changes, require offline regression tests
+in `src/error_reports.test.ts`. Use synthetic data and inspect the
+full serialized envelope. Verify that the expected error type and
+stack locations survive, no sensitive markers escape, and nothing is
+sent without a DSN.
+
 ## Completion
 
-Use the contributor guide's checks for the change type. Fix failures
-caused by the change and rerun affected checks; broaden only for new
-changes, failures, or unresolved risk. Docs-only work needs document
-validation, not a runtime build or paid calls. Runtime changes need
-behavioral evidence, not static inspection alone.
+Use the `verify` skill in `.agents/skills/verify` after a change. It
+applies the contributor guide's checks for the change type. Fix
+failures caused by the change and rerun affected checks; broaden only
+for new changes, failures, or unresolved risk. Docs-only work needs
+document validation, not a runtime build or paid calls. Runtime
+changes need behavioral evidence, not static inspection alone.
 
 Review the complete diff, including new files. Report changed paths,
 actual checks, unavailable checks with reasons, and production impact.

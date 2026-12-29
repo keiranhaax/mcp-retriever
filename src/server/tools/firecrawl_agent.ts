@@ -1,3 +1,4 @@
+import { observed_tool } from './observed_tool.js';
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
@@ -34,6 +35,7 @@ export const initialize_firecrawl_agent = (): boolean => {
 		provider = new FirecrawlAgentProvider();
 		return true;
 	}
+	provider = null;
 	return false;
 };
 
@@ -46,9 +48,11 @@ export const register_firecrawl_agent = (
 	if (!provider) return;
 	const ceiling = firecrawl_agent_credit_ceiling();
 
-	server.tool(
+	observed_tool(
+		server,
 		{
 			name: 'firecrawl_agent',
+			title: 'firecrawl_agent',
 			description: tool_descriptions.firecrawl_agent,
 			// A start launches a billable autonomous job and cancel stops
 			// one; neither is a read.

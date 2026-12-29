@@ -1,10 +1,9 @@
 # Structured outputs and bounded search/read
 
-This is an additive source implementation, not a deployment record.
-Client-side discovery and programmatic composition remain client
-concerns; no server-side tool-search layer, code executor, SDK
-package, capability filter, or replacement of the existing tools is
-introduced.
+Use `search_and_read` for a single search followed by a limited set of
+page reads. For multiple queries under one task allowance, see
+[bounded research](bounded-research.md). Check the server's tool list
+for the workflow and providers available in its current preset.
 
 ## Structured output compatibility
 
@@ -24,11 +23,11 @@ the parsed text on success. Legacy input schemas and provider defaults
 are unchanged. Code should inspect `isError` before assuming
 structured output: input-schema rejection and protocol/transport
 errors occur before these handlers and retain the installed MCP
-library's existing error contract. Other tools, including
-`result_read`, are unchanged. In every mode a processing result omits
-`content` when `raw_contents` rebuilds it exactly (the contents joined
-with a blank line); a `content` that differs, such as a formatted
-aggregate, stays.
+library's existing error contract. `result_read` keeps its text-only
+paging response. In every mode a processing result omits `content`
+when `raw_contents` rebuilds it exactly (the contents joined with a
+blank line); a `content` that differs, such as a formatted aggregate,
+stays.
 
 In `compact` and `full` modes the envelope's `warnings` also carries
 the caller-facing notes a result reports in its own
@@ -57,6 +56,14 @@ framing. They are not token estimates. Mirroring text into structured
 output costs bytes and may cause earlier retention or fewer inline
 passages.
 
+For explicit retention and new local evidence lookups the server
+reserves room for the modern proxy's `resultType` and `_meta` on both
+transports. Its upstream connection hides the client version. The text
+copy of an explicitly retained reply uses compact JSON. Stored JSON
+and ordinary paging keep their existing formatting. Requests without
+these options preserve the previous budget boundary at the server. On
+modern HTTP the proxy adds its own fields to those replies afterward.
+
 - Web-tool legacy mode: the 80000-byte ceiling applies to the text
   block alone. `structuredContent` repeats it and is not counted, so a
   legacy response can reach about twice that on the wire. The
@@ -80,6 +87,22 @@ received, not provider-omitted page content.
 Legacy retention failures preserve their prior redacted text while
 reporting `storage_failure` with `retryable: false`. Local quota and
 filesystem failures do not mark the upstream provider unhealthy.
+
+### Retained workflow evidence
+
+With `retain: true`, a complete inline workflow also returns
+`result_id`, `total_lines` and `expires_at`. Without it, only overflow
+creates a handle. In both cases the handle selects the original
+complete document, including errors and usage metadata. The same page
+retrieved later can have different text and offsets.
+
+The local [evidence operations](tools.md#saving-and-checking-evidence)
+on `result_read` use IDs such as `/sources/0`. The range belongs to
+the saved source's text. It cannot be used as a line or byte cursor
+into the escaped JSON. Skipped hits and failed HTTP targets are
+excluded. A source with usable partial text keeps its original ID and
+is marked partial. An exact match does not establish page completeness
+or correctness of a claim.
 
 ## `search_and_read` experiment
 
@@ -113,25 +136,24 @@ Required: `query`, `search_provider`, `extract_provider`.
 }
 ```
 
-The tool preserves provider ordering and reads each page once. Hits
-are compared after normalization: scheme, a leading `www.`, default
-ports, host case, a trailing slash, tracking parameters, query order,
-percent-escape case and fragments are ignored, except hash routes
-(`#/`, `#!`), which name different pages. Redirects are not followed.
-The first hit's URL is read; later spellings count in
-`duplicates_removed`. Only readable hits count toward the source cap:
-an unsafe or invalid URL is reported as a `bad_input` source and the
-next readable hit takes its place. A hit that fails when read keeps
-its slot. No additional search is made. Up to four selected sources
-are read at once, and each read holds one request of the budget before
-it starts, so request accounting, per-source errors, and cancellation
-stay predictable. This is not batch-optimized.
+The tool keeps provider order among eligible hits and reads each page
+once. It ignores scheme, a leading `www.`, default ports, host case, a
+trailing slash, tracking parameters, query order, percent-escape case
+and fragments, except hash routes (`#/`, `#!`), which name different
+pages. Redirects are not followed. The first readable URL represents
+the page. Later spellings count in `duplicates_removed`. An unsafe or
+invalid URL is reported as a `bad_input` source. The next readable hit
+takes its place. A hit that fails when read keeps its slot. No
+additional search is made. Up to four selected sources are read at
+once, and each read holds one request of the budget before it starts,
+so request accounting, per-source errors, and cancellation stay
+predictable. This is not batch-optimized.
 
-Only basic extraction is used. No synthesized answer, advanced
-extraction, crawl, map, actions, paid research job, provider fallback,
-or local fetch is introduced. Existing search-adapter defaults and
-provider query limits still apply, including Brave's narrower query
-limit.
+Only basic extraction is used. Recovery through `fallback_provider` is
+opt-in and can add one paid attempt. There is no synthesized answer,
+advanced extraction, crawl, map, actions, paid research job or local
+fetch. Existing search-adapter defaults and provider query limits
+still apply, including Brave's narrower query limit.
 
 Actual HTTP attempts consume a shared request-scoped budget
 immediately before dispatch. Nested adapter retries share that budget
@@ -142,6 +164,77 @@ count. Caller cancellation and workflow deadlines propagate through
 existing HTTP, retry and concurrency helpers. Once exhausted/aborted,
 further sources are marked skipped instead of starting new requests.
 
+### Documentation versions
+
+When the search returns multiple editions of the same documentation
+page, specify a version in the query. For example,
+`Python 3.3 functools` prefers the `/3.3/` guide. A patch such as
+`3.3.1` can use the `/3.3/` guide if the exact patch page is absent.
+Use `v2` or `version 2` to distinguish a major release from a count.
+To compare editions, put `vs` between their names, as in
+`Python 3.3 vs current functools` or `stable vs latest`. If the hits
+for `v2 vs v3 vs latest` include only `v2` and `latest`, both remain
+eligible. A specific number or explicit comparison takes precedence
+over a word such as "current" elsewhere in the query.
+
+When a requested edition appears under both `/2/` and `/v2/` on the
+same page, one path represents that release. The first eligible hit in
+the workflow's ranking wins. The other path counts as an omission.
+Without an edition request, those paths remain distinct.
+
+By default, Retriever prefers a `stable`, `latest` or `current`
+directory, or a major series such as `/3/` over `/3.3/`. It only
+compares matching pages on documentation hosts such as
+`docs.example.org` or under paths such as `/docs/`. The locale,
+remaining path, meaningful query and hash route must match. It leaves
+unrelated pages and ambiguous numbered releases in provider order.
+Check the returned URL and text for applicability. Directory names
+cannot prove freshness.
+
+On versioned HTML pages at `docs.python.org`, `highlight` marks
+[search terms in the browser](https://raw.githubusercontent.com/sphinx-doc/sphinx/v9.1.1/sphinx/themes/basic/static/sphinx_highlight.js#L67-L86).
+When choosing editions, Retriever ignores a lone `?highlight=term` or
+an empty `?highlight=` after URL normalization. The first eligible URL
+for each selected path stays intact for reading and citation. Other
+meaningful parameters, repeated `highlight` values and hash routes
+keep pages distinct.
+
+An excluded edition counts in `sources_omitted`. Its slot can go to
+another page within `search_limit`. With only those two editions the
+tool can return one source even when `max_sources` is two. If the
+selected read fails, the workflow reports the failure. It does not
+automatically switch to a different release.
+
+### Usage receipts
+
+Set `usage_receipt: true` to inspect a single `search_and_read` call.
+The complete result includes `metadata.usage_receipt`. If only a
+selection or handle fits, use `result_read` to page the saved JSON.
+For a tool error after input validation, look under
+`_meta.retriever.usage_receipt`. Without the option, requests and
+response shapes are unchanged.
+
+The receipt separates started operations, refusals, HTTP attempts
+including retries, and cache hits. The `accounts` entries group
+operations that share a provider account. Keep different providers'
+credits separate. A reported zero counts as a known amount. A cache
+hit does not repeat the original charge.
+
+For example, if a failed attempt reports one credit and its retry
+reports two, the account shows two HTTP attempts and three reported
+credits. If the retry omits usage, the receipt keeps the first credit
+and sets `unknown: true`. A timeout or validation failure can also
+leave a reported charge. See
+[spending caps](configuration.md#spending-caps) for when the ledger
+records it.
+
+An `estimated_bound` covers only dispatched operations with explicit
+estimates. In this workflow that means the alternate read. A search on
+the same account may have no estimate. Never add the bound to
+`reported`. If `unknown` is true, any reported amount may cover only
+part of the work. This option neither authorizes extra requests nor
+enforces a spending limit.
+
 ### Evidence and partial results
 
 `presentation` is `complete`, `selected`, or `retained`, independently
@@ -151,6 +244,14 @@ identity. Per-source errors use safe classifications, including
 `request_budget`. Unsafe input URLs are not fetched and their
 URL/title/snippet are omitted from that source's public record rather
 than reflecting credential-bearing or internal targets.
+
+Every returned excerpt must match the selected hit by canonical URL.
+Multiple excerpts for that page can be combined. If any excerpt points
+elsewhere, the workflow excludes the entire read from inline and saved
+evidence. It also checks Firecrawl's `sourceURL` when present. A
+primary mismatch sets the source error to `upstream_failure`. If the
+optional Exa recovery returns the wrong page, the source keeps its
+original error and `metadata.recovery.error` records the mismatch.
 
 Successful canonical entries include text, the normalized extraction,
 and safe reported request metadata. Provider-reported partial evidence
@@ -209,7 +310,7 @@ Use the existing pinned dependencies and an isolated result directory:
 ./node_modules/.bin/vp pack
 node scripts/smoke-mcp.mjs
 node scripts/smoke-search-workflow.mjs
-node src/server/fixtures/evolution-discovery/capture.mjs --workflow
+node src/server/fixtures/evolution-discovery/capture.mjs
 node src/server/fixtures/evolution-p1b/smoke.mjs
 git diff --check
 ```
@@ -222,16 +323,19 @@ lossless pagination. Direct stdio negotiates the installed library's
 `2026-07-28` and legacy `2025-11-25` HTTP support. These are different
 transport layers.
 
-Historical P0 schema/response fixtures remain unchanged. Compatibility
-tests remove only reviewed output-schema/structured-content additions
-and the new workflow before comparing against those fixtures. No
-production artifact, service, credential, existing unfinished
-worktree, or remote ref is modified.
+The discovery check compares the built server's tool list and
+capabilities with reviewed fixtures. The historical `--workflow` and
+`--focused` flags now run the same full check.
 
 ## Verified source checkpoint
 
-Prepared on branch `feature/structured-search-workflow-20260912`,
-based on `c4c8e4f`, in an isolated worktree. The existing pinned
+These results describe the September 2026 workflow checkpoint. The
+implementation landed in `068943a`. See the
+[December handoff](agent-handoff.md#local-integration-2026-12-29) for
+the later integration and worktree cleanup.
+
+The original branch `feature/structured-search-workflow-20260912` was
+based on `c4c8e4f` in an isolated worktree. The existing pinned
 dependencies were installed with a private pnpm store and copy
 imports, without changing manifests, lockfiles, or dependency patches.
 
@@ -252,7 +356,7 @@ imports, without changing manifests, lockfiles, or dependency patches.
   default and explicit legacy modes now retain safe text, classify
   storage failure correctly, and leave provider health unchanged.
 
-All provider responses in verification were offline fixtures. Source
-changes are uncommitted; no merge, publication, production build,
-deployment, or service restart is part of this checkpoint. Live
-relevance, latency and provider billing remain unverified.
+All provider responses in verification were offline fixtures. At that
+checkpoint the changes were uncommitted. The checks involved no merge,
+publication, production build, deployment or service restart. They did
+not measure live relevance, latency or provider billing.

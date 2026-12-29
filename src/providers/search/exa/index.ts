@@ -229,10 +229,11 @@ export class ExaSearchProvider implements SearchProvider {
 						(key) => response_level[key] !== undefined,
 					).map((key) => [key, response_level[key]]),
 				);
-				const results: SearchResult[] = (data.results ?? []).map(
-					(result, index) => ({
-						title: result.title || result.url || 'Untitled result',
-						url: result.url || '',
+				const results: SearchResult[] = (data.results ?? [])
+					.filter((result) => result.url?.trim())
+					.map((result, index) => ({
+						title: result.title || result.url!,
+						url: result.url!,
 						// No placeholder text: fusion fills an empty snippet
 						// from another provider.
 						snippet:
@@ -246,10 +247,12 @@ export class ExaSearchProvider implements SearchProvider {
 							author: result.author,
 							publishedDate: result.publishedDate,
 							highlights: result.highlights,
+							// Billed on its own, so kept when the text wins.
+							...(result.text &&
+								result.summary && { summary: result.summary }),
 							...(index === 0 && request_level),
 						},
-					}),
-				);
+					}));
 				set_response_metadata(results, controls, this.name);
 				return results;
 			},

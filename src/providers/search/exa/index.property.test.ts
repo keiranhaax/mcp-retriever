@@ -55,7 +55,7 @@ describe('Exa search response tolerance (8e625ab, #265)', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('maps every row, whichever descriptive fields are null or missing, and ignores any JSON in the response-level fields', async () => {
+	it('maps every row with an address, whichever descriptive fields are null or missing, and ignores any JSON in the response-level fields', async () => {
 		await fc.assert(
 			fc.asyncProperty(
 				fc.array(row, { maxLength: 6 }),
@@ -79,11 +79,12 @@ describe('Exa search response tolerance (8e625ab, #265)', () => {
 					const found = await new ExaSearchProvider().search({
 						query: 'evidence',
 					});
-					expect(found).toHaveLength(rows.length);
-					rows.forEach((source, index) => {
-						expect(found[index].url).toBe(source.url || '');
+					const usable = rows.filter((source) => source.url);
+					expect(found).toHaveLength(usable.length);
+					usable.forEach((source, index) => {
+						expect(found[index].url).toBe(source.url);
 						expect(found[index].title).toBe(
-							source.title || source.url || 'Untitled result',
+							source.title || source.url,
 						);
 						expect(typeof found[index].snippet).toBe('string');
 						expect(found[index].source_provider).toBe('exa');

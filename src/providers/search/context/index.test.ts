@@ -7,6 +7,7 @@ import {
 	vi,
 } from 'vitest';
 import { reset_http_cache } from '../../../common/http_cache.js';
+import { provider_partial } from '../../../common/response_metadata.js';
 import { config } from '../../../config/env.js';
 import { ContextSearchProvider } from './index.js';
 
@@ -253,6 +254,24 @@ describe('ContextSearchProvider', () => {
 		});
 
 		expect(result.metadata?.partial).toBe(true);
+	});
+
+	it.each([
+		['with a usable hit', { results: [hit()], partial: true }, true],
+		['with no hits', { results: [], partial: true }, true],
+		[
+			'whose only hit has no address',
+			{ results: [hit({ url: ' ' })], partial: true },
+			true,
+		],
+		['that is complete', { results: [hit()], partial: false }, false],
+		['that says nothing', { results: [hit()] }, false],
+	])('marks the list of a response %s', async (_, body, partial) => {
+		respond(body);
+		const results = await new ContextSearchProvider().search({
+			query: 'partial',
+		});
+		expect(provider_partial(results)).toBe(partial);
 	});
 
 	it.each(['', '   ', 'q'.repeat(501)])(

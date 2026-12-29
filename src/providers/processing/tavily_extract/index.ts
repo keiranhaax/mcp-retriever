@@ -117,7 +117,7 @@ export class TavilyExtractProvider implements ProcessingProvider {
 				schema: tavily_extract_response_schema,
 				operation: 'extract content',
 				// A batch with failed URLs is returned but not replayed.
-				cache_if: (_result, data) => data.failed_results.length === 0,
+				cache_if: (result) => !result.metadata.failed_urls,
 			},
 			(data) => {
 				// Pages Tavily reports gone (404/410 or equivalent text) are
@@ -126,25 +126,39 @@ export class TavilyExtractProvider implements ProcessingProvider {
 				const gone_urls = data.failed_results
 					.filter((failed) => is_gone_message(failed.error))
 					.map((failed) => failed.url);
-				// Check if there are any results
-				if (data.results.length === 0) {
+				const failed_urls = data.failed_results.map((row) => row.url);
+				const raw_contents = data.results.flatMap(
+					({ url, raw_content }) => {
+						if (raw_content.trim())
+							return [{ url, content: raw_content }];
+						failed_urls.push(url);
+						return [];
+					},
+				);
+				if (!raw_contents.length) {
 					// A deterministic empty extraction must not be retried:
 					// the second paid call returns the same nothing.
-					throw terminal_error(
+					const empty = terminal_error(
 						'No content extracted from URL',
 						this.name,
 						{
 							cause: 'no_content',
+							// Only Tavily's generic extraction miss is eligible.
+							// Keep unknown reasons and target failures terminal.
+							...(data.failed_results.some(
+								(row) =>
+									!/^failed to retrieve content[.]?$/i.test(
+										row.error.trim(),
+									),
+							)
+								? { failed_target: true }
+								: {}),
 							...(gone_urls.length ? { gone_urls } : {}),
 						},
 					);
+					set_response_metadata(empty, data);
+					throw empty;
 				}
-
-				// Map results to raw_contents array
-				const raw_contents = data.results.map((result) => ({
-					url: result.url,
-					content: result.raw_content,
-				}));
 
 				// Combine all results into a single content string
 				const combined_content = raw_contents
@@ -154,21 +168,15 @@ export class TavilyExtractProvider implements ProcessingProvider {
 				// Calculate total word count
 				const word_count = count_words(combined_content);
 
-				// Include any failed URLs in metadata
-				const failed_urls =
-					data.failed_results.length > 0
-						? data.failed_results.map((f) => f.url)
-						: undefined;
-
 				const result: ProcessingResult = {
 					content: combined_content,
 					raw_contents,
 					metadata: {
 						word_count,
-						failed_urls,
+						failed_urls: failed_urls.length ? failed_urls : undefined,
 						...(gone_urls.length ? { gone_urls } : {}),
 						urls_processed: urls.length,
-						successful_extractions: data.results.length,
+						successful_extractions: raw_contents.length,
 						extract_depth,
 					},
 					source_provider: this.name,

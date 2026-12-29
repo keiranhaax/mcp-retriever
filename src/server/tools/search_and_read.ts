@@ -1,3 +1,17 @@
+import { omitted_doc_versions } from './documentation_versions.js';
+import { observed_tool } from './observed_tool.js';
+import {
+	enable_usage_receipt,
+	note_quality,
+	usage_receipt,
+} from '../../common/invocation_metrics.js';
+import {
+	assert_read_target,
+	eligible_failure,
+	fallback_fields,
+	recover_read,
+	supports_fallback,
+} from './read_fallback.js';
 import { McpServer } from 'tmcp';
 import * as v from 'valibot';
 import {
@@ -7,11 +21,14 @@ import {
 } from '../../common/errors.js';
 import {
 	create_output_schema,
+	compact_success_bytes,
 	tool_success,
 	tool_error,
 	tool_success_bytes,
+	retained_success_bytes,
 } from '../../common/tool_output.js';
 import {
+	has_failed_target,
 	present_search_read,
 	search_read_data_schema,
 	type SearchReadResult,
@@ -20,15 +37,24 @@ import {
 	combine_request_signal,
 	run_with_request_context,
 } from '../../common/request_context.js';
+import { failed_target_status } from '../../common/firecrawl_utils.js';
+import {
+	domain_plan,
+	filter_by_domains,
+} from '../../common/search_operators.js';
 import { canonical_key } from '../../common/canonical_url.js';
 import {
 	copy_response_metadata,
 	get_response_metadata,
+	provider_partial,
 } from '../../common/response_metadata.js';
 import { ErrorType, ProviderError } from '../../common/types.js';
 import { is_valid_url } from '../../common/validation.js';
 import { run_provider_call } from './provider_call.js';
-import { defaulted_integer } from './tool_inputs.js';
+import {
+	defaulted_integer,
+	optional_boolean,
+} from './tool_inputs.js';
 import {
 	get_available_providers as search_providers,
 	get_search_provider,
@@ -58,12 +84,14 @@ export const register_search_and_read = (
 		(name) => name in default_modes,
 	);
 	if (!searches.length || !extracts.length) return;
-	server.tool(
+	observed_tool(
+		server,
 		{
 			name: 'search_and_read',
+			title: 'search_and_read',
 			outputSchema: workflow_output_schema,
 			description:
-				'Search and read: retrieve top-ranked public pages with explicit providers, bounded requests and per-source evidence. No synthesis, crawling or fallback. Use separate search/extract when selecting sources needs judgment.',
+				'Search and read top pages with bounded requests and per-source evidence. For manual selection use separate search and read calls.',
 			annotations: {
 				readOnlyHint: true,
 				destructiveHint: false,
@@ -74,6 +102,13 @@ export const register_search_and_read = (
 				query: v.pipe(v.string(), v.minLength(1), v.maxLength(5000)),
 				search_provider: v.picklist(searches),
 				extract_provider: v.picklist(extracts),
+				...fallback_fields(extracts),
+				retain: optional_boolean(
+					'Save even an inline answer for result_read.',
+				),
+				usage_receipt: optional_boolean(
+					'Include attempts, cache hits and usage by account.',
+				),
 				max_sources: defaulted_integer(
 					1,
 					5,
@@ -110,12 +145,16 @@ export const register_search_and_read = (
 			query,
 			search_provider,
 			extract_provider,
+			fallback_provider,
+			retain,
+			usage_receipt: receipt,
 			max_sources = 3,
 			search_limit = 5,
 			max_requests = 8,
 			timeout_ms = 30000,
 			output_budget_bytes = 12000,
 		}) => {
+			if (receipt) enable_usage_receipt();
 			const started = performance.now();
 			const budget = { limit: max_requests, used: 0 };
 			const deadline = new AbortController();
@@ -129,6 +168,11 @@ export const register_search_and_read = (
 			timer.unref();
 			const signal = combine_request_signal(deadline.signal);
 			try {
+				if (fallback_provider && !supports_fallback(extract_provider))
+					throw input_error(
+						'Exa recovery requires a Tavily or Firecrawl reader',
+						'search_and_read',
+					);
 				if (!query.trim() || search_limit < max_sources)
 					throw input_error(
 						'Invalid search/read limits',
@@ -152,7 +196,8 @@ export const register_search_and_read = (
 				const result = await run_with_request_context(
 					signal,
 					async () => {
-						const { result: hits } = await run_provider_call(
+						const plan = domain_plan(query);
+						const { result: found } = await run_provider_call(
 							{
 								category: 'search',
 								provider: search_provider,
@@ -161,25 +206,44 @@ export const register_search_and_read = (
 							},
 							() =>
 								search.search({
-									query,
+									query: plan.query,
+									include_domains: plan.include_domains.length
+										? plan.include_domains
+										: undefined,
+									exclude_domains: plan.exclude_domains.length
+										? plan.exclude_domains
+										: undefined,
 									limit: search_limit,
 								}),
 						);
+						const hits = filter_by_domains(
+							found,
+							plan.include,
+							plan.exclude,
+						).slice(0, search_limit);
 						const seen = new Set<string>();
-						let duplicates_removed = 0;
+						const candidates = hits.flatMap((hit) => {
+							const canonical = canonical_key(hit.url);
+							const key =
+								hit.url.length <= 4096 && is_valid_url(hit.url)
+									? canonical
+									: undefined;
+							// Raw invalid text can equal a valid scheme-less key.
+							const identity = key ?? '//' + (canonical ?? hit.url);
+							if (seen.has(identity)) return [];
+							seen.add(identity);
+							return [{ hit, key }];
+						});
+						const omitted = omitted_doc_versions(
+							candidates,
+							plan.query,
+						);
 						const sources: SearchReadResult['sources'] = [];
 						// Indexes of sources still to read, in ranked order.
 						const pending: number[] = [];
-						// Spellings of one page share a key; the first hit's URL
-						// is the one read. Only readable hits take a slot.
-						for (const hit of hits.slice(0, search_limit)) {
-							const key = canonical_key(hit.url) ?? hit.url;
-							if (seen.has(key)) {
-								duplicates_removed++;
-								continue;
-							}
-							seen.add(key);
-							if (pending.length >= max_sources) continue;
+						for (const { hit, key } of candidates) {
+							if (pending.length >= max_sources) break;
+							if (key && omitted.has(key)) continue;
 							const source: SearchReadResult['sources'][number] = {
 								id: `/sources/${sources.length}`,
 								url: hit.url,
@@ -190,7 +254,7 @@ export const register_search_and_read = (
 								extract_provider,
 							};
 							sources.push(source);
-							if (!is_valid_url(hit.url) || hit.url.length > 4096) {
+							if (!key) {
 								delete source.url;
 								delete source.title;
 								delete source.snippet;
@@ -214,11 +278,12 @@ export const register_search_and_read = (
 							signal?.reason?.name === 'TimeoutError'
 								? 'timeout'
 								: 'cancelled';
+						const eligible = new Map<string, ProviderError>();
 						const read = async (
 							source: SearchReadResult['sources'][number],
 						) => {
 							try {
-								await run_provider_call(
+								const { result } = await run_provider_call(
 									{
 										category: 'processing',
 										provider: extract_provider,
@@ -236,6 +301,11 @@ export const register_search_and_read = (
 															.slice(0, HIGHLIGHT_QUERY_CHARS),
 													}
 												: undefined,
+										);
+										assert_read_target(
+											source.url!,
+											extract_provider,
+											extracted,
 										);
 										source.content = extracted.content;
 										// Provider metadata only: the page text is
@@ -268,9 +338,26 @@ export const register_search_and_read = (
 										return extracted;
 									},
 								);
+								const status = failed_target_status(
+									result.metadata.documents?.[0],
+								);
+								if (status !== undefined) {
+									source.status = 'error';
+									source.error = {
+										kind: 'no_content',
+										provider: extract_provider,
+										http_status: status,
+										retryable: false,
+									};
+								}
 							} catch (error) {
 								source.status = 'error';
 								source.error = public_error_metadata(error);
+								if (
+									fallback_provider &&
+									eligible_failure(extract_provider, error)
+								)
+									eligible.set(source.id, error);
 							}
 						};
 						// Bounded parallel reads. Each in-flight read reserves one
@@ -314,6 +401,54 @@ export const register_search_and_read = (
 								worker,
 							),
 						);
+						let recovery;
+						if (
+							eligible.size &&
+							!signal?.aborted &&
+							budget.used < budget.limit &&
+							!sources.some((source) => source.status === 'ok')
+						) {
+							const source = sources.find((source) =>
+								eligible.has(source.id),
+							)!;
+							const primary = eligible.get(source.id)!;
+							try {
+								const recovered = await recover_read(
+									'search_and_read',
+									source.url!,
+									primary,
+								);
+								const { result } = recovered;
+								recovery = {
+									source_id: source.id,
+									...recovered.recovery,
+								};
+								source.status = 'ok';
+								delete source.error;
+								source.extract_provider = 'exa';
+								source.content = result.content;
+								source.extraction = {
+									source_provider: result.source_provider,
+									metadata: result.metadata,
+								};
+								source.request_metadata = {
+									...get_response_metadata(result),
+								};
+							} catch (error) {
+								recovery = {
+									source_id: source.id,
+									provider: 'exa',
+									primary_error: source.error,
+									primary_usage:
+										get_response_metadata(primary)?.usage ?? null,
+									usage:
+										error instanceof ProviderError
+											? (get_response_metadata(error)?.usage ?? null)
+											: null,
+									error: public_error_metadata(error),
+								};
+							}
+						}
 						return {
 							presentation: 'complete' as const,
 							sources,
@@ -321,34 +456,61 @@ export const register_search_and_read = (
 								search_provider,
 								extract_provider,
 								http_requests: budget.used,
+								...(receipt
+									? { usage_receipt: usage_receipt() }
+									: {}),
+								...(recovery ? { recovery } : {}),
 								max_requests,
 								max_sources,
 								search_limit,
-								duplicates_removed,
-								considered_hits: Math.min(hits.length, search_limit),
-								sources_omitted: seen.size - sources.length,
+								duplicates_removed: hits.length - candidates.length,
+								considered_hits: hits.length,
+								sources_omitted: candidates.length - sources.length,
 								complete:
+									!provider_partial(found) &&
 									sources.length > 0 &&
 									sources.every((source) => source.status === 'ok'),
 								elapsed_ms: Math.round(performance.now() - started),
-								search_request_metadata: get_response_metadata(hits)
-									? { ...get_response_metadata(hits) }
+								search_request_metadata: get_response_metadata(found)
+									? { ...get_response_metadata(found) }
 									: null,
 							},
 						};
 					},
 					{ http_budget: budget },
 				);
+				if (
+					!result.sources.some(
+						(source) =>
+							!has_failed_target(source) && source.content?.trim(),
+					)
+				)
+					note_quality('empty');
+				else if (!result.metadata.complete) note_quality('partial');
 				return tool_success(
 					present_search_read(
 						result,
 						query,
 						output_budget_bytes,
-						tool_success_bytes,
+						receipt
+							? compact_success_bytes
+							: retain
+								? retained_success_bytes
+								: tool_success_bytes,
+						retain,
 					),
+					receipt || retain,
 				);
 			} catch (error) {
-				return tool_error(error);
+				const failure = tool_error(error);
+				return receipt
+					? {
+							...failure,
+							_meta: {
+								retriever: { usage_receipt: usage_receipt() },
+							},
+						}
+					: failure;
 			} finally {
 				clearTimeout(timer);
 			}

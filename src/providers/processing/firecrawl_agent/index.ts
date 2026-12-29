@@ -45,7 +45,27 @@ const firecrawl_agent_status_schema = v.object({
 	creditsUsed: v.optional(v.unknown()),
 	expiresAt: v.optional(v.unknown()),
 	error: v.optional(v.string()),
+	stopReason: v.optional(v.unknown()),
+	partial: v.optional(v.unknown()),
+	partialSchemaValid: v.optional(v.unknown()),
 });
+type AgentStatus = v.InferOutput<
+	typeof firecrawl_agent_status_schema
+>;
+
+const CREDIT_STOP = 'credit_limit_reached';
+
+/**
+ * A run stopped by its credit limit fails and delivers what it had
+ * gathered as `partial`; read it as the job's incomplete data.
+ */
+const with_partial_data = (status: AgentStatus): AgentStatus =>
+	status.stopReason === CREDIT_STOP &&
+	(status.data === undefined || status.data === null) &&
+	status.partial !== undefined &&
+	status.partial !== null
+		? { ...status, data: status.partial }
+		: status;
 
 const DEFAULT_MAX_CREDITS = 100;
 // A status or cancel read is one short request with a timer of its
@@ -158,8 +178,9 @@ export class FirecrawlAgentProvider {
 
 	private job_result(
 		job_id: string,
-		status: v.InferOutput<typeof firecrawl_agent_status_schema>,
+		raw_status: AgentStatus,
 	): ProcessingResult {
+		const status = with_partial_data(raw_status);
 		const job = agent_job(
 			job_id,
 			status.status,
@@ -196,6 +217,12 @@ export class FirecrawlAgentProvider {
 				Number.isFinite(Date.parse(status.expiresAt))
 					? status.expiresAt
 					: undefined,
+			...(status.stopReason === CREDIT_STOP
+				? { stop_reason: CREDIT_STOP }
+				: {}),
+			...(typeof status.partialSchemaValid === 'boolean'
+				? { partial_schema_valid: status.partialSchemaValid }
+				: {}),
 			title: `Firecrawl agent job ${job_id}`,
 		};
 		const content =
@@ -288,7 +315,32 @@ export class FirecrawlAgentProvider {
 					this.name,
 					'Agent cancellation failed',
 				);
-				return this.job_result(job_id, { status: 'cancelled' });
+				// Accepting the request does not end the job: only a status
+				// read tells how it ended and what it cost.
+				const content = JSON.stringify(
+					{
+						job_id,
+						status: 'unknown',
+						message:
+							'Cancellation requested, not yet confirmed. Call firecrawl_agent with action="status" and this job_id for the final state and credits; a cancelled job can end as failed.',
+					},
+					null,
+					2,
+				);
+				const result: ProcessingResult = {
+					content,
+					metadata: {
+						job_id,
+						status: 'unknown',
+						word_count: count_words(content),
+					},
+					source_provider: this.name,
+				};
+				set_response_job(result, {
+					...agent_job(job_id, undefined),
+					cancellation: 'unconfirmed',
+				});
+				return result;
 			}
 			return this.job_result(
 				job_id,
@@ -359,9 +411,7 @@ export class FirecrawlAgentProvider {
 				config.processing.firecrawl_agent.timeout,
 			);
 			let accepted_job_id: string | undefined;
-			let last_observed:
-				| v.InferOutput<typeof firecrawl_agent_status_schema>
-				| undefined;
+			let last_observed: AgentStatus | undefined;
 			let last_evidence: unknown;
 			try {
 				const request_body: Record<string, any> = {
@@ -403,9 +453,7 @@ export class FirecrawlAgentProvider {
 						return_on_exhaustion: true,
 						return_terminal_status: true,
 						on_status: (raw) => {
-							const next = raw as v.InferOutput<
-								typeof firecrawl_agent_status_schema
-							>;
+							const next = with_partial_data(raw as AgentStatus);
 							const known =
 								agent_job(job_id, next.status).state !== 'unknown';
 							if (

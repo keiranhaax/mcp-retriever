@@ -397,6 +397,36 @@ describe('remote result store', () => {
 		);
 	});
 
+	it('keeps newer results when another process removes the oldest during eviction', () => {
+		process.env.RETRIEVER_RESULT_STORE_MAX_BYTES = '100';
+		const oldest = store_result('a'.repeat(60));
+		const path = join(result_dir, oldest.result_id + '.txt');
+		const earlier = new Date(Date.now() - 2000);
+		utimesSync(path, earlier, earlier);
+		const newer = store_result('b'.repeat(40));
+		const unlink = fs.unlinkSync;
+		const spy = vi
+			.spyOn(fs, 'unlinkSync')
+			.mockImplementationOnce((file) => {
+				expect(file).toBe(path);
+				// A concurrent expiry sweep wins the race after the quota scan.
+				unlink(path);
+				unlink(file);
+			});
+		try {
+			const incoming = store_result('c'.repeat(50));
+			expect(existsSync(path)).toBe(false);
+			expect(read_result_chunk(newer.result_id).content).toBe(
+				'b'.repeat(40),
+			);
+			expect(read_result_chunk(incoming.result_id).content).toBe(
+				'c'.repeat(50),
+			);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
 	it('evicts the oldest result before exceeding the total store quota', () => {
 		process.env.RETRIEVER_RESULT_MAX_BYTES = '20';
 		process.env.RETRIEVER_RESULT_STORE_MAX_BYTES = '20';
@@ -501,4 +531,77 @@ describe('result store failure classification', () => {
 			kind: 'bad_input',
 		});
 	});
+});
+it('keeps the previous result and removes a partial disk-full write', () => {
+	process.env.RETRIEVER_RESULT_STORE_MAX_BYTES = '10';
+	const old = store_result('oldold');
+	const write = vi
+		.spyOn(fs, 'writeFileSync')
+		.mockImplementationOnce((file) => {
+			if (typeof file === 'number') fs.writeSync(file, 'xx');
+			else fs.writeFileSync(file, 'xx');
+			throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+		});
+	try {
+		expect(() => store_result('newnew')).toThrow('disk full');
+	} finally {
+		write.mockRestore();
+	}
+	expect(fs.readdirSync(result_dir)).toEqual([
+		old.result_id + '.txt',
+	]);
+	expect(read_result_chunk(old.result_id).content).toBe('oldold');
+});
+it('does not prune or publish through an occupied staging slot', () => {
+	process.env.RETRIEVER_RESULT_STORE_MAX_BYTES = '10';
+	const old = store_result('oldold');
+	const folder = join(result_dir, '.publishing');
+	const marker = join(folder, process.ppid + '-' + randomUUID());
+	fs.mkdirSync(folder);
+	fs.writeFileSync(marker, 'busy');
+	expect(() => store_result('newnew')).toThrow(
+		'Result store is busy',
+	);
+	expect(read_result_chunk(old.result_id).content).toBe('oldold');
+	expect(fs.readFileSync(marker, 'utf8')).toBe('busy');
+	const stale = new Date(Date.now() - 600000);
+	utimesSync(marker, stale, stale);
+	const published = store_result('newnew');
+	expect(fs.readdirSync(result_dir)).toEqual([
+		published.result_id + '.txt',
+	]);
+});
+it('reclaims a crashed local writer immediately', () => {
+	const name = '2147483647-' + randomUUID();
+	for (const folder of ['.publishing', '.pending-' + name]) {
+		fs.mkdirSync(join(result_dir, folder));
+		fs.writeFileSync(join(result_dir, folder, name), 'abandoned');
+	}
+	const current = store_result('new');
+	expect(fs.readdirSync(result_dir)).toEqual([
+		current.result_id + '.txt',
+	]);
+});
+it('preserves a live staging folder before its writer has opened the file', () => {
+	const pending = join(
+		result_dir,
+		'.pending-' + process.ppid + '-' + randomUUID(),
+	);
+	fs.mkdirSync(pending);
+	store_result('another');
+	expect(existsSync(pending)).toBe(true);
+});
+it('recovers a slot left by a previous process with this PID', () => {
+	const slot = join(result_dir, '.publishing');
+	fs.mkdirSync(slot);
+	const marker = join(slot, process.pid + '-' + randomUUID());
+	fs.writeFileSync(marker, 'interrupted');
+	const before_start = new Date(
+		Date.now() - process.uptime() * 1000 - 1000,
+	);
+	utimesSync(marker, before_start, before_start);
+	const current = store_result('published');
+	expect(fs.readdirSync(result_dir)).toEqual([
+		current.result_id + '.txt',
+	]);
 });

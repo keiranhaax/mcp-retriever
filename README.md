@@ -85,13 +85,46 @@ excluded path never excludes its whole host. For Exa, Context.dev and
 You.com, top-level `site:` and `-site:` operators move into those
 lists; Brave, Tavily and SearXNG read them from the query.
 
+## Check a citation
+
+Check `tools/list` for the options your server exposes. For a web
+page, set `retain: true` on `web_read` or `search_and_read`. Use the
+returned `result_id` with `result_read` to list sources, find a phrase
+and verify the quote at the returned offsets. These
+[evidence checks](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/tools.md#saving-and-checking-evidence)
+run locally. A match confirms the wording in the saved text. The live
+page may have changed.
+
+For code,
+[read a file at a fixed revision](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/tools.md#pinned-github-files)
+with `github_search` and `search_type: "file"`. Set `query` to
+`owner/repo`, `path` to the file and `ref` to an exact tag or full
+commit SHA. Cite the returned `url` for a link to those lines at that
+commit.
+
+## Track usage
+
+Set `usage_receipt: true` on `search_and_read` to see HTTP attempts,
+cache hits and reported charges by account. Ordinary spending caps
+track provider-reported usage. For task limits across queries, the
+experimental
+[bounded research workflow](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/bounded-research.md)
+reserves estimated costs before each provider request, including
+retries. Set `RETRIEVER_TOOL_GROUPS=daily_bounded` to add `research`
+to the daily tools, or use `bounded` for just `research` and
+`result_read`. Both presets require a configured searcher and reader
+to expose `research`.
+
 ## Guidance for agents
 
 The server ships its own usage guide: which tool and provider to pick,
 how to page large results, and how to avoid repeating paid jobs. Any
 client can read it as the resource
-`skill://retriever-research/SKILL.md`. Its source is
-[`skills/retriever-research/SKILL.md`](https://github.com/keiranhaax/mcp-retriever/blob/main/skills/retriever-research/SKILL.md).
+`skill://retriever-research/SKILL.md`. The
+[full guide](https://github.com/keiranhaax/mcp-retriever/blob/main/skills/retriever-research/SKILL.md)
+covers the general catalog. The `daily`, `bounded` and `daily_bounded`
+presets serve shorter guides for their tools.
+
 The server also sends short instructions that point at the guide: in
 its `initialize` result, over stdio and through the HTTP guard, and in
 its `server/discover` answer through the guard.
@@ -100,6 +133,9 @@ its `server/discover` answer through the guard.
 
 - [Configuration](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/configuration.md):
   keys, manual client setup, providers, and spending controls.
+- See the
+  [tool reference](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/tools.md)
+  for inputs, limits and examples.
 - [Search and read](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/structured-search-workflow.md):
   retrieving pages and handling large results.
 - [Tool groups](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/focused-tools-and-groups.md):
@@ -110,8 +146,7 @@ its `server/discover` answer through the guard.
   build from source and run checks.
 
 Each server instance shares one trust boundary. Do not use its result
-store for mutually untrusted clients. Spending caps depend on
-provider-reported usage, not estimated costs.
+store for mutually untrusted clients.
 
 ## License and origins
 

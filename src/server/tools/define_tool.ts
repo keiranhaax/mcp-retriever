@@ -1,3 +1,6 @@
+import { observed_tool } from './observed_tool.js';
+import { note_quality } from '../../common/invocation_metrics.js';
+import { get_request_signal } from '../../common/request_context.js';
 import { McpServer } from 'tmcp';
 import type { GenericSchema } from 'valibot';
 import * as v from 'valibot';
@@ -10,11 +13,13 @@ import {
 	present_result,
 	validate_presentation,
 } from '../../common/presentation.js';
+import { provider_partial } from '../../common/response_metadata.js';
 import { handle_large_result } from '../../common/results.js';
 import {
 	output_schema,
 	tool_success,
 	tool_success_bytes,
+	retained_success_bytes,
 	tool_error,
 } from '../../common/tool_output.js';
 import {
@@ -64,6 +69,8 @@ export interface ToolContract<TSchema extends GenericSchema> {
 }
 
 export interface PresentedOutcome {
+	provider?: string;
+	recovery?: Record<string, unknown>;
 	/** Raw provider result, presented by `present_result`. */
 	result: unknown;
 	operation: string;
@@ -72,6 +79,7 @@ export interface PresentedOutcome {
 }
 
 interface PresentationInput {
+	retain?: boolean;
 	response_mode?: 'legacy' | 'compact' | 'full';
 	output_budget_bytes?: number;
 }
@@ -102,15 +110,26 @@ const resolve_provider = <TSchema extends GenericSchema>(
  */
 export const define_presented_tool = <TSchema extends GenericSchema>(
 	server: McpServer<GenericSchema>,
-	contract: ToolContract<TSchema>,
+	contract: ToolContract<TSchema> & {
+		prepare?: (
+			input: v.InferOutput<TSchema>,
+		) => v.InferOutput<TSchema>;
+		recover?: (
+			input: v.InferOutput<TSchema>,
+			error: unknown,
+			started: number,
+		) => Promise<PresentedOutcome>;
+	},
 	run: (
 		input: v.InferOutput<TSchema>,
 		context: { started: number },
 	) => Promise<PresentedOutcome>,
 ) => {
-	server.tool(
+	observed_tool(
+		server,
 		{
 			name: contract.name,
+			title: contract.name,
 			description: contract.description,
 			outputSchema: output_schema,
 			annotations: contract.annotations,
@@ -121,12 +140,15 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 		// conditional handler type statically, so the pair is cast here and
 		// `run` carries the real input type.
 		(async (raw_input: unknown) => {
-			const input = raw_input as v.InferOutput<TSchema> &
+			let input = raw_input as v.InferOutput<TSchema> &
 				PresentationInput;
 			const provider = resolve_provider(contract, input);
 			const started = performance.now();
 			try {
+				if (contract.prepare)
+					input = contract.prepare(input) as typeof input;
 				validate_presentation({
+					retain: input.retain,
 					response_mode: input.response_mode,
 					output_budget_bytes: input.output_budget_bytes,
 				});
@@ -152,21 +174,42 @@ export const define_presented_tool = <TSchema extends GenericSchema>(
 					() => run(input, { started }),
 				);
 			} catch (error) {
-				return tool_error(error);
+				if (!contract.recover) return tool_error(error);
+				try {
+					const result = await contract.recover(
+						input,
+						error,
+						started,
+					);
+					call = {
+						result,
+						elapsed_ms: Math.round(performance.now() - started),
+					};
+				} catch (failure) {
+					// A failed alternate cannot make the primary safe to retry.
+					return tool_error(
+						get_request_signal()?.aborted ? failure : error,
+					);
+				}
 			}
 			try {
 				const outcome = call.result;
 				return tool_success(
 					present_result(outcome.result, {
-						provider,
+						provider: outcome.provider ?? provider,
+						recovery: outcome.recovery,
 						operation: outcome.operation,
 						query: outcome.query,
 						urls: outcome.urls,
+						retain: input.retain,
 						response_mode: input.response_mode,
 						output_budget_bytes: input.output_budget_bytes,
-						measure_bytes: tool_success_bytes,
+						measure_bytes: input.retain
+							? retained_success_bytes
+							: tool_success_bytes,
 						elapsed_ms: call.elapsed_ms,
 					}),
+					input.retain,
 				);
 			} catch (error) {
 				return tool_error(error);
@@ -184,9 +227,11 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 	contract: ToolContract<TSchema>,
 	run: (input: v.InferOutput<TSchema>) => Promise<unknown>,
 ) => {
-	server.tool(
+	observed_tool(
+		server,
 		{
 			name: contract.name,
+			title: contract.name,
 			description: contract.description,
 			annotations: contract.annotations,
 			schema: contract.schema as never,
@@ -199,6 +244,7 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 			const input = raw_input as v.InferOutput<TSchema>;
 			const provider = resolve_provider(contract, input);
 			let safe_result: unknown;
+			let incomplete = false;
 			try {
 				const { result } = await run_provider_call(
 					{
@@ -211,6 +257,10 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 					() => run(input),
 				);
 				try {
+					incomplete = provider_partial(result);
+					if (Array.isArray(result) && !result.length)
+						note_quality('empty');
+					else if (incomplete) note_quality('partial');
 					safe_result = handle_large_result(result, contract.name);
 				} catch (failure) {
 					// The result store is local; its failure is not the
@@ -237,6 +287,14 @@ export const define_legacy_tool = <TSchema extends GenericSchema>(
 						type: 'text' as const,
 						text: JSON.stringify(safe_result, null, 2),
 					},
+					...(incomplete
+						? [
+								{
+									type: 'text' as const,
+									text: 'Provider returned incomplete search results. Some matches may be missing.',
+								},
+							]
+						: []),
 				],
 			};
 		}) as never,

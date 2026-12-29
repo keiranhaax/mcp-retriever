@@ -32,9 +32,33 @@ export const tool_groups: Record<string, readonly CapabilityGroup[]> =
 		web_map: ['automation'],
 	};
 
+// Preset-only tools are outside the ordinary group lattice, including all.
+export const bounded_tools = new Set(['result_read', 'research']);
+const daily_tools = new Set([
+	'result_read',
+	'web_search',
+	'web_search_fused',
+	'web_read',
+	'web_map',
+	'web_extract',
+	'search_and_read',
+	'context_web_extract',
+	'github_search',
+	'brave_media_search',
+	'brave_news_search',
+	'brave_llm_context',
+]);
+export type ToolSelection =
+	| ReadonlySet<CapabilityGroup>
+	| 'daily'
+	| 'daily_bounded'
+	| 'bounded';
+
 export const configured_tool_groups = (
 	raw = process.env.RETRIEVER_TOOL_GROUPS,
-): ReadonlySet<CapabilityGroup> => {
+): ToolSelection => {
+	if (raw === 'daily' || raw === 'daily_bounded' || raw === 'bounded')
+		return raw;
 	if (raw === undefined || raw === 'all')
 		return new Set(capability_groups);
 	if (raw === 'none') return new Set();
@@ -47,15 +71,19 @@ export const configured_tool_groups = (
 		)
 	)
 		throw new Error(
-			'Invalid RETRIEVER_TOOL_GROUPS: use all, none, or a comma-separated list of research, media, business, automation',
+			'Invalid RETRIEVER_TOOL_GROUPS: use all, none, daily, daily_bounded, bounded, or a comma-separated list of research, media, business, automation',
 		);
 	return new Set(groups as CapabilityGroup[]);
 };
 
 export const tool_allowed = (
 	name: string,
-	enabled: ReadonlySet<CapabilityGroup>,
+	enabled: ToolSelection,
 ): boolean => {
+	if (enabled === 'bounded') return bounded_tools.has(name);
+	if (enabled === 'daily') return daily_tools.has(name);
+	if (enabled === 'daily_bounded')
+		return daily_tools.has(name) || name === 'research';
 	const required = Object.hasOwn(tool_groups, name)
 		? tool_groups[name]
 		: undefined;

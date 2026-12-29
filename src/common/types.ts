@@ -29,6 +29,8 @@ export interface BaseSearchParams {
 export interface ProcessingResult {
 	content: string;
 	raw_contents?: Array<{
+		summary?: string;
+		highlights?: string[];
 		url: string;
 		content: string;
 	}>;

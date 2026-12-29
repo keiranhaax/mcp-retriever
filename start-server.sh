@@ -5,19 +5,15 @@ umask 077
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "${script_dir}"
 
-# Read only GitHub credentials from the shared copilot-api environment, or
-# from the file RETRIEVER_GITHUB_ENV_FILE names. Do not inherit unrelated
-# secrets into the Retriever process. The file is read once, here at start:
-# a rotated token reaches the server with the next restart. Set the override
-# in the launcher's own environment (PM2), not in .env, which is read later.
-github_env_file="${RETRIEVER_GITHUB_ENV_FILE:-/home/ubuntu/copilot-api/.env}"
-if [[ -n "${RETRIEVER_GITHUB_ENV_FILE:-}" && ! -f "${github_env_file}" ]]; then
+# An explicitly named token file is read once, before the project .env.
+github_env_file="${RETRIEVER_GITHUB_ENV_FILE:-}"
+if [[ -n "${github_env_file}" && ! -f "${github_env_file}" ]]; then
 	printf 'RETRIEVER_GITHUB_ENV_FILE is not a file: %s\n' "${github_env_file}" >&2
 	exit 1
 fi
-copilot_github_api_key=''
+file_github_api_key=''
 if [[ -f "${github_env_file}" ]]; then
-	copilot_github_api_key="$(
+	file_github_api_key="$(
 		set +u
 		set -a
 		# shellcheck source=/dev/null
@@ -67,10 +63,7 @@ if [[ ! "${node_major}" =~ ^[0-9]+$ ]] || ((node_major < 22)); then
 fi
 printf 'start-server: Node.js %s at %s\n' "${node_version}" "${node_bin}" >&2
 
-# Keep GitHub auth centralized so retriever follows the token used by
-# copilot-api after rotation (and a restart) without inheriting its full
-# environment.
-export GITHUB_API_KEY="${copilot_github_api_key:-${GH_TOKEN:-${GITHUB_TOKEN:-${GITHUB_API_KEY:-}}}}"
+export GITHUB_API_KEY="${file_github_api_key:-${GH_TOKEN:-${GITHUB_TOKEN:-${GITHUB_API_KEY:-}}}}"
 
 # A configured key pool sets BRAVE_API_KEY first; without one this
 # changes nothing.

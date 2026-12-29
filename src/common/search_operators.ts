@@ -296,7 +296,7 @@ interface Token {
 	depth: number;
 }
 
-const tokenize = (query: string): Token[] => {
+export const tokenize = (query: string): Token[] => {
 	const tokens: Token[] = [];
 	let depth = 0;
 	for (const match of query.matchAll(TOKEN)) {

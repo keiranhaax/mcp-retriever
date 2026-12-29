@@ -289,6 +289,15 @@ try {
 		['context', 'exa', 'firecrawl', 'tavily'],
 	);
 	assert.equal(workflow.inputSchema.additionalProperties, false);
+	assert.equal(
+		workflow.inputSchema.properties.usage_receipt.type,
+		'boolean',
+	);
+	const github = legacy.find((tool) => tool.name === 'github_search');
+	assert(
+		github.inputSchema.properties.search_type.enum.includes('file'),
+	);
+	assert.deepEqual(github.inputSchema.required, ['query']);
 	assert(!Object.hasOwn(workflow.inputSchema.properties, 'mode'));
 	checks.push('structured-output-and-workflow-discovery');
 	for (const modern of [false, true]) {
@@ -298,6 +307,12 @@ try {
 			modern,
 		);
 		assert.equal(unknown.data.error.code, -32602);
+		const hidden = await rpc(
+			'tools/call',
+			{ name: 'research', arguments: {} },
+			modern,
+		);
+		assert.equal(hidden.data.error.code, -32602);
 		const missing = await rpc(
 			'resources/read',
 			{ uri: 'fixture://missing' },

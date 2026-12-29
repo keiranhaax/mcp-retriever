@@ -46,6 +46,14 @@ client
   -> node dist/index.js (stdio)           # tmcp registration layer
 ```
 
+The native PM2 entry defaults to `RETRIEVER_TOOL_GROUPS=daily` for up
+to twelve tools. The launcher loads the project `.env` after the PM2
+environment, so setting `RETRIEVER_TOOL_GROUPS=daily_bounded` there
+adds `research` to the daily catalog on restart when its providers are
+configured. Other launch methods still default to all configured
+groups. See the
+[startup presets](focused-tools-and-groups.md#startup-capability-selection).
+
 PM2 manages exactly one foreground process (`start-server.sh` ->
 `node ./dist/guard.js`); the guard spawns the proxy, which spawns the
 stdio server, and signals propagate down the chain.
@@ -70,6 +78,9 @@ stdio server, and signals propagate down the chain.
 - `Origin`: validated against the same allowlist when present; absent
   Origin (non-browser clients) is allowed. No CORS headers are ever
   emitted.
+- An explicit default port in the allowlist matches a client that
+  sends it, including HTTP port 80 and HTTPS Origin port 443. For
+  clients that omit the port, list the bare host.
 - Routes: `POST /mcp`, `GET /ping` and `GET /ready` only. Everything
   else 404/405. `/ready` is the proxy's readiness check, which pings
   the stdio server. A query string on the two health routes is
@@ -169,14 +180,14 @@ spawned the proxy), so replace `dist/` as a whole: a `guard.js` copied
 alone from another build stops at start-up with
 `guard: Cannot find module ...`.
 
-The launcher takes the GitHub token (`GH_TOKEN`, else `GITHUB_TOKEN`,
-else `GITHUB_API_KEY`) from `/home/ubuntu/copilot-api/.env`, or from
-the file `RETRIEVER_GITHUB_ENV_FILE` names, and no other variable from
-that file. It reads the file once, at start; a rotated token takes
-effect at the next restart. That token wins over a `GITHUB_API_KEY` in
-`.env`. Set `RETRIEVER_GITHUB_ENV_FILE` in the PM2 environment, not in
-`.env`, which is read later. A named file that does not exist stops
-the launcher; the default file is optional.
+The launcher reads an external GitHub token file only when
+`RETRIEVER_GITHUB_ENV_FILE` is set in the launcher environment. Set it
+before rollout if the server relied on the previous implicit shared
+file. A missing named file stops startup. The launcher checks
+`GH_TOKEN`, `GITHUB_TOKEN` and `GITHUB_API_KEY` in that order. A token
+from the file takes precedence over the project `.env`. Without one,
+the launcher uses its environment after loading the project `.env`.
+Token rotation takes effect on restart.
 
 Before spawning the proxy, the guard fails with
 `guard: upstream port 127.0.0.1:8002 is already in use; ...` when

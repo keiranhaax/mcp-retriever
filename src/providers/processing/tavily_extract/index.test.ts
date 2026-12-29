@@ -465,6 +465,30 @@ describe('TavilyExtractProvider response validation', () => {
 		}
 	});
 
+	it.each([1, 0])(
+		'keeps the %i credits reported for an empty extraction',
+		async (credits) => {
+			fetch_mock.mockResolvedValue(
+				Response.json({
+					results: [],
+					failed_results: [],
+					request_id: 'extract-empty',
+					usage: { credits },
+				}),
+			);
+			const error = await new TavilyExtractProvider()
+				.process_content('https://example.com/empty')
+				.catch((failure: unknown) => failure);
+			expect(error).toMatchObject({
+				details: { cause: 'no_content' },
+			});
+			expect(get_response_metadata(error as object)).toEqual({
+				request_id: 'extract-empty',
+				usage: { credits },
+			});
+		},
+	);
+
 	it('keeps gone URLs on an empty extraction for the archive fallback', async () => {
 		fetch_mock.mockResolvedValue(
 			Response.json({
@@ -485,5 +509,54 @@ describe('TavilyExtractProvider response validation', () => {
 				gone_urls: ['https://example.com/gone'],
 			},
 		});
+	});
+
+	it('keeps paid readable siblings without replaying a blank page', async () => {
+		vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '1000000');
+		reset_http_cache();
+		try {
+			const urls = [
+				'https://example.test/a',
+				'https://example.test/b',
+			];
+			const answer = (texts: string[]) =>
+				Response.json({
+					results: texts.map((raw_content, i) => ({
+						url: urls[i],
+						raw_content,
+					})),
+					failed_results: [],
+					usage: { credits: 1 },
+				});
+			fetch_mock
+				.mockResolvedValueOnce(answer(['A', ' \t']))
+				.mockResolvedValueOnce(answer(['A', 'B']))
+				.mockResolvedValueOnce(answer([' ']));
+			const provider = new TavilyExtractProvider();
+			const partial = await provider.process_content(urls);
+			expect(partial.raw_contents).toEqual([
+				{ url: urls[0], content: 'A' },
+			]);
+			expect(partial.metadata).toMatchObject({
+				failed_urls: [urls[1]],
+				successful_extractions: 1,
+			});
+			expect(get_response_metadata(partial)?.usage).toEqual({
+				credits: 1,
+			});
+			expect(
+				(await provider.process_content(urls)).raw_contents,
+			).toHaveLength(2);
+			await provider.process_content(urls);
+			await expect(
+				provider.process_content(urls[0]),
+			).rejects.toMatchObject({
+				details: { cause: 'no_content', retryable: false },
+			});
+			expect(fetch_mock).toHaveBeenCalledTimes(3);
+		} finally {
+			reset_http_cache();
+			vi.unstubAllEnvs();
+		}
 	});
 });

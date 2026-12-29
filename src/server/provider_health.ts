@@ -1,4 +1,5 @@
 import { ErrorType, ProviderError } from '../common/types.js';
+import { get_budget_dispatch } from '../common/request_context.js';
 import {
 	public_error_message,
 	public_error_metadata,
@@ -89,11 +90,13 @@ export interface ProviderCallOutcome {
 	job_terminal?: boolean;
 }
 
-const record_usage = (
+export const record_usage = (
 	provider: string,
 	outcome: ProviderCallOutcome,
 ) => {
-	if (!outcome.cached && outcome.usage)
+	// Bounded research records each physical response at settlement,
+	// including charges before a retry or a local cutoff.
+	if (!get_budget_dispatch() && !outcome.cached && outcome.usage)
 		record_spend(provider, outcome.usage, {
 			job_id: outcome.job_id,
 			terminal: outcome.job_terminal,
@@ -205,7 +208,25 @@ export const mark_provider_error = (
 			);
 		return;
 	}
-	if (is_empty_outcome(error)) return;
+	const mode = error.details?.context_mode;
+	const context_mode = [
+		'markdown',
+		'html',
+		'images',
+		'screenshot',
+		'scrape',
+	].includes(mode)
+		? mode
+		: undefined;
+	if (context_mode && kind === 'no_content')
+		console.warn(
+			`Provider page missing: provider=${provider} tool=${tool} mode=${context_mode} reason=NOT_FOUND`,
+		);
+	if (
+		is_empty_outcome(error) ||
+		error.details?.cause === 'response_budget'
+	)
+		return;
 	// A rate limit or 5xx that survived the retries opens a cooldown;
 	// the classifier ignores policy refusals, so this cannot self-feed.
 	note_provider_failure(category, provider, error);
@@ -249,6 +270,9 @@ export const mark_provider_error = (
 			? [`http_status=${http_status}`]
 			: []),
 		...(code ? [`code=${code}`] : []),
+		...(context_mode && kind === 'endpoint_mismatch'
+			? [`mode=${context_mode} reason=ENDPOINT_NOT_FOUND`]
+			: []),
 		...(state.last_endpoint
 			? [`endpoint=${state.last_endpoint}`]
 			: []),

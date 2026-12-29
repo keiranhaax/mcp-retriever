@@ -281,7 +281,7 @@ const firecrawl_search_options_schema = v.object({
 				),
 			),
 		}),
-		'Optional scrape settings applied to Firecrawl search results. Basic depth returns snippets without scraping; advanced depth or explicit formats scrape each hit (one scrape credit per result).',
+		'Optional scrape settings applied to Firecrawl search results. Basic depth returns snippets without scraping; advanced depth or explicit formats scrape each hit (one base scrape credit per result plus billable options).',
 	),
 });
 

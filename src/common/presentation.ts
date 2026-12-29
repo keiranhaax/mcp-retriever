@@ -1,13 +1,20 @@
 import * as v from 'valibot';
 import { canonical_result, handle_large_result } from './results.js';
 import { store_result } from './result_store.js';
-import { prepare_passages } from './passages.js';
+import { failed_target_status } from './firecrawl_utils.js';
+import { fit_passages, prepare_passages } from './passages.js';
 import {
 	get_response_metadata,
+	provider_partial,
 	usage_source,
 } from './response_metadata.js';
 import { ErrorType, ProviderError } from './types.js';
-import { LegacyRetentionError, retention_error } from './errors.js';
+import {
+	input_error,
+	LegacyRetentionError,
+	retention_error,
+} from './errors.js';
+import { note_quality } from './invocation_metrics.js';
 
 export const presentation_schema = v.object({
 	response_mode: v.optional(
@@ -31,6 +38,8 @@ export const presentation_schema = v.object({
 	),
 });
 export interface PresentationOptions {
+	retain?: boolean;
+	recovery?: Record<string, unknown>;
 	response_mode?: 'legacy' | 'compact' | 'full';
 	output_budget_bytes?: number;
 	query?: string;
@@ -118,6 +127,17 @@ const sources_of = (
 				text: typeof item.content === 'string' ? item.content : '',
 			}))
 		: [];
+	// Exa also formats a page as an aggregate with a heading and URL.
+	// Keep that copy in storage without selecting the same evidence twice.
+	if (
+		value.source_provider === 'exa_contents' &&
+		object(value.metadata).extract_depth === 'basic' &&
+		sources.length === 1 &&
+		sources[0].text &&
+		typeof value.content === 'string' &&
+		value.content.includes(sources[0].text)
+	)
+		return sources;
 	if (typeof value.content === 'string')
 		sources.push({
 			id: '/content',
@@ -138,12 +158,46 @@ const sources_of = (
 	return sources;
 };
 
+const failed_target_urls = (metadata: Record<string, unknown>) => {
+	const failed = new Set<string>();
+	if (Array.isArray(metadata.documents))
+		for (const doc of metadata.documents) {
+			if (
+				failed_target_status(doc) !== undefined &&
+				typeof doc.url === 'string'
+			)
+				failed.add(doc.url);
+		}
+	return failed;
+};
+
+// Selected passages and subsequent lookups must use the same IDs and
+// never treat an error document (or an aggregate containing it) as evidence.
+export const presented_sources = (
+	result: unknown,
+	urls?: string | string[],
+	failed = failed_target_urls(object(object(result).metadata)),
+) =>
+	sources_of(result, urls).filter(
+		(source) =>
+			!failed.size ||
+			(source.id !== '/content' && !failed.has(source.url ?? '')),
+	);
+
 export const validate_presentation = (
 	options: Pick<
 		PresentationOptions,
-		'response_mode' | 'output_budget_bytes'
+		'response_mode' | 'output_budget_bytes' | 'retain'
 	>,
 ): void => {
+	if (
+		options.retain &&
+		(!options.response_mode || options.response_mode === 'legacy')
+	)
+		throw input_error(
+			'retain requires compact or full mode',
+			'web_read',
+		);
 	if (
 		options.output_budget_bytes !== undefined &&
 		(!options.response_mode || options.response_mode === 'legacy')
@@ -169,6 +223,25 @@ export const present_result = (
 ): unknown => {
 	validate_presentation(options);
 	const measure_bytes = options.measure_bytes ?? tool_result_bytes;
+	const metadata = object(object(result).metadata);
+	const failed_urls = metadata.failed_urls;
+	const failed = Array.isArray(failed_urls) && failed_urls.length > 0;
+	const failed_targets = failed_target_urls(metadata);
+	const partial =
+		failed ||
+		failed_targets.size > 0 ||
+		provider_partial(result) ||
+		metadata.partial === true ||
+		metadata.truncated === true;
+	if (
+		(Array.isArray(result) && !result.length) ||
+		(failed_targets.size > 0 &&
+			!presented_sources(result, options.urls, failed_targets).some(
+				(source) => source.text.trim(),
+			))
+	)
+		note_quality('empty');
+	else if (partial) note_quality('partial');
 	if (!options.response_mode || options.response_mode === 'legacy') {
 		// Decided on the text block the model reads; structuredContent
 		// repeats it for clients that parse it and is not counted.
@@ -185,20 +258,40 @@ export const present_result = (
 		result && typeof result === 'object'
 			? get_response_metadata(result)
 			: undefined;
-	const failed_urls = object(object(result).metadata).failed_urls;
-	const partial =
-		Array.isArray(failed_urls) && failed_urls.length > 0;
-	const own_warnings = partial
-		? [
-				'Provider reported failed sources; retained content includes successful sources only.',
-			]
-		: [];
+	const reasons: Record<string, string> = {
+		job_failed: 'Crawl ended unsuccessfully.',
+		job_cancelled: 'Crawl was cancelled.',
+		page_limit: 'Crawl reached the page limit.',
+		continuation_failed: 'Crawl could not read a continuation page.',
+		poll_exhausted: 'Crawl exceeded the polling budget.',
+		poll_failed: 'Crawl status could not be read.',
+	};
+	const reason =
+		typeof metadata.truncation_reason === 'string' &&
+		Object.hasOwn(reasons, metadata.truncation_reason)
+			? metadata.truncation_reason
+			: undefined;
+	const own_warnings: string[] = [];
+	if (reason) own_warnings.push(reasons[reason]);
+	if (failed_targets.size)
+		own_warnings.push(
+			'Some target pages returned HTTP errors. Their bodies are retained for inspection.',
+		);
+	if (failed)
+		own_warnings.push(
+			Array.isArray(metadata.error_documents)
+				? 'Crawl reported failed pages. Error documents are retained separately.'
+				: 'Provider reported failed sources; retained content includes successful sources only.',
+		);
+	if (partial && !own_warnings.length)
+		own_warnings.push('Provider returned partial results.');
 	const lifted = result_warnings(result);
 	const warnings = [...own_warnings, ...lifted];
 	const full = {
 		response_mode: options.response_mode,
 		metadata: {
 			provider: options.provider,
+			...(options.recovery ? { recovery: options.recovery } : {}),
 			operation: options.operation,
 			elapsed_ms: options.elapsed_ms,
 			...reported,
@@ -206,30 +299,47 @@ export const present_result = (
 			usage_source: usage_source(reported),
 			local_completeness: 'complete',
 			provider_partial: partial,
+			...(reason ? { truncation_reason: reason } : {}),
 			provider_page_completeness: 'unknown',
 		},
 		...(warnings.length ? { warnings } : {}),
 		result: canonical_result(result),
 	};
-	if (measure_bytes(full) <= budget) return full;
+	const fits = measure_bytes(full) <= budget;
+	if (fits && !options.retain) return full;
 	// Lifted warnings are also in the inline result's own metadata; they
 	// must not push a complete result out of the envelope.
-	if (lifted.length) {
-		const { warnings: _lifted, ...lean } = full;
-		const without_lifted = {
-			...lean,
-			...(own_warnings.length ? { warnings: own_warnings } : {}),
-		};
-		if (measure_bytes(without_lifted) <= budget)
-			return without_lifted;
-	}
+	const { warnings: _lifted, ...lean } = full;
+	const without_lifted = {
+		...lean,
+		...(own_warnings.length ? { warnings: own_warnings } : {}),
+	};
+	const inline =
+		fits ||
+		(lifted.length > 0 && measure_bytes(without_lifted) <= budget);
+	if (inline && !options.retain) return without_lifted;
 	// Always retain the entire normalized canonical result before selecting,
 	// including results below the historical 80000-byte offload threshold.
 	let stored: ReturnType<typeof store_result>;
 	try {
-		stored = store_result(JSON.stringify(full, null, 2));
+		stored = store_result(
+			JSON.stringify(full, null, 2),
+			!options.retain
+				? 'overflow'
+				: inline
+					? 'explicit_inline'
+					: 'explicit_overflow',
+		);
 	} catch (failure) {
 		throw retention_error('presentation', failure);
+	}
+	if (inline) {
+		const saved = { ...full, ...stored };
+		if (measure_bytes(saved) <= budget) return saved;
+		if (lifted.length) {
+			const smaller = { ...without_lifted, ...stored };
+			if (measure_bytes(smaller) <= budget) return smaller;
+		}
 	}
 	try {
 		return present_stored(warnings);
@@ -249,18 +359,27 @@ export const present_result = (
 			read_hint:
 				'Call result_read; concatenate pages using next_offset and next_byte_offset as byte_offset to recover the complete canonical JSON.',
 		};
+		// A long diagnostic ID stays in the canonical result. Preserve
+		// recovery provenance and the handle even at the minimum budget.
+		if (
+			options.recovery &&
+			retained.metadata.request_id &&
+			measure_bytes(retained) > budget
+		)
+			delete retained.metadata.request_id;
 		if (options.response_mode === 'full') {
 			if (measure_bytes(retained) > budget)
 				throw provenance_refusal();
 			return retained;
 		}
-		const sources = sources_of(
+		const sources = presented_sources(
 			full.result,
 			['scrape', 'summarize', 'extract', 'contents'].includes(
 				options.operation,
 			)
 				? options.urls
 				: undefined,
+			failed_targets,
 		);
 		// Budget the exact escaped MCP tool-result object, not just passage text.
 		const compact = {
@@ -304,24 +423,28 @@ export const present_result = (
 			Math.max(1, Math.floor(budget / 512)),
 		);
 		while (count > 0) {
-			let allowance = Math.min(4000, Math.floor(budget / count));
-			for (;;) {
-				compact.sources = sources
-					.slice(0, count)
-					.map(({ text: _text, ...source }, index) => {
-						const selected = select(index, allowance);
-						return {
-							...source,
-							selection_method: selected.method,
-							passages: selected.passages,
-							omitted: selected.omitted,
-						};
-					});
-				compact.omitted_sources = sources.length - count;
-				if (measure_bytes(compact) <= budget) return compact;
-				if (allowance <= 64) break;
-				allowance = Math.floor(allowance / 2);
-			}
+			const selected = fit_passages(
+				Math.floor(budget / count),
+				4000,
+				32,
+				(allowance) => ({
+					...compact,
+					omitted_sources: sources.length - count,
+					sources: sources
+						.slice(0, count)
+						.map(({ text: _text, ...source }, index) => {
+							const selected = select(index, allowance);
+							return {
+								...source,
+								selection_method: selected.method,
+								passages: selected.passages,
+								omitted: selected.omitted,
+							};
+						}),
+				}),
+				(value) => measure_bytes(value) <= budget,
+			);
+			if (selected) return selected;
 			count = Math.floor(count / 2);
 		}
 		compact.sources = [];
