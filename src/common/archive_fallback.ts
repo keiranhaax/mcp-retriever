@@ -159,7 +159,7 @@ export const parse_wayback_snapshot = (
 		!snapshot ||
 		snapshot.available !== true ||
 		!snapshot.url ||
-		!snapshot.status?.startsWith('2')
+		!/^2\d{2}$/.test(snapshot.status ?? '')
 	)
 		return undefined;
 	const match = capture_match(snapshot.url);
@@ -167,21 +167,20 @@ export const parse_wayback_snapshot = (
 	const [, year, month, day, hour, minute, second, target] = match;
 	const wanted = page_key(url);
 	if (!wanted || page_key(target) !== wanted) return undefined;
-	const captured = Date.UTC(
-		Number(year),
-		Number(month) - 1,
-		Number(day),
-		Number(hour),
-		Number(minute),
-		Number(second),
-	);
-	if (!Number.isFinite(captured)) return undefined;
+	const timestamp = `${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`;
+	const captured = Date.parse(timestamp);
+	// Date can roll an impossible day into the following month.
+	if (
+		!Number.isFinite(captured) ||
+		new Date(captured).toISOString() !== timestamp
+	)
+		return undefined;
 	const stamp = `${year}${month}${day}${hour}${minute}${second}`;
 	return {
 		url,
 		snapshot_url: `https://${WAYBACK_HOST}/web/${stamp}/${target}`,
 		extract_url: `https://${WAYBACK_HOST}/web/${stamp}id_/${target}`,
-		timestamp: new Date(captured).toISOString(),
+		timestamp,
 	};
 };
 

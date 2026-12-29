@@ -184,14 +184,15 @@ Firecrawl scrape or summarize, and Exa contents. When the provider
 reports a requested page gone (HTTP 404 or 410, or the provider's
 equivalent), the server asks the Wayback Machine availability API on
 `archive.org` for the closest snapshot and reads that snapshot with
-the same provider, so the extra read is paid, capped and counted like
-any other. `archive.org` is the only host this adds, it is fixed, and
-the server still never fetches a caller-supplied URL itself. Recovered
-pages are listed under `metadata.archived` with the snapshot
-timestamp, `metadata.archive_fallback` records what was attempted, and
-a page with no usable snapshot leaves the original outcome unchanged.
-The ledger includes usage reported by both reads even if either fails.
-Off by default.
+the same provider. Only a matching capture with a valid UTC timestamp
+and a three-digit 2xx status qualifies. The extra read is paid, capped
+and counted like any other. `archive.org` is the only host this adds,
+it is fixed, and the server still never fetches a caller-supplied URL
+itself. Recovered pages are listed under `metadata.archived` with the
+snapshot timestamp, `metadata.archive_fallback` records what was
+attempted, and a page with no usable snapshot leaves the original
+outcome unchanged. The ledger includes usage reported by both reads
+even if either fails. Off by default.
 
 ## Search operators and provider options
 

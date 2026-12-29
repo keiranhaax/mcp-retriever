@@ -751,6 +751,9 @@ describe('archive fallback helpers', () => {
 		[{ ...found, url: 'not a url' }, undefined],
 		[{ ...found, status: '404' }, undefined],
 		[{ ...found, status: '302' }, undefined],
+		[{ ...found, status: '20' }, undefined],
+		[{ ...found, status: '2000' }, undefined],
+		[{ ...found, status: '2xx' }, undefined],
 		[{ ...found, status: undefined }, undefined],
 		[
 			{
@@ -771,6 +774,40 @@ describe('archive fallback helpers', () => {
 				extract_url,
 				timestamp: '2024-01-02T03:04:05.000Z',
 			});
+	});
+
+	it.each([
+		'20241315120000',
+		'20240231120000',
+		'20240115250000',
+		'20240015120000',
+		'20240100120000',
+		'20240115126000',
+		'20240115120060',
+	])('rejects impossible snapshot timestamp %s', (impossible) => {
+		expect(
+			parse_wayback_snapshot(gone, {
+				archived_snapshots: {
+					closest: {
+						...found,
+						url: `https://web.archive.org/web/${impossible}/${gone}`,
+					},
+				},
+			}),
+		).toBeUndefined();
+	});
+
+	it('accepts a leap day snapshot timestamp', () => {
+		expect(
+			parse_wayback_snapshot(gone, {
+				archived_snapshots: {
+					closest: {
+						...found,
+						url: `https://web.archive.org/web/20240229235959/${gone}`,
+					},
+				},
+			})?.timestamp,
+		).toBe('2024-02-29T23:59:59.000Z');
 	});
 
 	it('accepts a capture of the same page under another scheme or www', () => {
