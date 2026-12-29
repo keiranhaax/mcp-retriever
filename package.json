@@ -1,6 +1,6 @@
 {
 	"name": "mcp-retriever",
-	"version": "0.0.25",
+	"version": "0.3.0",
 	"description": "MCP server for multi-provider web search and content retrieval",
 	"keywords": [
 		"ai",
@@ -87,6 +87,7 @@
 		"vitest": "^4.1.12"
 	},
 	"bundleDependencies": [
+		"@sentry/node",
 		"@tmcp/adapter-valibot",
 		"@tmcp/transport-stdio",
 		"mcp-proxy",

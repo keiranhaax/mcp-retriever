@@ -1,7 +1,7 @@
 {
 	"name": "mcp-retriever",
 	"displayName": "MCP Retriever",
-	"version": "0.0.25",
+	"version": "0.3.0",
 	"description": "Web search, page extraction, crawling, and cited answers across Tavily, Brave, Exa, You.com, Linkup, Firecrawl, Context.dev, GitHub, and SearXNG, with your own API keys.",
 	"author": {
 		"name": "keiranhaax",

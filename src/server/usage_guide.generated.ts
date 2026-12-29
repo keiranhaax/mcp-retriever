@@ -23,10 +23,14 @@ tool's input schema is the authority on its providers and options.
   cache hits and usage by account. Check \`unknown\` before comparing
   costs. If the reply is shortened, page the saved JSON for the
   receipt.
-- \`research\`: available in \`bounded\` and \`daily_bounded\`. Supply an
-  objective, focused queries, providers and explicit spending limits.
-  Read \`stop_reason\` before using a continuation. Reuse saved evidence
-  with \`result_read\`.
+- \`research\` collects evidence across queries in the \`bounded\` and
+  \`daily_bounded\` presets. Supply an objective, up to three queries,
+  both providers, \`max_cost_usd\` and \`max_tavily_credits\`. Check
+  \`stop_reason\`, \`missing_terms\` and \`truncated_sources\`. Use
+  \`result_read\` to check the saved evidence. Resume only when
+  \`can_resume=true\`. Repeat the original arguments with \`continuation\`
+  set to the returned \`result_id\`. Use each continuation once. Never
+  retry a paid start automatically.
 - \`web_search\`: find pages. Brave for search operators, Exa for
   semantic or deep search, Tavily for factual results, Context.dev for
   highlights, You.com as a fast fallback, SearXNG when configured.
@@ -101,8 +105,8 @@ full. Keep the returned \`result_id\`.
 For a saved workflow or compact/full read, use \`result_read\` locally.
 Pass the same ID each time.
 
-1. Set \`operation=sources\` and choose a \`source_id\`. A selected
-   passage's \`id\` also works.
+1. Set \`operation=sources\` and choose a \`source_id\`. For a selected
+   passage, use the containing source's \`id\` as \`source_id\`.
 2. Set \`operation=find\` with that \`source_id\` and a case-sensitive
    literal in \`find\`. \`match_count\` counts this page. Zero matches
    applies only to this source from \`start\` onward. Check other

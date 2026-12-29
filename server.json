@@ -8,13 +8,13 @@
 		"source": "github"
 	},
 	"websiteUrl": "https://keiranhaax.dev",
-	"version": "0.0.25",
+	"version": "0.3.0",
 	"packages": [
 		{
 			"registryType": "npm",
 			"registryBaseUrl": "https://registry.npmjs.org",
 			"identifier": "mcp-retriever",
-			"version": "0.0.25",
+			"version": "0.3.0",
 			"transport": {
 				"type": "stdio"
 			}
