@@ -147,25 +147,40 @@ describe('check_host', () => {
 		});
 	});
 
-	// REFUTED (low impact, fails closed). The allowlist is documented
-	// as the "exact host[:port] values clients may send", but the
-	// check parses the header as an http URL, and a URL drops its
-	// scheme's default port. Counterexample: with GUARD_ALLOWED_HOSTS
-	// holding "a.example:80", a client that sends "Host: a.example:80"
-	// is refused as not_allowed, because the header becomes
-	// "a.example", which is not in the list. Impact: an operator who
-	// lists the default port as it is sent locks that client out; the
-	// failure is closed, never open. Listing "a.example" accepts both
-	// "a.example" and "a.example:80".
-	it.fails('KNOWN BUG: an allowlist entry that names port 80 is refused as sent', () => {
+	it('accepts an explicit HTTP port 80 in Host only when allowed', () => {
 		expect(check_host('a.example:80', ['a.example:80'])).toEqual({
 			ok: true,
 			host: 'a.example:80',
 		});
+		expect(check_host('a.example', ['a.example:80']).ok).toBe(false);
+		expect(check_host('a.example:80', ['a.example']).ok).toBe(true);
 	});
 });
 
 describe('check_origin', () => {
+	it.each([
+		['https', 'a.example', '443'],
+		['http', '[::1]', '80'],
+	])(
+		'matches an explicit default port in %s origins',
+		(scheme, host, port) => {
+			const origin = scheme + '://' + host;
+			const address = host + ':' + port;
+			expect(
+				check_origin(origin.toUpperCase() + ':' + port + '/', [
+					address,
+				]),
+			).toEqual({ ok: true });
+			expect(check_origin(origin + ':' + port, [host])).toEqual({
+				ok: true,
+			});
+			expect(check_origin(origin, [address]).ok).toBe(false);
+			expect(check_origin(origin + ':8443', [address]).ok).toBe(
+				false,
+			);
+		},
+	);
+
 	// TESTED over the same random texts:
 	//  1. it never throws;
 	//  2. an absent Origin is accepted whatever the allowlist (clients

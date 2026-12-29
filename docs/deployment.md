@@ -76,6 +76,9 @@ stdio server, and signals propagate down the chain.
 - `Origin`: validated against the same allowlist when present; absent
   Origin (non-browser clients) is allowed. No CORS headers are ever
   emitted.
+- An explicit default port in the allowlist matches a client that
+  sends it, including HTTP port 80 and HTTPS Origin port 443. For
+  clients that omit the port, list the bare host.
 - Routes: `POST /mcp`, `GET /ping` and `GET /ready` only. Everything
   else 404/405. `/ready` is the proxy's readiness check, which pings
   the stdio server. A query string on the two health routes is
