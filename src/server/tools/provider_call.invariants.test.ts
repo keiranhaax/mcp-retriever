@@ -88,8 +88,8 @@ describe('run_provider_call lifecycle', () => {
 	//  4. metrics count the call once, as ok or as failed with its
 	//     public kind, except a failure flagged as the caller's own,
 	//     which leaves no metric and no health state;
-	//  5. provider-reported usage reaches the ledger exactly when the
-	//     call was recorded, once, and never for a cached replay.
+	//  5. provider-reported usage reaches the ledger once, even for
+	//     local failures, and never for a cached replay.
 	it.each(
 		[true, false].flatMap((paid) =>
 			admissions.flatMap((admission) =>
@@ -252,9 +252,9 @@ describe('run_provider_call lifecycle', () => {
 				const state =
 					get_provider_health_snapshot().processing.firecrawl;
 				if (local) expect(state?.last_error).toBeUndefined();
-				// 5. usage on a failed call is recorded with the failure only.
+				// 5. a local failure cannot undo a reported charge.
 				expect(recorded_credits() - before).toBe(
-					admitted && outcome === 'fail_with_usage' && !local ? 2 : 0,
+					admitted && outcome === 'fail_with_usage' ? 2 : 0,
 				);
 			}
 

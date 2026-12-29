@@ -90,7 +90,7 @@ export interface ProviderCallOutcome {
 	job_terminal?: boolean;
 }
 
-const record_usage = (
+export const record_usage = (
 	provider: string,
 	outcome: ProviderCallOutcome,
 ) => {

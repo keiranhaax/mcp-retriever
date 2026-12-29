@@ -225,6 +225,62 @@ describe('spend reservations', () => {
 		expect(read_ledger().providers.exa.day.usd).toBeCloseTo(0.4);
 	});
 
+	it.each(['timeout', 'cancelled'])(
+		'keeps Context header spend without blaming the provider on workflow %s',
+		async (kind) => {
+			vi.stubEnv('RETRIEVER_SPEND_CAPS', 'context:daily:credits=2');
+			config.search.context_dev.api_key = 'fixture';
+			config.processing.tavily_extract.api_key = 'fixture';
+			boot();
+			const controller = new AbortController();
+			// Wait for the body read, after the charge header was received.
+			const body = new ReadableStream(
+				{
+					pull() {
+						if (kind === 'cancelled') controller.abort();
+					},
+				},
+				{ highWaterMark: 0 },
+			);
+			fetch_mock.mockResolvedValueOnce(
+				new Response(body, { headers: { 'X-Credits-Used': '2' } }),
+			);
+			const args = {
+				query: 'example',
+				search_provider: 'context',
+				extract_provider: 'tavily',
+				usage_receipt: true,
+				timeout_ms: 100,
+			};
+			const { result } = await call(
+				'search_and_read',
+				args,
+				controller.signal,
+			);
+			expect(result.structuredContent.error.kind).toBe(kind);
+			expect(
+				result._meta.retriever.usage_receipt.accounts.context
+					.reported,
+			).toEqual({ credits: 2 });
+			expect(
+				get_provider_health_snapshot().search.context,
+			).toMatchObject({
+				last_runtime_status: 'unknown',
+				active_error: false,
+			});
+			expect(
+				get_provider_metrics_snapshot().providers['search:context'],
+			).toBeUndefined();
+			expect(read_ledger()?.providers.context.day.credits).toBe(2);
+			reset_spend_ledger();
+			const next = await call('search_and_read', args);
+			expect(next.result.structuredContent.error.kind).toBe(
+				'spend_cap',
+			);
+			expect(fetch_mock).toHaveBeenCalledTimes(1);
+		},
+	);
+
 	it('records spend before rendering, so a local failure afterwards keeps it and spares the provider', async () => {
 		vi.stubEnv('RETRIEVER_SPEND_CAPS', 'exa:daily:usd=5');
 		boot();

@@ -329,9 +329,10 @@ scrape, search, agent, crawl, extract, map and actions count the
 credits a response reports (`creditsUsed`, at the top level or under
 `metadata`); a response without it counts nothing. A crawl counts its
 job total, or the sum of its pages' credits when the status has no
-total. HTTP cache hits and repeated job status reads add nothing.
-Usage is recorded as soon as the provider answers, so a later local
-failure does not lose it.
+total. HTTP cache hits and repeated job status reads add nothing. A
+local deadline, cancellation or request limit still counts any charge
+the adapter captured, including a Context.dev header received before
+the body stopped. Local cutoffs leave provider health unchanged.
 
 Calls in flight count against the cap. Each one reserves the largest
 cost per unit among the last 16 calls of its kind (the tool, the
@@ -370,12 +371,11 @@ and a reported terminal total, including zero, releases the hold.
 Without a final total, the hold remains for the period even if the job
 has finished.
 
-Some paid work is never counted, because nothing reports its usage: a
-Tavily research job that is started and never polled to its end, a
-`web_search_fused` provider cut off by the grace period or the
-deadline, and the pages a call had already received when the client
-cancelled it. To block ordinary calls that never report usage, set a
-cap of `0` on the corresponding account.
+Some paid work can go uncounted when no usage reaches the server.
+Examples include a Tavily research job never polled to completion and
+a provider cut off before its usage arrives. To block ordinary calls
+that never report usage, set a cap of `0` on the corresponding
+account.
 
 Running totals persist in `spend-ledger.json` inside the result
 directory (mode `0600`, atomic writes). If a write fails, on a full

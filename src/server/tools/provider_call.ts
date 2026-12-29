@@ -9,6 +9,7 @@ import {
 import {
 	mark_provider_error,
 	mark_provider_success,
+	record_usage,
 	type ProviderCallOutcome,
 	type ProviderCategory,
 } from '../provider_health.js';
@@ -171,7 +172,9 @@ export const run_provider_call = async <T>(
 			);
 			// A failure after the provider accepted a job leaves it running.
 			hold_job(outcome);
-			if (!call.local_failure?.(error))
+			if (call.local_failure?.(error))
+				record_usage(call.provider, outcome);
+			else
 				mark_provider_error(call.category, call.provider, error, {
 					...mark,
 					elapsed_ms: elapsed(),
