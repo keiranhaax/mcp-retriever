@@ -86,7 +86,8 @@ const sources_from = (document: unknown): Catalog | undefined => {
 				text_kind:
 					source.extract_provider === 'context'
 						? 'excerpt'
-						: source.extract_provider === 'exa'
+						: source.extract_provider === 'exa' &&
+							  !document.metadata.research
 							? 'aggregate'
 							: 'provider_text',
 			});

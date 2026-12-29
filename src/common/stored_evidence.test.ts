@@ -325,6 +325,52 @@ it.each(['summarize', 'extract'])(
 	},
 );
 
+it.each([
+	['research', 'provider_text'],
+	['search_and_read', 'aggregate'],
+])('labels Exa text saved by %s as %s', (tool, text_kind) => {
+	const shared = {
+		search_provider: 'brave',
+		extract_provider: 'exa',
+	};
+	const research = tool === 'research';
+	const id = '/sources/0';
+	const content = research ? 'page' : '## Title\n\npage';
+	const { result_id } = store_result(
+		JSON.stringify({
+			presentation: 'complete',
+			metadata: {
+				...shared,
+				http_requests: 2,
+				complete: true,
+				...(research && {
+					research: { stop_reason: 'coverage_met' },
+				}),
+			},
+			sources: [{ ...shared, id, status: 'ok', content }],
+		}),
+	);
+	expect(lookup(result_id, { operation: 'sources' }).sources).toEqual(
+		[expect.objectContaining({ source_id: id, text_kind })],
+	);
+	const match = lookup(result_id, {
+		operation: 'find',
+		source_id: id,
+		find: 'page',
+	});
+	expect(match.text_kind).toBe(text_kind);
+	const { start, end } = match.matches[0];
+	expect(
+		lookup(result_id, {
+			operation: 'verify',
+			source_id: id,
+			quote: 'page',
+			start,
+			end,
+		}),
+	).toMatchObject({ verified: true, text_kind });
+});
+
 it('reports workflow exclusions and the status of the particular source checked', () => {
 	const shared = {
 		search_provider: 'brave',

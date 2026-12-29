@@ -117,8 +117,11 @@ Never automatically repeat a start or reuse a claimed continuation.
 Each successful source stores at most the first 24,000 UTF-16 units of
 provider text, ending at a Unicode code point boundary. A clipped
 source has `truncated=true` and appears as partial in local lookups.
-The workflow saves this bounded evidence even for inline replies. Page
-the saved JSON for source failures, the current invocation's
+For Exa, `research` saves the matching page's `provider_text`, while
+`search_and_read` saves a formatted `aggregate`.
+
+Research saves this bounded evidence even for inline replies. Page the
+saved JSON for source failures, the current invocation's
 `metadata.usage_receipt` and the full task's per-attempt
 `metadata.attempts`. A shorter inline selection can omit them. If
 storage fails after a dispatch, the error receipt still accounts for
