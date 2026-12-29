@@ -7,6 +7,7 @@ import {
 	read_result_document,
 } from '../../common/result_store.js';
 import { reset_http_cache } from '../../common/http_cache.js';
+import { get_invocation_snapshot } from '../../common/invocation_metrics.js';
 import { create_server } from '../create_server.js';
 import {
 	get_spend_snapshot,
@@ -1587,6 +1588,11 @@ it('refuses before a paid search if the reader is cooling down', async () => {
 		await call({ extract_provider: 'exa', max_cost_usd: 0.001 }),
 	);
 	expect(error.stop_reason).toBe('provider_cooldown');
+	const counts = { refused: 1, operations: 0, http_attempts: 0 };
+	expect(error.usage_receipt).toMatchObject(counts);
+	expect(get_invocation_snapshot().tools.research).toMatchObject(
+		counts,
+	);
 	expect(fetch_mock).not.toHaveBeenCalled();
 });
 

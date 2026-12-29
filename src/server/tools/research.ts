@@ -10,6 +10,7 @@ import {
 } from '../../common/errors.js';
 import {
 	enable_usage_receipt,
+	note_operation,
 	note_quality,
 	usage_receipt,
 } from '../../common/invocation_metrics.js';
@@ -392,7 +393,15 @@ const gather = async (
 			if (limit) throw new ResearchStop(limit);
 		}
 		if (state.queries_used >= pause_at) return 'query_pause';
-		assert_provider_not_cooling('processing', input.extract_provider);
+		try {
+			assert_provider_not_cooling(
+				'processing',
+				input.extract_provider,
+			);
+		} catch (error) {
+			note_operation('refused');
+			throw error;
+		}
 		const plan = domain_plan(input.queries[state.queries_used++]);
 		const found = await run('search', input.search_provider, () =>
 			search.search({

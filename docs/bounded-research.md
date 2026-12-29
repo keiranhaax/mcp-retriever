@@ -127,6 +127,9 @@ saved JSON for source failures, the current invocation's
 storage fails after a dispatch, the error receipt still accounts for
 the call. No resumable handle is promised in that case.
 
+When a reader cooldown blocks a search before dispatch, the receipt
+and tool metrics count one refusal. No search or read starts.
+
 ## Prices and accounting
 
 These are conservative list-price estimates for the specified shapes,
