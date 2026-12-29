@@ -6,10 +6,7 @@ import { validate_config } from '../config/env.js';
 import { configured_tool_groups } from './capability_groups.js';
 import { setup_handlers } from './handlers.js';
 import {
-	bounded_guide,
-	bounded_instructions,
-	daily_guide,
-	daily_instructions,
+	preset_guidance,
 	server_instructions,
 } from './instructions.js';
 import { configured_spend_caps } from './spend_caps.js';
@@ -23,6 +20,8 @@ export const create_server = (identity: {
 	version: string;
 }) => {
 	const groups = configured_tool_groups();
+	const preset =
+		typeof groups === 'string' ? preset_guidance[groups] : undefined;
 	const server_info = {
 		...identity,
 		description:
@@ -46,12 +45,7 @@ export const create_server = (identity: {
 			tools: {},
 			resources: {},
 		},
-		instructions:
-			groups === 'bounded'
-				? bounded_instructions
-				: groups === 'daily'
-					? daily_instructions
-					: server_instructions,
+		instructions: preset?.instructions ?? server_instructions,
 	});
 	const receive = server.receive.bind(server);
 	server.receive = (message, context) =>
@@ -65,13 +59,6 @@ export const create_server = (identity: {
 	configured_spend_caps();
 	initialize_providers();
 	register_tools(server, groups);
-	setup_handlers(
-		server,
-		groups === 'bounded'
-			? bounded_guide
-			: groups === 'daily'
-				? daily_guide
-				: undefined,
-	);
+	setup_handlers(server, preset?.guide);
 	return server;
 };

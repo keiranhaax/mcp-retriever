@@ -282,10 +282,12 @@ preserves the full configured catalog; `none` leaves only
 including the two mixed extraction tools. It still permits paid
 operations within those tools. Use `bounded` alone for the
 [experimental research workflow](bounded-research.md) and local
-`result_read`. This is the only preset with a tool named `research`.
-The ordinary `research` group retains its existing tools. Excluded
-tools cannot be discovered or called. Mixed-purpose legacy tools
-require every relevant group. Empty/invalid values reject startup. See
+`result_read`. Use `daily_bounded` to keep the daily tools and add
+`research`. Both research presets require a configured searcher (Brave
+or Tavily) and reader (Exa or Tavily) to expose `research`. The
+ordinary `research` group retains its existing tools. Excluded tools
+cannot be discovered or called. Mixed-purpose legacy tools require
+every relevant group. Empty/invalid values reject startup. See
 [focused-tool and group contracts](focused-tools-and-groups.md) for
 mappings, examples, and limits of this control. It is not per-user
 authorization or a provider-spend limit.
@@ -309,7 +311,7 @@ the list of valid names, and startup prints one line for each cap that
 no reported usage can reach in the ordinary ledger.
 
 The
-[bounded research preset](bounded-research.md#prices-and-accounting)
+[bounded research workflow](bounded-research.md#prices-and-accounting)
 also applies positive account limits to durable estimates, including
 Brave web searches without usage reports. Its separate ledger tracks
 unconfirmed charges. With caps enabled, the regular ledger also

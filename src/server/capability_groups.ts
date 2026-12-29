@@ -51,12 +51,14 @@ const daily_tools = new Set([
 export type ToolSelection =
 	| ReadonlySet<CapabilityGroup>
 	| 'daily'
+	| 'daily_bounded'
 	| 'bounded';
 
 export const configured_tool_groups = (
 	raw = process.env.RETRIEVER_TOOL_GROUPS,
 ): ToolSelection => {
-	if (raw === 'daily' || raw === 'bounded') return raw;
+	if (raw === 'daily' || raw === 'daily_bounded' || raw === 'bounded')
+		return raw;
 	if (raw === undefined || raw === 'all')
 		return new Set(capability_groups);
 	if (raw === 'none') return new Set();
@@ -69,7 +71,7 @@ export const configured_tool_groups = (
 		)
 	)
 		throw new Error(
-			'Invalid RETRIEVER_TOOL_GROUPS: use all, none, daily, bounded, or a comma-separated list of research, media, business, automation',
+			'Invalid RETRIEVER_TOOL_GROUPS: use all, none, daily, daily_bounded, bounded, or a comma-separated list of research, media, business, automation',
 		);
 	return new Set(groups as CapabilityGroup[]);
 };
@@ -80,6 +82,8 @@ export const tool_allowed = (
 ): boolean => {
 	if (enabled === 'bounded') return bounded_tools.has(name);
 	if (enabled === 'daily') return daily_tools.has(name);
+	if (enabled === 'daily_bounded')
+		return daily_tools.has(name) || name === 'research';
 	const required = Object.hasOwn(tool_groups, name)
 		? tool_groups[name]
 		: undefined;

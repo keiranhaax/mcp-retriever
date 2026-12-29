@@ -57,6 +57,8 @@ it.each([
 	'research,',
 	'none,research',
 	'all,media',
+	'daily,bounded',
+	'daily_bounded,media',
 	'unknown',
 	'RESEARCH',
 	'x'.repeat(300),
@@ -91,7 +93,7 @@ it('none leaves only retained-result retrieval and rejects every provider call',
 		expect((await call(restricted, name)).error?.code).toBe(-32602);
 });
 
-it('exposes strict research only in the bounded preset with both kinds of provider', async () => {
+it('keeps bounded research out of ordinary groups and requires both kinds of provider', async () => {
 	for (const groups of ['all', 'daily', 'research', 'none']) {
 		vi.stubEnv('RETRIEVER_TOOL_GROUPS', groups);
 		const server = make();
@@ -115,6 +117,63 @@ it('exposes strict research only in the bounded preset with both kinds of provid
 	config.search.tavily.api_key = undefined;
 	expect(await discover(make())).toEqual(['result_read']);
 });
+
+it('daily_bounded adds only research to daily and explains both workflows', async () => {
+	vi.stubEnv('RETRIEVER_TOOL_GROUPS', 'daily');
+	const daily = await discover(make());
+	vi.stubEnv('RETRIEVER_TOOL_GROUPS', 'daily_bounded');
+	const combined = make();
+	expect(await discover(combined)).toEqual(
+		[...daily, 'research'].sort(),
+	);
+	expect((await call(combined, 'web_crawl')).error?.code).toBe(
+		-32602,
+	);
+	const init: any = await combined.receive({
+		jsonrpc: '2.0',
+		id: ++sequence,
+		method: 'initialize',
+		params: {
+			protocolVersion: '2025-11-25',
+			capabilities: {},
+			clientInfo: { name: 'group-fixture', version: '1' },
+		},
+	});
+	expect(init.result.instructions).toContain('web_read');
+	expect(init.result.instructions).toContain('max_cost_usd');
+	expect(init.result.instructions).toContain('max_tavily_credits');
+	const guide: any = await combined.receive({
+		jsonrpc: '2.0',
+		id: ++sequence,
+		method: 'resources/read',
+		params: { uri: 'skill://retriever-research/SKILL.md' },
+	});
+	const text = guide.result.contents[0].text;
+	expect(text).toContain('web_read');
+	expect(text).toContain('can_resume');
+	expect(text).not.toContain('web_crawl');
+});
+
+it.each(['reader', 'searcher'])(
+	'daily_bounded preserves the available daily tools without a research %s',
+	async (missing) => {
+		if (missing === 'reader') {
+			config.processing.exa_contents.api_key = undefined;
+			config.processing.tavily_extract.api_key = undefined;
+		} else {
+			config.search.brave.api_key = undefined;
+			config.search.tavily.api_key = undefined;
+		}
+		vi.stubEnv('RETRIEVER_TOOL_GROUPS', 'daily');
+		const daily = await discover(make());
+		vi.stubEnv('RETRIEVER_TOOL_GROUPS', 'daily_bounded');
+		const combined = make();
+		expect(await discover(combined)).toEqual(daily);
+		expect((await call(combined, 'research')).error?.code).toBe(
+			-32602,
+		);
+	},
+);
 
 it('routes focused tools into research and automation without mixed legacy entry points', async () => {
 	vi.stubEnv('RETRIEVER_TOOL_GROUPS', 'research');

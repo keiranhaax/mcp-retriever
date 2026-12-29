@@ -1,9 +1,14 @@
 # Bounded research
 
-`RETRIEVER_TOOL_GROUPS=bounded` is an experimental, process-wide
-preset. It exposes `result_read` and exposes `research` only when at
-least one supported searcher and one reader have keys. The daily, full
-and ordinary research catalogs exclude this workflow. Use the existing
+Set `RETRIEVER_TOOL_GROUPS=daily_bounded` to add the experimental
+`research` tool to the daily catalog. Use
+`RETRIEVER_TOOL_GROUPS=bounded` for just `research` and `result_read`.
+Both presets apply to the whole process and expose `research` only
+when a searcher (Brave or Tavily) and a reader (Exa or Tavily) have
+keys.
+
+The daily, full and ordinary research catalogs exclude this workflow.
+Use the existing
 [search and read workflow](structured-search-workflow.md) in those
 catalogs.
 

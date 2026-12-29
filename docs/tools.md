@@ -30,10 +30,11 @@ discovery for the current schema.
 
 ### Focused tools
 
-- Use [`research`](bounded-research.md) in the `bounded` preset to
-  collect evidence under task limits. Check `stop_reason` and any
-  coverage gaps. Resume only on `query_pause` with `can_resume: true`.
-  A continuation is single-use. Starting over opens a new allowance.
+- Use [`research`](bounded-research.md) in the `bounded` or
+  `daily_bounded` preset to collect evidence under task limits. Check
+  `stop_reason` and any coverage gaps. Resume only on `query_pause`
+  with `can_resume: true`. A continuation is single-use. Starting over
+  opens a new allowance.
 - `web_read`: basic public-URL reading via Tavily, Exa, Firecrawl, or
   Context.dev highlights (which need a `query`), without mode
   selection, crawling, or synthesis. A byte budget alone selects

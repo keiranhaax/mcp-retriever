@@ -44,6 +44,21 @@ export const daily_guide = [
 	'On web_read and search_and_read, fallback_provider exa allows one extra paid attempt for an empty read or Firecrawl throttling. Use a single basic URL for web_read. The Exa copy may be stale.',
 ].join('\n');
 
+const research_note =
+	'If research is listed, use it for multi-step evidence gathering. Supply an objective, queries, max_cost_usd and max_tavily_credits. Check stop_reason and missing_terms. Resume only when can_resume is true by repeating the input with continuation set to result_id.';
+
+export const preset_guidance = {
+	daily: { instructions: daily_instructions, guide: daily_guide },
+	bounded: {
+		instructions: bounded_instructions,
+		guide: bounded_guide,
+	},
+	daily_bounded: {
+		instructions: [daily_instructions, research_note].join('\n'),
+		guide: [daily_guide, research_note].join('\n'),
+	},
+};
+
 export const server_instructions = [
 	'mcp-retriever: Choose from the tools listed for this server.',
 	'Find links with web_search, compare providers with web_search_fused or read top pages with search_and_read. Search snippets are leads. Check primary sources.',

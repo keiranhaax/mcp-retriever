@@ -21,7 +21,7 @@ tool's input schema is the authority on its providers and options.
   cache hits and usage by account. Check `unknown` before comparing
   costs. If the reply is shortened, page the saved JSON for the
   receipt.
-- `research`: available only in the bounded preset. Supply an
+- `research`: available in `bounded` and `daily_bounded`. Supply an
   objective, focused queries, providers and explicit spending limits.
   Read `stop_reason` before using a continuation. Reuse saved evidence
   with `result_read`.

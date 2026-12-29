@@ -108,9 +108,12 @@ Set `usage_receipt: true` on `search_and_read` to see HTTP attempts,
 cache hits and reported charges by account. Ordinary spending caps
 track provider-reported usage. For task limits across queries, the
 experimental
-[bounded research preset](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/bounded-research.md)
+[bounded research workflow](https://github.com/keiranhaax/mcp-retriever/blob/main/docs/bounded-research.md)
 reserves estimated costs before each provider request, including
-retries. Only this preset exposes the `research` tool.
+retries. Set `RETRIEVER_TOOL_GROUPS=daily_bounded` to add `research`
+to the daily tools, or use `bounded` for just `research` and
+`result_read`. Both presets require a configured searcher and reader
+to expose `research`.
 
 ## Guidance for agents
 
@@ -119,8 +122,8 @@ how to page large results, and how to avoid repeating paid jobs. Any
 client can read it as the resource
 `skill://retriever-research/SKILL.md`. The
 [full guide](https://github.com/keiranhaax/mcp-retriever/blob/main/skills/retriever-research/SKILL.md)
-covers the general catalog. The `daily` and `bounded` presets serve
-shorter guides for their tools.
+covers the general catalog. The `daily`, `bounded` and `daily_bounded`
+presets serve shorter guides for their tools.
 
 The server also sends short instructions that point at the guide: in
 its `initialize` result, over stdio and through the HTTP guard, and in

@@ -38,7 +38,8 @@ take effect on restart.
 
 Use `RETRIEVER_TOOL_GROUPS=research` for the group that includes
 `search_and_read`. To run the experimental `research` tool itself, use
-`RETRIEVER_TOOL_GROUPS=bounded`.
+`RETRIEVER_TOOL_GROUPS=bounded` or
+`RETRIEVER_TOOL_GROUPS=daily_bounded`.
 
 Accepted values:
 
@@ -54,6 +55,8 @@ Accepted values:
   `brave_media_search`, `brave_llm_context` and `result_read`. The two
   broad extraction tools still include paid crawling. Use group
   restrictions to exclude those.
+- Exactly `daily_bounded` keeps the configured `daily` tools and adds
+  `research` under the same provider requirements as `bounded`.
 - Exactly `none`: only `result_read`.
 - A comma-separated list of `research`, `media`, `business`,
   `automation`. Whitespace surrounding list elements is ignored;

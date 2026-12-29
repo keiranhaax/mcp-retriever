@@ -206,6 +206,7 @@ describe('tool group gating invariants', () => {
 					raw === 'all' ||
 					raw === 'none' ||
 					raw === 'daily' ||
+					raw === 'daily_bounded' ||
 					raw === 'bounded' ||
 					(raw.length <= 256 &&
 						parts.every((part) =>
@@ -220,7 +221,7 @@ describe('tool group gating invariants', () => {
 					expect.fail('accepted an invalid setting');
 				} catch (error) {
 					expect((error as Error).message).toMatch(
-						/^Invalid RETRIEVER_TOOL_GROUPS: use all, none, daily, bounded, or a comma-separated list/,
+						/^Invalid RETRIEVER_TOOL_GROUPS: use all, none, daily, daily_bounded, bounded, or a comma-separated list/,
 					);
 					if (raw.length > 8)
 						expect((error as Error).message).not.toContain(raw);
