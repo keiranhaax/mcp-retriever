@@ -3,7 +3,10 @@ import {
 	PROVIDER_FAMILIES,
 	provider_family,
 } from './provider_family.js';
-import { reported_usage_unit } from './response_metadata.js';
+import {
+	reported_attempts,
+	reported_usage_unit,
+} from './response_metadata.js';
 
 type Amount = { usd: number } | { credits: number };
 type Usage = { usd?: number; credits?: number };
@@ -87,8 +90,12 @@ export class UsageReceipt {
 				const total = add(account.reported, unit, amount);
 				if (!total) return;
 				account.reported = total;
-				// A final report alone cannot establish the cost of retries.
-				if (!partial && operation.attempts === 1) account.covered++;
+				if (
+					!partial &&
+					usage &&
+					reported_attempts(usage) === operation.attempts
+				)
+					account.covered += operation.attempts;
 			},
 		};
 	}

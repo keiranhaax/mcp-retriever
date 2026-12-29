@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { JobMetadata } from './job_state.js';
+import { sanitize_exa_control_metadata } from './provider_sanitization.js';
+import { get_budget_dispatch } from './request_context.js';
 
 export interface ProviderResponseMetadata {
 	request_id?: string;
@@ -83,6 +85,54 @@ export const reported_usage_unit = (
 			? 'credits'
 			: usage_reader(provider)?.unit;
 
+/** Firecrawl reports credits at the top level or under metadata. */
+export const firecrawl_credits = (
+	body: unknown,
+): number | undefined => {
+	if (!is_record(body)) return;
+	if (is_measurement(body.creditsUsed)) return body.creditsUsed;
+	if (
+		is_record(body.metadata) &&
+		is_measurement(body.metadata.creditsUsed)
+	)
+		return body.metadata.creditsUsed;
+};
+
+// These endpoints report per-request charges. Job status responses
+// instead report cumulative totals, settled by job ID after mapping.
+const request_usage_reader = (provider: string) => {
+	switch (provider) {
+		case 'tavily':
+		case 'tavily_extract':
+		case 'firecrawl_search':
+			return usage_reader(provider)?.read;
+		case 'firecrawl_map':
+			return firecrawl_credits;
+		case 'firecrawl_actions':
+			return (raw: Record<string, unknown>) =>
+				firecrawl_credits(raw) ?? firecrawl_credits(raw.data);
+		case 'firecrawl_scrape':
+			return (raw: Record<string, unknown>) => {
+				const used =
+					firecrawl_credits(raw.data) ?? firecrawl_credits(raw);
+				return Number.isSafeInteger(used) ? used : undefined;
+			};
+		case 'exa':
+		case 'exa_contents':
+		case 'exa_similar':
+		case 'exa_answer':
+		case 'exa_deep_research': // One synchronous Exa Search.
+			return (raw: Record<string, unknown>) =>
+				sanitize_exa_control_metadata(raw).costDollars?.total;
+	}
+};
+
+// Keep the count off the public usage object. A single final report
+// cannot establish how many earlier attempts were billed.
+const report_counts = new WeakMap<object, number>();
+export const reported_attempts = (usage: object): number =>
+	report_counts.get(usage) ?? 1;
+
 // Header costs and pre-projection fields would otherwise disappear on
 // mapping or validation failure. Each concurrent provider call has its
 // own accumulator. Cache hits never reach the HTTP response reader.
@@ -95,6 +145,15 @@ export const capture_http_usage = (
 ) => {
 	const charges = http_charges.getStore();
 	if (!charges) return;
+	const read = request_usage_reader(provider);
+	if (read) {
+		const index = charges.push(undefined) - 1;
+		return (body: unknown) => {
+			if (!is_record(body)) return;
+			const used = read(body);
+			if (is_measurement(used)) charges[index] = used;
+		};
+	}
 	const brave = provider === 'brave_answers';
 	if (!brave && !provider.startsWith('context')) return;
 	const header = headers
@@ -122,8 +181,8 @@ export const with_http_usage = <T>(
 	run: () => Promise<T>,
 	reported_by?: (value: T) => unknown,
 ): Promise<T> => {
-	if (provider !== 'brave_answers' && !provider.startsWith('context'))
-		return run();
+	const unit = reported_usage_unit(provider);
+	if (!unit || get_budget_dispatch()) return run();
 	const charges: Array<number | undefined> = [];
 	const attach = (value: unknown) => {
 		if (!value || typeof value !== 'object') return;
@@ -135,18 +194,17 @@ export const with_http_usage = <T>(
 			response_metadata.get(value) ?? {};
 		if (amounts.length !== charges.length || cached)
 			partial_usage.add(value);
-		response_metadata.set(value, {
-			...previous,
-			usage:
-				provider === 'brave_answers'
-					? { usd: total }
-					: { credits: total },
-		});
+		// Replace the adapter's figure, already included in the sum.
+		const usage =
+			unit === 'usd' ? { usd: total } : { credits: total };
+		if (amounts.length > 1) report_counts.set(usage, amounts.length);
+		response_metadata.set(value, { ...previous, usage });
 	};
 	return http_charges.run(charges, async () => {
 		try {
 			const value = await run();
-			attach(reported_by ? reported_by(value) : value);
+			if (charges.length)
+				attach(reported_by ? reported_by(value) : value);
 			return value;
 		} catch (error) {
 			attach(error);

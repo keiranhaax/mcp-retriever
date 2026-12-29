@@ -329,10 +329,13 @@ scrape, search, agent, crawl, extract, map and actions count the
 credits a response reports (`creditsUsed`, at the top level or under
 `metadata`); a response without it counts nothing. A crawl counts its
 job total, or the sum of its pages' credits when the status has no
-total. HTTP cache hits and repeated job status reads add nothing. A
-local deadline, cancellation or request limit still counts any charge
-the adapter captured, including a Context.dev header received before
-the body stopped. Local cutoffs leave provider health unchanged.
+total. HTTP cache hits and repeated job status reads add nothing. For
+ordinary calls the ledger records the sum of per-request charges when
+the operation finishes, including reported costs of retries, HTTP
+errors and responses rejected during validation. A local deadline,
+cancellation or request limit still counts any charge the adapter
+captured, including a Context.dev header received before the body
+stopped. Local cutoffs leave provider health unchanged.
 
 Calls in flight count against the cap. Each one reserves the largest
 cost per unit among the last 16 calls of its kind (the tool, the

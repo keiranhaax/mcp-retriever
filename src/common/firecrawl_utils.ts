@@ -124,30 +124,7 @@ export const allows_local_cache = (
 		);
 	});
 
-/**
- * The credits a Firecrawl body reports, at its top level or under its
- * `metadata`. The field is never required: anything but a finite,
- * nonnegative number reads as unreported.
- */
-export const firecrawl_credits = (
-	body: unknown,
-): number | undefined => {
-	if (!body || typeof body !== 'object') return undefined;
-	const { creditsUsed, metadata } = body as {
-		creditsUsed?: unknown;
-		metadata?: unknown;
-	};
-	const nested =
-		metadata && typeof metadata === 'object'
-			? (metadata as { creditsUsed?: unknown }).creditsUsed
-			: undefined;
-	return [creditsUsed, nested].find(
-		(value): value is number =>
-			typeof value === 'number' &&
-			Number.isFinite(value) &&
-			value >= 0,
-	);
-};
+export { firecrawl_credits } from './response_metadata.js';
 
 /** Puts reported credits on a result or error for the spend ledger. */
 export const record_firecrawl_credits = (

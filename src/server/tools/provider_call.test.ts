@@ -281,6 +281,122 @@ describe('spend reservations', () => {
 		},
 	);
 
+	it.each([
+		['tavily', 200, { usage: { credits: 2 } }, 'credits', 2],
+		['tavily', 400, { usage: { credits: 2 } }, 'credits', 2],
+		['exa', 200, { costDollars: { total: 0.01 } }, 'usd', 0.01],
+	] as const)(
+		'counts %s usage on rejected HTTP %i bodies before the next call',
+		async (provider, status, usage, unit, amount) => {
+			vi.stubEnv(
+				'RETRIEVER_SPEND_CAPS',
+				`${provider}:daily:${unit}=${amount}`,
+			);
+			config.search.tavily.api_key = 'fixture';
+			boot();
+			fetch_mock.mockResolvedValueOnce(
+				Response.json({ results: null, ...usage }, { status }),
+			);
+			const args = { provider, query: 'example' };
+			expect((await call('web_search', args)).result.isError).toBe(
+				true,
+			);
+			expect(read_ledger()?.providers[provider].day[unit]).toBe(
+				amount,
+			);
+			expect(
+				(await call('web_search', args)).result.structuredContent
+					.error.kind,
+			).toBe('spend_cap');
+			expect(fetch_mock).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it.each([
+		{ final: { credits: 2 }, total: 3, unknown: false },
+		{ final: undefined, total: 1, unknown: true },
+	])(
+		'counts Tavily retry charges once with final usage $final and ignores replays',
+		async ({ final, total, unknown }) => {
+			vi.stubEnv('RETRIEVER_SPEND_CAPS', 'tavily:daily:credits=10');
+			vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '100000');
+			config.search.tavily.api_key = 'fixture';
+			config.processing.tavily_extract.api_key = 'fixture';
+			boot();
+			fetch_mock
+				.mockResolvedValueOnce(
+					Response.json({ usage: { credits: 1 } }, { status: 503 }),
+				)
+				.mockResolvedValueOnce(
+					Response.json({ results: [], usage: final }),
+				);
+			const args = {
+				query: 'example',
+				search_provider: 'tavily',
+				extract_provider: 'tavily',
+				usage_receipt: true,
+			};
+			const { result } = await call('search_and_read', args);
+			expect(
+				result.structuredContent.data.metadata.usage_receipt.accounts
+					.tavily,
+			).toMatchObject({
+				http_attempts: 2,
+				reported: { credits: total },
+				unknown,
+			});
+			expect(read_ledger().providers.tavily.day.credits).toBe(total);
+			const replay = await call('search_and_read', args);
+			expect(replay.result.isError).not.toBe(true);
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+			expect(read_ledger().providers.tavily.day.credits).toBe(total);
+		},
+	);
+
+	it.each([false, true])(
+		'counts a mixed Firecrawl scrape batch once with first page cached=%s',
+		async (cached) => {
+			vi.stubEnv(
+				'RETRIEVER_SPEND_CAPS',
+				'firecrawl:daily:credits=10',
+			);
+			vi.stubEnv('RETRIEVER_HTTP_CACHE_BYTES', '100000');
+			config.processing.firecrawl_scrape.api_key = 'fixture';
+			boot();
+			fetch_mock.mockImplementation(
+				async (_target: string, init: RequestInit) => {
+					const url = JSON.parse(init.body as string).url;
+					const valid = url.endsWith('/a');
+					return Response.json({
+						success: true,
+						data: {
+							markdown: valid ? 'page' : 42,
+							metadata: {
+								sourceURL: url,
+								creditsUsed: valid ? 1 : 2,
+							},
+						},
+					});
+				},
+			);
+			const first = 'https://example.test/a';
+			if (cached) {
+				await call('web_extract', {
+					provider: 'firecrawl',
+					url: first,
+				});
+				expect(read_ledger().providers.firecrawl.day.credits).toBe(1);
+			}
+			const { result } = await call('web_extract', {
+				provider: 'firecrawl',
+				url: [first, 'https://example.test/b'],
+			});
+			expect(result.isError).not.toBe(true);
+			expect(fetch_mock).toHaveBeenCalledTimes(2);
+			expect(read_ledger()?.providers.firecrawl.day.credits).toBe(3);
+		},
+	);
+
 	it('records spend before rendering, so a local failure afterwards keeps it and spares the provider', async () => {
 		vi.stubEnv('RETRIEVER_SPEND_CAPS', 'exa:daily:usd=5');
 		boot();
