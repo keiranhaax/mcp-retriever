@@ -22,9 +22,9 @@ const linkup_sourced_answer_response_schema = v.object({
 	answer: v.string(),
 	sources: v.array(
 		v.object({
-			favicon: v.optional(v.string()),
-			name: v.optional(v.string()),
-			snippet: v.optional(v.string()),
+			favicon: v.nullish(v.string()),
+			name: v.nullish(v.string()),
+			snippet: v.nullish(v.string()),
 			url: v.string(),
 		}),
 	),
@@ -92,7 +92,10 @@ export class LinkupProvider implements SearchProvider {
 						snippet: source.snippet || 'Source reference',
 						score: 0.9 - index * 0.01,
 						source_provider: this.name,
-						metadata: { type: 'source', favicon: source.favicon },
+						metadata: {
+							type: 'source',
+							favicon: source.favicon ?? undefined,
+						},
 					})),
 				);
 
