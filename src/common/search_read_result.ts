@@ -131,6 +131,7 @@ export const present_search_read = (
 	budget: number,
 	measure: (value: unknown) => number,
 	retain = false,
+	required_terms?: readonly string[],
 ): unknown => {
 	const fits = measure(result) <= budget;
 	if (fits && !retain) return result;
@@ -174,13 +175,13 @@ export const present_search_read = (
 	const selectors = result.sources.map((source) =>
 		has_failed_target(source)
 			? null
-			: prepare_passages(source.content ?? '', query),
+			: prepare_passages(source.content ?? '', query, required_terms),
 	);
 	const selected = fit_passages(
 		Math.floor(budget / Math.max(1, result.sources.length)),
 		2000,
 		64,
-		(allowance) => ({
+		(allowance, mode) => ({
 			...retained,
 			presentation: 'selected',
 			offset_unit: 'utf16_code_units_in_canonical_source',
@@ -195,7 +196,14 @@ export const present_search_read = (
 				const select = selectors[index];
 				if (!select)
 					return { ...identity, passages: [], omitted: true };
-				const passages = select(allowance);
+				// A required block can use space left by the other sources.
+				// The full serialized reply still has to fit the byte cap.
+				const passages = select(
+					mode === 'required'
+						? allowance * result.sources.length
+						: allowance,
+					mode,
+				);
 				return {
 					...identity,
 					selection_method: passages.method,
@@ -205,6 +213,7 @@ export const present_search_read = (
 			}),
 		}),
 		(value) => measure(value) <= budget,
+		required_terms,
 	);
 	if (selected) return selected;
 	if (measure(retained) <= budget) return retained;

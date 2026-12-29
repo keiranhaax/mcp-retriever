@@ -94,9 +94,16 @@ Task errors report `retryable=false` even for transient provider
 failures. The server already applies bounded retries within the task.
 Never automatically repeat a start or reuse a claimed continuation.
 
-- `coverage_met` ends the task. Use `result_read` locally to list
-  sources, find a phrase and verify an exact quote. Require
-  `operation=verify` and `verified=true`. A changed quote fails.
+- `coverage_met` ends the task once the saved text meets the source
+  and term targets. A selected reply keeps the objective-based preview
+  unless another selection shows more distinct `required_terms`. The
+  preview can still omit matches, especially across several sources or
+  large code blocks. `selection_method: "query"` means the saved
+  source matched the objective or a required term. Its preview may
+  show only the start of the source or omit the matching text. Use
+  `result_read` locally to list sources, find a phrase and verify an
+  exact quote. Require `operation=verify` and `verified=true`. A
+  changed quote fails.
 - Only a `query_pause` with `can_resume=true` lets you continue.
   Repeat the same arguments and add `"continuation": "<result_id>"`.
   The first caller claims the handle. A duplicate, changed request,
@@ -115,10 +122,15 @@ Never automatically repeat a start or reuse a claimed continuation.
   starts a **new paid task** with a new allowance.
 
 Each successful source stores at most the first 24,000 UTF-16 units of
-provider text, ending at a Unicode code point boundary. A clipped
-source has `truncated=true` and appears as partial in local lookups.
-For Exa, `research` saves the matching page's `provider_text`, while
-`search_and_read` saves a formatted `aggregate`.
+provider text, ending at a Unicode code point boundary. When a source
+is clipped, `metadata.complete` is false and
+`metadata.research.truncated_sources` counts the clipped sources, even
+in a reply that contains only a handle. The count is absent when no
+source was clipped. Each clipped source has `truncated=true` and
+appears as partial in local lookups. Terms beyond the cutoff do not
+count toward coverage. For Exa, `research` saves the matching page's
+`provider_text`, while `search_and_read` saves a formatted
+`aggregate`.
 
 Research saves this bounded evidence even for inline replies. Page the
 saved JSON for source failures, the current invocation's

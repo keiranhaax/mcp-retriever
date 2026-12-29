@@ -657,11 +657,15 @@ export const register_research = (
 				const receipt = receipt_for(active);
 				const { sources } = state;
 				const gaps = coverage(input, sources);
+				const truncated_sources = sources.filter(
+					(source) => source.truncated,
+				).length;
 				const summary = {
 					stop_reason,
 					can_resume: stop_reason === 'query_pause',
 					queries_used: state.queries_used,
 					...gaps,
+					...(truncated_sources ? { truncated_sources } : {}),
 					remaining: active.remaining(),
 				};
 				const complete =
@@ -698,6 +702,9 @@ export const register_research = (
 					input.output_budget_bytes,
 					compact_success_bytes,
 					true,
+					input.required_terms?.filter(
+						(_, index) => !gaps.missing_terms.includes(index),
+					),
 				) as { result_id: string };
 				if (
 					summary.can_resume &&

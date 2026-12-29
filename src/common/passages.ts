@@ -172,6 +172,8 @@ type Selection = {
 	omitted: boolean;
 };
 
+type PassageMode = 'required' | 'objective';
+
 const check_budget = (max_chars: number) => {
 	if (!Number.isSafeInteger(max_chars) || max_chars < 0) {
 		throw new RangeError(
@@ -208,13 +210,18 @@ export function select_passages(
 /**
  * The budget-independent work of `select_passages` (Markdown atoms,
  * query terms and sampled hits) done once, for callers that try
- * several budgets on the same source. The returned function gives the
- * same result as `select_passages(text, query, max_chars)`.
+ * several budgets on the same source. Without required literals this
+ * gives the same result as `select_passages(text, query, max_chars)`.
+ *
+ * `required` literals are matched exactly and case-sensitively. The
+ * smallest intact matches get space before optional context and
+ * ordinary query hits.
  */
 export function prepare_passages(
 	text: string,
 	query?: string,
-): (max_chars?: number) => Selection {
+	required?: readonly string[],
+): (max_chars?: number, mode?: PassageMode) => Selection {
 	const spans = atomic_spans(text);
 	const term = query?.slice(0, 4096).trim();
 	const distinct = [
@@ -266,13 +273,64 @@ export function prepare_passages(
 			);
 		}
 	}
-	return (max_chars = 4000) => {
+	// Prefer a plain occurrence. When a whole Markdown atom is needed,
+	// compare its cost in both the structured result and escaped text.
+	const phrases = [...new Set(required)].filter(Boolean);
+	const literals = phrases
+		.flatMap((literal) => {
+			let best: Span | undefined;
+			let best_bytes = Infinity;
+			let index = text.indexOf(literal);
+			while (index !== -1) {
+				const first = atom_at(spans, index);
+				const last = index + literal.length;
+				const start =
+					first?.start ??
+					(splits_surrogate(text, index) ? index - 1 : index);
+				const end =
+					atom_at(spans, last - 1)?.end ??
+					(splits_surrogate(text, last) ? last + 1 : last);
+				if (end - start === literal.length) return [{ start, end }];
+				const encoded = JSON.stringify({
+					start,
+					end,
+					text: text.slice(start, end),
+				});
+				const bytes =
+					Buffer.byteLength(encoded) +
+					Buffer.byteLength(JSON.stringify(encoded));
+				if (bytes < best_bytes) {
+					best = { start, end };
+					best_bytes = bytes;
+				}
+				index = text.indexOf(literal, first?.end ?? index + 1);
+			}
+			return best ? [best] : [];
+		})
+		.map(({ start, end }) => {
+			const match = text.slice(start, end);
+			return {
+				start,
+				end,
+				terms: phrases.filter((word) => match.includes(word)),
+			};
+		});
+	// A single Markdown atom can supply several phrases at once.
+	literals.sort(
+		(a, b) =>
+			b.terms.length - a.terms.length ||
+			a.end - a.start - (b.end - b.start),
+	);
+	return (max_chars = 4000, mode) => {
 		check_budget(max_chars);
+		const matches_only = mode === 'required';
 		const candidates = new Map<
 			number,
 			{ passage: Passage; score: number }
 		>();
-		for (const { index, length, bucket, atom } of hits) {
+		for (const { index, length, bucket, atom } of matches_only
+			? []
+			: hits) {
 			let candidate = preserve_atoms(
 				window_at(
 					text,
@@ -316,8 +374,7 @@ export function prepare_passages(
 		);
 		let selected: Span[] = [];
 		let used = 0;
-		for (const { passage } of ranked) {
-			if (selected.length >= 128) break;
+		const take = (passage: Span) => {
 			const overlaps = selected.filter(
 				(other) =>
 					other.start <= passage.end && other.end >= passage.start,
@@ -337,21 +394,58 @@ export function prepare_passages(
 					(sum, other) => sum + other.end - other.start,
 					0,
 				);
-			if (used + extra > max_chars || end === start) continue;
+			if (used + extra > max_chars || end === start) return false;
 			selected = selected.filter(
 				(other) => other.start > end || other.end < start,
 			);
 			selected.push({ start, end });
 			used += extra;
-		}
-		if (ranked.length === 0) {
-			const passage = preserve_atoms(
-				window_at(text, 0, 0, max_chars),
+			return true;
+		};
+		// Reserve matches first so context for one cannot displace another.
+		const covered = new Set<string>();
+		const included =
+			mode === 'objective'
+				? []
+				: literals.filter((span) => {
+						if (
+							span.terms.every((term) => covered.has(term)) ||
+							!take(span)
+						)
+							return false;
+						for (const term of span.terms) covered.add(term);
+						return true;
+					});
+		for (const [i, { start, end }] of included.entries()) {
+			if (matches_only) break;
+			const room = Math.floor(
+				(max_chars - used) / (included.length - i),
+			);
+			const size = Math.min(400, end - start + room);
+			if (size <= end - start) continue;
+			const context = preserve_atoms(
+				window_at(text, start, end - start, size),
 				spans,
 				text,
-				max_chars,
+				size,
 			);
-			if (passage.text.length > 0) selected.push(passage);
+			if (context.start <= start && context.end >= end) take(context);
+		}
+		for (const { passage } of ranked) {
+			if (selected.length >= 128) break;
+			take(passage);
+		}
+		// The leading preview fills whatever the literals left.
+		if (!matches_only && ranked.length === 0) {
+			const room = max_chars - used;
+			take(
+				preserve_atoms(
+					window_at(text, 0, 0, room),
+					spans,
+					text,
+					room,
+				),
+			);
 		}
 		selected.sort((a, b) => a.start - b.start);
 		const passages = selected.map(({ start, end }) => ({
@@ -361,7 +455,12 @@ export function prepare_passages(
 		}));
 		return {
 			passages,
-			method: ranked.length ? 'query' : term ? 'no_hit' : 'leading',
+			method:
+				hits.length || literals.length
+					? 'query'
+					: term
+						? 'no_hit'
+						: 'leading',
 			omitted:
 				passages.reduce(
 					(sum, passage) => sum + passage.end - passage.start,
@@ -371,17 +470,39 @@ export function prepare_passages(
 	};
 }
 
-// Keep the first fitting geometric step as a floor. Atomic spans can
-// make larger allowances yield less text, even when the envelope fits.
+// Prefer more distinct required literals, then keep the first fitting
+// step as a per-source floor. Larger allowances can yield less text
+// when Markdown atoms start fitting.
 export function fit_passages<
 	T extends { sources: { passages: Passage[] }[] },
 >(
 	upper: number,
 	initial: number,
 	minimum: number,
-	render: (allowance: number) => T,
+	render: (allowance: number, mode?: PassageMode) => T,
 	fits: (value: T) => boolean,
+	required?: readonly string[],
 ): T | undefined {
+	const terms = [...new Set(required)];
+	const matches = (value: T) =>
+		terms.filter((term) =>
+			value.sources.some((source) =>
+				source.passages.some((p) => p.text.includes(term)),
+			),
+		).length;
+	// Fit the ordinary objective once, with no required terms. Keep its
+	// context unless prioritizing literals adds evidence.
+	const original = terms.length
+		? fit_passages<T>(
+				upper,
+				initial,
+				minimum,
+				(size) => render(size, 'objective'),
+				fits,
+			)
+		: undefined;
+	const baseline = original ? matches(original) : 0;
+	if (original && baseline === terms.length) return original;
 	let high = upper + 1;
 	let low = Math.min(initial, upper);
 	let best: T | undefined;
@@ -394,11 +515,30 @@ export function fit_passages<
 		high = low;
 		low = Math.floor(low / 2);
 	}
-	if (!best) return;
 	const lengths = (value: T) =>
 		value.sources.map((source) =>
 			source.passages.reduce((sum, p) => sum + p.text.length, 0),
 		);
+	let covered = best ? matches(best) : 0;
+	// A byte-heavy objective preview can rule out an allowance that
+	// would fit the required evidence alone. Measure that reply too.
+	if (covered < terms.length) {
+		for (
+			let limit = upper;
+			limit >= minimum;
+			limit = Math.floor(limit / 2)
+		) {
+			const exact = render(limit, 'required');
+			if (!fits(exact)) continue;
+			const count = matches(exact);
+			if (count > covered) {
+				best = exact;
+				covered = count;
+			}
+			break;
+		}
+	}
+	if (!best) return original;
 	const floor = lengths(best);
 	let total = floor.reduce((sum, n) => sum + n, 0);
 	// Bound extra selections and serializations even for the largest budget.
@@ -412,10 +552,18 @@ export function fit_passages<
 		low = mid;
 		const sizes = lengths(candidate);
 		const size = sizes.reduce((sum, n) => sum + n, 0);
-		if (size > total && sizes.every((n, i) => n >= floor[i])) {
+		// A longer preview can cover fewer terms when an atom starts fitting.
+		const count = matches(candidate);
+		if (
+			count > covered ||
+			(count === covered &&
+				size > total &&
+				sizes.every((n, i) => n >= floor[i]))
+		) {
+			covered = count;
 			best = candidate;
 			total = size;
 		}
 	}
-	return best;
+	return original && baseline >= covered ? original : best;
 }

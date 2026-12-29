@@ -132,6 +132,9 @@ it('replaces an empty page after two aliases and stops before query two', async 
 		},
 	});
 	expect(result.metadata.duplicates_removed).toBe(2);
+	expect(result.metadata.research).not.toHaveProperty(
+		'truncated_sources',
+	);
 	expect(result.metadata.usage_receipt).toMatchObject({
 		http_attempts: 3,
 		accounts: {
@@ -1264,6 +1267,243 @@ it('matches the literal saved boundaries before paying for another read', async 
 		useful_sources: 1,
 	});
 	expect(reply.sources[0].content).toBe('  Table\n|v3|stable|\n');
+	expect(fetch_mock).toHaveBeenCalledTimes(2);
+});
+
+it.each([6000, 12000])(
+	'shows late exact evidence in a %i-byte selected reply',
+	async (output_budget_bytes) => {
+		const term = '--preserve-volume';
+		const fence = '```sh\ndeploy ' + term + '\n```\n';
+		const text =
+			'😀 Use deploy --PRESERVE-VOLUME.\n\n' +
+			'Migration examples in versioned documentation. '.repeat(260) +
+			'\n\n' +
+			fence +
+			'Supporting material. '.repeat(1200);
+		next(search([one]), read(one, text));
+		const reply = await call({
+			queries: ['migration examples'],
+			required_terms: [term],
+			output_budget_bytes,
+		});
+		const data = parsed(reply);
+		expect(
+			Buffer.byteLength(JSON.stringify(reply)),
+		).toBeLessThanOrEqual(output_budget_bytes);
+		expect(data).toMatchObject({
+			presentation: 'selected',
+			offset_unit: 'utf16_code_units_in_canonical_source',
+			metadata: {
+				complete: false,
+				research: {
+					stop_reason: 'coverage_met',
+					missing_terms: [],
+				},
+			},
+			sources: [{ url: one, truncated: true }],
+		});
+		expect(JSON.stringify(data.metadata)).not.toContain(term);
+		const { passages } = data.sources[0];
+		expect(passages).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					text: expect.stringContaining(fence),
+				}),
+				expect.objectContaining({
+					text: expect.stringContaining('Migration examples'),
+				}),
+			]),
+		);
+		expect(data.metadata.research.truncated_sources).toBe(1);
+		for (const { start, end, text: excerpt } of passages) {
+			expect(excerpt).toBe(text.slice(start, end));
+			expect(Buffer.from(excerpt).toString()).toBe(excerpt);
+		}
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+	},
+);
+
+it.each([
+	[1100, 4500],
+	[1300, 5000],
+])(
+	'fits a %i-unit required code block in %i bytes despite expensive objective text',
+	async (length, output_budget_bytes) => {
+		const fence =
+			'~~~\n' + 'alpha'.padEnd(length - 9, '.') + '\n~~~\n';
+		next(
+			search([one]),
+			read(one, fence + ('界'.repeat(194) + 'needle').repeat(100)),
+		);
+		const reply = await call({
+			objective: 'needle',
+			required_terms: ['alpha'],
+			output_budget_bytes,
+		});
+		expect(
+			Buffer.byteLength(JSON.stringify(reply)),
+		).toBeLessThanOrEqual(output_budget_bytes);
+		const data = parsed(reply);
+		expect(data.presentation).toBe('selected');
+		expect(data.sources[0].passages[0].text).toContain(fence);
+		expect(fetch_mock).toHaveBeenCalledTimes(2);
+	},
+);
+
+it('keeps the objective passage when a shorter occurrence covers the same term', async () => {
+	const unrelated = '~~~\n' + 'alpha'.padEnd(1191, '.') + '\n~~~\n';
+	const answer =
+		'~~~\n' + 'needle alpha'.padEnd(1291, '.') + '\n~~~\n';
+	next(
+		search([one]),
+		read(one, unrelated + 'z'.repeat(500) + '\n' + answer),
+	);
+	const reply = await call({
+		objective: 'needle',
+		required_terms: ['alpha'],
+		output_budget_bytes: 5000,
+	});
+	expect(
+		Buffer.byteLength(JSON.stringify(reply)),
+	).toBeLessThanOrEqual(5000);
+	expect(parsed(reply).sources[0].passages[0].text).toContain(answer);
+});
+
+it('keeps a joint objective match when separate occurrences crowd each other out', async () => {
+	const fence = (text: string, width: number) =>
+		'~~~\n' + text.padEnd(width - 9, '.') + '\n~~~\n';
+	const joint = fence('needle alpha bravo', 1800);
+	const text = [
+		fence('alpha', 1600),
+		fence('bravo', 1600),
+		joint,
+	].join('x'.repeat(500) + '\n');
+	next(search([one]), read(one, text));
+	const reply = await call({
+		objective: 'needle',
+		required_terms: ['alpha', 'bravo'],
+		output_budget_bytes: 6200,
+	});
+	expect(
+		Buffer.byteLength(JSON.stringify(reply)),
+	).toBeLessThanOrEqual(6200);
+	expect(parsed(reply).sources[0].passages[0].text).toContain(joint);
+});
+
+it('prefers an intact match that costs fewer bytes across both MCP copies', async () => {
+	const large = '~~~\n' + 'alpha'.padEnd(991, '界') + '\n~~~\n';
+	const small = '~~~\n' + 'alpha'.padEnd(1091, '.') + '\n~~~\n';
+	next(
+		search([one]),
+		read(one, large + small + 'needle '.repeat(500)),
+	);
+	const reply = await call({
+		objective: 'needle',
+		required_terms: ['alpha'],
+		output_budget_bytes: 4500,
+	});
+	expect(
+		Buffer.byteLength(JSON.stringify(reply)),
+	).toBeLessThanOrEqual(4500);
+	expect(parsed(reply).sources[0].passages[0].text).toContain(small);
+});
+
+it.each([
+	[2, 1300, 5500],
+	[5, 3000, 12000],
+])(
+	'shares the reply across %i sources without losing match labels',
+	async (target_sources, length, output_budget_bytes) => {
+		const urls = [one, two, three, one + '/d', one + '/e'].slice(
+			0,
+			target_sources,
+		);
+		const fence =
+			'~~~\n' + 'alpha'.padEnd(length - 9, '.') + '\n~~~\n';
+		const body = ('界'.repeat(194) + 'needle').repeat(85);
+		next(
+			search(urls),
+			...urls.map((url, i) => read(url, (i ? '' : fence) + body + i)),
+		);
+		const reply = await call({
+			objective: 'needle',
+			required_terms: ['alpha'],
+			output_budget_bytes,
+			target_sources,
+			max_tavily_credits: target_sources + 1,
+			max_requests: target_sources + 1,
+		});
+		expect(
+			Buffer.byteLength(JSON.stringify(reply)),
+		).toBeLessThanOrEqual(output_budget_bytes);
+		const data = parsed(reply);
+		expect(data.sources).toHaveLength(target_sources);
+		expect(data.sources[0].passages[0].text).toContain(fence);
+		for (const source of data.sources)
+			expect(source.selection_method).toBe('query');
+		expect(fetch_mock).toHaveBeenCalledTimes(target_sources + 1);
+	},
+);
+
+it('discloses clipping in a retained reply and finds the saved literal locally', async () => {
+	// The long source URL forces retention at the smallest budget.
+	const url = one + '/migration-guide'.repeat(48);
+	const term = '--preserve-volume';
+	const text =
+		`😀 Use deploy ${term}. ` + 'Supporting material. '.repeat(1200);
+	next(search([url]), read(url, text));
+	const reply = await call({
+		queries: ['migration examples'],
+		required_terms: [term],
+		output_budget_bytes: 2048,
+	});
+	const data = parsed(reply);
+	expect(
+		Buffer.byteLength(JSON.stringify(reply)),
+	).toBeLessThanOrEqual(2048);
+	expect(data).toMatchObject({
+		presentation: 'retained',
+		metadata: {
+			complete: false,
+			research: {
+				stop_reason: 'coverage_met',
+				missing_terms: [],
+				truncated_sources: 1,
+			},
+		},
+	});
+	const lookup = async (args: Record<string, unknown>) => {
+		const answer = (await server.receive({
+			jsonrpc: '2.0',
+			id: ++seq,
+			method: 'tools/call',
+			params: {
+				name: 'result_read',
+				arguments: { result_id: data.result_id, ...args },
+			},
+		})) as any;
+		expect(answer.error).toBeUndefined();
+		expect(answer.result.isError).not.toBe(true);
+		return parsed(answer.result);
+	};
+	const listed = await lookup({ operation: 'sources' });
+	expect(listed).toMatchObject({
+		operation: 'sources',
+		sources: [{ url, partial: true }],
+	});
+	const { source_id } = listed.sources[0];
+	const start = text.indexOf(term);
+	const found = await lookup({
+		operation: 'find',
+		source_id,
+		find: term,
+	});
+	expect(found).toMatchObject({
+		operation: 'find',
+		match_count: 1,
+		matches: [{ start, end: start + term.length }],
+	});
 	expect(fetch_mock).toHaveBeenCalledTimes(2);
 });
 
