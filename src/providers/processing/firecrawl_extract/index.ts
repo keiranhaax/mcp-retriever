@@ -6,6 +6,7 @@ import {
 import { handle_provider_error } from '../../../common/errors.js';
 import {
 	firecrawl_credits,
+	firecrawl_scrape_credits,
 	firecrawl_poll_status_schema,
 	create_firecrawl_budget,
 	failed_target_status,
@@ -108,6 +109,7 @@ export class FirecrawlExtractProvider implements ProcessingProvider {
 			config.processing.firecrawl_extract.timeout,
 			firecrawl_json_scrape_schema,
 			signal,
+			{ read_usage: firecrawl_scrape_credits },
 		);
 		observe(response.data);
 		validate_firecrawl_response(

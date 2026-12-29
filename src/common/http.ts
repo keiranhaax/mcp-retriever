@@ -28,6 +28,8 @@ export interface HttpJsonOptions extends RequestInit {
 	expectedStatuses?: number[];
 	/** Provider-specific classification after the shared bounded read. */
 	on_http_error?: (response: Response, body: unknown) => never;
+	/** Override per-request accounting for a specific operation. */
+	read_usage?: (raw: Record<string, unknown>) => number | undefined;
 	/** Inspect remaining quota before a dependent request. */
 	on_success_headers?: (headers: Headers) => void;
 	max_response_bytes?: number;
@@ -208,6 +210,7 @@ export const http_json = async <T = any>(
 	const {
 		cacheable,
 		on_http_error,
+		read_usage,
 		on_success_headers,
 		...fetch_options
 	} = options;
@@ -267,6 +270,7 @@ export const http_json = async <T = any>(
 						apply_body_usage = capture_http_usage(
 							provider,
 							res.headers,
+							read_usage,
 						);
 						if (signal?.aborted) {
 							void res.body?.cancel().catch(() => {});

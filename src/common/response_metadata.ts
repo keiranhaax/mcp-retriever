@@ -85,17 +85,30 @@ export const reported_usage_unit = (
 			? 'credits'
 			: usage_reader(provider)?.unit;
 
+const reported_credits = (value: unknown) =>
+	is_record(value) && is_measurement(value.creditsUsed)
+		? value.creditsUsed
+		: undefined;
+
 /** Firecrawl reports credits at the top level or under metadata. */
 export const firecrawl_credits = (
 	body: unknown,
 ): number | undefined => {
 	if (!is_record(body)) return;
-	if (is_measurement(body.creditsUsed)) return body.creditsUsed;
-	if (
-		is_record(body.metadata) &&
-		is_measurement(body.metadata.creditsUsed)
-	)
-		return body.metadata.creditsUsed;
+	return reported_credits(body) ?? reported_credits(body.metadata);
+};
+
+// A scrape's page metadata is the charge used by both page adapters.
+export const firecrawl_scrape_credits = (
+	raw: Record<string, unknown>,
+) => {
+	const page = raw.data;
+	if (!is_record(page)) return firecrawl_credits(raw);
+	return (
+		reported_credits(page.metadata) ??
+		reported_credits(page) ??
+		firecrawl_credits(raw)
+	);
 };
 
 // These endpoints report per-request charges. Job status responses
@@ -104,8 +117,8 @@ const request_usage_reader = (provider: string) => {
 	switch (provider) {
 		case 'tavily':
 		case 'tavily_extract':
-		case 'firecrawl_search':
 			return usage_reader(provider)?.read;
+		case 'firecrawl_search':
 		case 'firecrawl_map':
 			return firecrawl_credits;
 		case 'firecrawl_actions':
@@ -113,8 +126,7 @@ const request_usage_reader = (provider: string) => {
 				firecrawl_credits(raw) ?? firecrawl_credits(raw.data);
 		case 'firecrawl_scrape':
 			return (raw: Record<string, unknown>) => {
-				const used =
-					firecrawl_credits(raw.data) ?? firecrawl_credits(raw);
+				const used = firecrawl_scrape_credits(raw);
 				return Number.isSafeInteger(used) ? used : undefined;
 			};
 		case 'exa':
@@ -142,10 +154,10 @@ const http_charges = new AsyncLocalStorage<
 export const capture_http_usage = (
 	provider: string,
 	headers: Headers,
+	read = request_usage_reader(provider),
 ) => {
 	const charges = http_charges.getStore();
 	if (!charges) return;
-	const read = request_usage_reader(provider);
 	if (read) {
 		const index = charges.push(undefined) - 1;
 		return (body: unknown) => {

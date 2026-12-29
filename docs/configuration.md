@@ -337,6 +337,10 @@ cancellation or request limit still counts any charge the adapter
 captured, including a Context.dev header received before the body
 stopped. Local cutoffs leave provider health unchanged.
 
+Firecrawl Cloud JSON extraction counts as one scrape. Scrapes use the
+page metadata charge when the response contains conflicting amounts. A
+custom extract job counts its cumulative total once across polls.
+
 Calls in flight count against the cap. Each one reserves the largest
 cost per unit among the last 16 calls of its kind (the tool, the
 provider, whether it searches or reads, the mode and

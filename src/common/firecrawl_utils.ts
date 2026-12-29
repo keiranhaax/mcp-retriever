@@ -3,7 +3,7 @@ import {
 	terminal_error,
 	plain_input_error,
 } from './provider_request.js';
-import { http_json } from './http.js';
+import { http_json, type HttpJsonOptions } from './http.js';
 import {
 	commit_cached_response,
 	was_served_from_cache,
@@ -124,7 +124,10 @@ export const allows_local_cache = (
 		);
 	});
 
-export { firecrawl_credits } from './response_metadata.js';
+export {
+	firecrawl_credits,
+	firecrawl_scrape_credits,
+} from './response_metadata.js';
 
 /** Puts reported credits on a result or error for the spend ledger. */
 export const record_firecrawl_credits = (
@@ -176,6 +179,7 @@ export const make_firecrawl_request = async <
 	schema: TSchema,
 	signal?: AbortSignal,
 	options: {
+		read_usage?: HttpJsonOptions['read_usage'];
 		/** Only idempotent lookups (scrape, map, search) opt in. */
 		cacheable?: boolean;
 		/**
@@ -206,6 +210,7 @@ export const make_firecrawl_request = async <
 					},
 					body: JSON.stringify(body),
 					signal: request_signal,
+					read_usage: options.read_usage,
 					cacheable: options.cacheable === true,
 				}),
 			request_signal,
